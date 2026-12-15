@@ -1,16 +1,18 @@
-//! `newspaper tui`: read, search and review stored articles in the terminal.
+//! `newspaper tui`: read, search and review the articles of newspaperd in
+//! the terminal, through [`newspaper::client`].
 //!
 //! Articles are rows of a table that loads more as it is scrolled; Enter or a
-//! click slides in a pane on the right to read the selected one. Reviews go
-//! through [`newspaper::db::submit`], like `newspaper feedback`: they are
-//! stored, applied to the article and train the engine.
+//! click slides in a pane on the right to read the selected one, fetching
+//! its text. Reviews go to the daemon, which stores them, applies them to the
+//! article and learns from them, like `newspaper feedback`.
 
 use std::collections::HashSet;
 use std::io::stdout;
 use std::time::{Duration, Instant};
 
-use newspaper::db::{Query, SqliteStore, Store, StoredArticle, status};
-use newspaper::{Config, Feedback, PageKind};
+use newspaper::client::{ArticleQuery, Client, pb};
+use newspaper::db::status;
+use newspaper::{Feedback, PageKind};
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
     KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -70,35 +72,28 @@ enum Mode {
 
 /// A stored article with what its row shows.
 struct Item {
-    m: StoredArticle,
+    m: pb::Article,
     date: String,
     authors: String,
-    words: usize,
+    /// The text was fetched: lists leave it out.
+    full: bool,
 }
 
 impl Item {
-    fn new(m: StoredArticle) -> Self {
-        let date = m
-            .publish_date
-            .as_deref()
-            .unwrap_or("")
-            .chars()
-            .take(10)
-            .collect();
-        let authors = authors_of(&m);
-        let words = m.text.split_whitespace().count();
+    fn new(m: pb::Article, full: bool) -> Self {
+        let date = m.publish_date.chars().take(10).collect();
+        let authors = m.authors.join(", ");
         Item {
             m,
             date,
             authors,
-            words,
+            full,
         }
     }
 }
 
 pub struct App {
-    store: SqliteStore,
-    config: Config,
+    client: Client,
     source: String,
     page: u64,
     tab: Tab,
@@ -140,24 +135,12 @@ fn kind_key(c: char) -> Option<PageKind> {
     })
 }
 
-fn authors_of(m: &StoredArticle) -> String {
-    m.authors
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .unwrap_or_default()
-}
-
-fn field_value(m: &StoredArticle, field: &str) -> String {
+fn field_value(m: &pb::Article, field: &str) -> String {
     match field {
         "title" => m.title.clone(),
         "description" => m.description.clone(),
-        "authors" => authors_of(m),
-        "publish_date" => m.publish_date.clone().unwrap_or_default(),
+        "authors" => m.authors.join(", "),
+        "publish_date" => m.publish_date.clone(),
         "top_image" => m.top_image.clone(),
         "language" => m.language.clone(),
         "text" => m.text.clone(),
@@ -171,14 +154,13 @@ fn ease(t: f32) -> f32 {
 }
 
 impl App {
-    pub fn new(store: SqliteStore, config: Config, source: String) -> Res<Self> {
-        Self::with_page(store, config, source, PAGE)
+    pub fn new(client: Client, source: String) -> Res<Self> {
+        Self::with_page(client, source, PAGE)
     }
 
-    fn with_page(store: SqliteStore, config: Config, source: String, page: u64) -> Res<Self> {
+    fn with_page(client: Client, source: String, page: u64) -> Res<Self> {
         let mut app = App {
-            store,
-            config,
+            client,
             source,
             page,
             tab: Tab::Articles,
@@ -224,33 +206,44 @@ impl App {
         }
         let have = self.items.len() as u64;
         let rows = match self.tab {
-            Tab::Articles => self.store.search(&Query {
+            Tab::Articles => self.client.list_articles(&ArticleQuery {
                 text: self.search.clone(),
-                limit: Some(self.page),
-                offset: Some(have),
+                limit: self.page,
+                offset: have,
                 ..Default::default()
             })?,
-            // The queue has no offset: reviewed articles leave it, so the
-            // rows not yet shown are the ones after those already loaded.
-            Tab::Review => self
-                .store
-                .review_queue(have + self.page)?
-                .into_iter()
-                .skip(have as usize)
-                .collect(),
+            // Reviewed articles leave the queue, and the list, so the rows
+            // not yet shown start after those loaded.
+            Tab::Review => self.client.review_queue(have, self.page)?,
         };
         if (rows.len() as u64) < self.page {
             self.exhausted = true;
         }
         for m in rows {
             if self.ids.insert(m.id) {
-                self.items.push(Item::new(m));
+                self.items.push(Item::new(m, false));
             }
         }
         Ok(())
     }
 
-    fn selected(&self) -> Option<&StoredArticle> {
+    /// Fetches the selected article's text, the first time it is read.
+    fn fetch_selected(&mut self) -> Res<()> {
+        let Some(i) = self.table.selected() else {
+            return Ok(());
+        };
+        if self.items.get(i).is_none_or(|it| it.full) {
+            return Ok(());
+        }
+        let id = self.items[i].m.id;
+        match self.client.get_article(id)? {
+            Some(m) => self.items[i] = Item::new(m, true),
+            None => self.status = format!("#{id} is no longer stored"),
+        }
+        Ok(())
+    }
+
+    fn selected(&self) -> Option<&pb::Article> {
         self.table
             .selected()
             .and_then(|i| self.items.get(i))
@@ -279,6 +272,9 @@ impl App {
             self.table.select(Some(i));
             self.reset_pending();
         }
+        if self.pane_open {
+            self.fetch_selected()?;
+        }
         Ok(())
     }
 
@@ -287,11 +283,13 @@ impl App {
         self.select(i.max(0) as usize)
     }
 
-    fn open_pane(&mut self) {
+    fn open_pane(&mut self) -> Res<()> {
         if self.selected().is_some() {
             self.pane_open = true;
             self.focus = Focus::Reader;
+            self.fetch_selected()?;
         }
+        Ok(())
     }
 
     fn close_pane(&mut self) {
@@ -328,37 +326,27 @@ impl App {
             self.status = "nothing to send: mark a kind (a, x...) or correct a field first".into();
             return Ok(());
         }
-        let r = newspaper::db::submit(&self.store, &self.config, &fb)?;
+        let r = self.client.submit_review(&fb)?;
         let mut msg = format!(
             "#{} {}: {}",
             cur.id,
             fb.kind.map(|k| k.as_str()).unwrap_or("reviewed"),
-            if r.review.revisions.is_empty() {
+            if r.revisions.is_empty() {
                 "no changes".to_string()
             } else {
-                r.review.revisions.join(", ")
+                r.revisions.join(", ")
             },
         );
-        if let Some(l) = &r.learned {
-            if l.trained_classifier {
-                msg.push_str("; classifier trained");
-            }
-            let wrong: Vec<&str> = l
-                .accuracy
-                .iter()
-                .filter(|(_, ok)| !**ok)
-                .map(|(f, _)| f.as_str())
-                .collect();
-            if !wrong.is_empty() {
-                msg.push_str(&format!("; wrong: {}", wrong.join(", ")));
-            }
-            if !l.learned_selectors.is_empty() {
-                let s: Vec<&str> = l.learned_selectors.keys().map(String::as_str).collect();
-                msg.push_str(&format!("; selectors learned: {}", s.join(", ")));
-            }
+        if r.trained_classifier {
+            msg.push_str("; classifier trained");
         }
-        if let Err(e) = self.config.profiles.save() {
-            msg = format!("saved, but the profiles were not: {e}");
+        if !r.wrong_fields.is_empty() {
+            msg.push_str(&format!("; wrong: {}", r.wrong_fields.join(", ")));
+        }
+        if !r.learned_selectors.is_empty() {
+            let mut s: Vec<&str> = r.learned_selectors.keys().map(String::as_str).collect();
+            s.sort_unstable();
+            msg.push_str(&format!("; selectors learned: {}", s.join(", ")));
         }
         self.status = msg;
         let i = self.table.selected().unwrap_or(0);
@@ -375,8 +363,8 @@ impl App {
                 }
             }
             Tab::Articles => {
-                if let Some(m) = self.store.get(cur.id)? {
-                    self.items[i] = Item::new(m);
+                if let Some(m) = r.article {
+                    self.items[i] = Item::new(m, true);
                 }
                 self.reset_pending();
             }
@@ -499,7 +487,7 @@ impl App {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Esc if self.pane_open => self.close_pane(),
             KeyCode::Esc => self.quit = true,
-            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.open_pane(),
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.open_pane()?,
             KeyCode::Down | KeyCode::Char('j') => self.move_by(1)?,
             KeyCode::Up | KeyCode::Char('k') => self.move_by(-1)?,
             KeyCode::PageDown | KeyCode::Char(' ') => self.move_by(page)?,
@@ -590,7 +578,7 @@ impl App {
                 let i = self.table.offset() + (m.row - self.rows_area.y) as usize;
                 if i < self.items.len() {
                     self.select(i)?;
-                    self.open_pane();
+                    self.open_pane()?;
                 }
             }
             MouseEventKind::Down(MouseButton::Left) if in_pane => self.focus = Focus::Reader,
@@ -601,6 +589,7 @@ impl App {
 
     /// Edits the body text in `$VISUAL` or `$EDITOR` (vi without either).
     fn edit_text(&mut self) -> Res<()> {
+        self.fetch_selected()?;
         let Some(m) = self.selected() else {
             return Ok(());
         };
@@ -734,7 +723,7 @@ impl App {
                 cells.push(Cell::from(title).style(title_style));
                 if wide {
                     cells.push(Cell::from(it.authors.clone()).style(Style::new().dark_gray()));
-                    cells.push(Cell::from(format!("{:>5}", it.words)));
+                    cells.push(Cell::from(format!("{:>5}", it.m.words)));
                     cells.push(Cell::from(
                         m.article_score
                             .map(|s| format!("{s:.2}"))
@@ -815,14 +804,17 @@ impl App {
             Line::from(vec![
                 Span::styled(m.site.clone(), Style::new().fg(Color::Cyan)),
                 "  ".into(),
-                value("publish_date", m.publish_date.clone().unwrap_or_default()),
+                value("publish_date", m.publish_date.clone()),
             ]),
-            Line::from(vec!["by ".dark_gray(), value("authors", authors_of(m))]),
+            Line::from(vec![
+                "by ".dark_gray(),
+                value("authors", m.authors.join(", ")),
+            ]),
             Line::from(m.url.clone().blue().underlined()),
             Line::from(
                 format!(
                     "{} words · {} · {} · score {} · #{}",
-                    item.map(|i| i.words).unwrap_or(0),
+                    m.words,
                     m.kind,
                     m.review_status,
                     m.article_score
@@ -856,6 +848,9 @@ impl App {
         } else {
             Style::new()
         };
+        if item.is_some_and(|i| !i.full) && !pending.contains_key("text") {
+            lines.push(Line::from("loading the text…".dark_gray()));
+        }
         for p in text.split("\n\n").filter(|p| !p.trim().is_empty()) {
             lines.push(Line::styled(p.trim().to_string(), style));
             lines.push(Line::default());
@@ -935,8 +930,8 @@ fn leave() {
 }
 
 /// Runs the interface until the user quits.
-pub fn run(store: SqliteStore, config: Config, source: String) -> Res<()> {
-    let mut app = App::new(store, config, source)?;
+pub fn run(client: Client, source: String) -> Res<()> {
+    let mut app = App::new(client, source)?;
     let mut terminal = ratatui::init();
     execute!(stdout(), EnableMouseCapture)?;
     let res = event_loop(&mut app, &mut terminal);
@@ -981,6 +976,7 @@ fn event_loop(app: &mut App, terminal: &mut DefaultTerminal) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use newspaper::db::Store;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -995,11 +991,26 @@ mod tests {
         app.key(KeyEvent::new(c, KeyModifiers::NONE)).unwrap();
     }
 
-    fn app(page: u64) -> App {
-        let store = SqliteStore::memory().unwrap();
-        let mut c = Config::default();
+    /// A daemon with two stored articles, served on a free loopback port
+    /// for the rest of the test run, and the app connected to it.
+    fn served(page: u64) -> (App, std::sync::Arc<newspaper::daemon::Daemon>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "np-tui-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = newspaper::daemon::Settings {
+            db: dir.join("a.db"),
+            state: dir.join("sources.json"),
+            ..Default::default()
+        };
+        let mut c = newspaper::Config::default();
         c.profiles = newspaper::Profiles::new();
         c.fetch_images = false;
+        let d = newspaper::daemon::Daemon::new(settings, c.clone()).unwrap();
         for (url, file) in [
             (
                 "https://edition.cnn.com/2013/11/27/travel/weather-thanksgiving/index.html",
@@ -1018,9 +1029,24 @@ mod tests {
             let mut a = newspaper::Article::with_config(url, c.clone()).unwrap();
             a.download_html(&html);
             a.parse().unwrap();
-            store.save(&a).unwrap();
+            newspaper::db::Store::save(d.store.as_ref(), &a).unwrap();
         }
-        App::with_page(store, c, "human:test".into(), page).unwrap()
+        let server = newspaper::daemon::serve_background(
+            std::sync::Arc::clone(&d),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .unwrap();
+        let client = Client::connect(&server.addr.to_string()).unwrap();
+        // Served until the tests end.
+        std::mem::forget(server);
+        (
+            App::with_page(client, "human:test".into(), page).unwrap(),
+            d,
+        )
+    }
+
+    fn app(page: u64) -> App {
+        served(page).0
     }
 
     fn screen(app: &mut App) -> String {
@@ -1066,6 +1092,13 @@ mod tests {
     fn enter_slides_the_reader_in_and_esc_out() {
         let mut a = app(PAGE);
         let title = a.selected().unwrap().title.clone();
+        assert!(
+            a.selected().unwrap().text.is_empty(),
+            "lists come without the text"
+        );
+        code(&mut a, KeyCode::Enter);
+        assert!(a.pane_open && a.focus == Focus::Reader);
+        // Opening fetched the text.
         let first_words: String = a
             .selected()
             .unwrap()
@@ -1074,8 +1107,7 @@ mod tests {
             .take(3)
             .collect::<Vec<_>>()
             .join(" ");
-        code(&mut a, KeyCode::Enter);
-        assert!(a.pane_open && a.focus == Focus::Reader);
+        assert!(!first_words.is_empty());
         // The slide moves with time.
         a.last_tick = Instant::now() - SLIDE / 2;
         assert!(a.tick());
@@ -1126,7 +1158,7 @@ mod tests {
 
     #[test]
     fn review_with_a_correction() {
-        let mut a = app(PAGE);
+        let (mut a, d) = served(PAGE);
         code(&mut a, KeyCode::Tab);
         assert_eq!(a.tab, Tab::Review);
         assert_eq!(a.items.len(), 2);
@@ -1146,11 +1178,11 @@ mod tests {
         assert!(a.status.contains("title"), "{}", a.status);
         assert_eq!(a.items.len(), 1);
         assert!(a.pane_open, "the reader stays open on the next one");
-        let stored = a.store.get(first.id).unwrap().unwrap();
+        let stored = d.store.get(first.id).unwrap().unwrap();
         assert_eq!(stored.title, "A better title");
         assert_eq!(stored.review_status, status::REVIEWED);
         assert!(
-            a.store
+            d.store
                 .revisions(first.id)
                 .unwrap()
                 .iter()
@@ -1162,7 +1194,7 @@ mod tests {
         press(&mut a, "x");
         assert!(a.items.is_empty() && !a.pane_open);
         assert_eq!(
-            a.store.get(second).unwrap().unwrap().review_status,
+            d.store.get(second).unwrap().unwrap().review_status,
             status::REJECTED
         );
         assert!(screen(&mut a).contains("Nothing to review"));

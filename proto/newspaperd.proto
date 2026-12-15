@@ -1,4 +1,6 @@
-// Control interface of newspaperd, the crawling daemon.
+// Interface of newspaperd, the crawling daemon: control, and the articles
+// it stored. It has no authentication: newspaperd listens on loopback
+// addresses only, for clients on the same machine.
 syntax = "proto3";
 
 package newspaperd.v1;
@@ -16,6 +18,15 @@ service Newspaperd {
   rpc Resume(PauseRequest) returns (StatusReply);
   // Metrics of the daemon, as a report or in the Prometheus format.
   rpc Metrics(MetricsRequest) returns (MetricsReply);
+
+  // Stored articles, newest first, without their text.
+  rpc ListArticles(ListArticlesRequest) returns (ListArticlesReply);
+  // Articles to review, the least certain first, without their text.
+  rpc ReviewQueue(ReviewQueueRequest) returns (ListArticlesReply);
+  // One stored article, with its text.
+  rpc GetArticle(GetArticleRequest) returns (Article);
+  // Review an article: stored, applied to the article, and learned from.
+  rpc SubmitReview(Review) returns (ReviewReply);
 }
 
 message StatusRequest {}
@@ -62,3 +73,88 @@ message PauseRequest { string url = 1; }
 
 message MetricsRequest { bool prometheus = 1; }
 message MetricsReply { string text = 1; }
+
+message Article {
+  int64 id = 1;
+  string url = 2;
+  string site = 3;
+  string title = 4;
+  string description = 5;
+  repeated string authors = 6;
+  // ISO 8601; empty when unknown.
+  string publish_date = 7;
+  string kind = 8;
+  // pending, reviewed or rejected.
+  string review_status = 9;
+  optional double article_score = 10;
+  string summary = 11;
+  // Empty in lists; see GetArticle.
+  string text = 12;
+  string top_image = 13;
+  string language = 14;
+  uint32 words = 15;
+  // Unix seconds.
+  int64 updated_at = 16;
+}
+
+message ListArticlesRequest {
+  // Words to find in the title, description and text.
+  string text = 1;
+  string site = 2;
+  string kind = 3;
+  string review_status = 4;
+  // 0 for 50; at most 1000.
+  uint64 limit = 5;
+  uint64 offset = 6;
+}
+
+message ReviewQueueRequest {
+  uint64 limit = 1;
+  uint64 offset = 2;
+}
+
+message ListArticlesReply { repeated Article articles = 1; }
+
+// By id, or by URL when id is 0.
+message GetArticleRequest {
+  int64 id = 1;
+  string url = 2;
+}
+
+message StripPattern {
+  string field = 1;
+  // Regular expression removed from the field on the whole site.
+  string pattern = 2;
+}
+
+message Review {
+  string url = 1;
+  // Who reviews, e.g. human:alice or agent:claude.
+  string source = 2;
+  optional bool is_article = 3;
+  // article, listing, video, gallery, paywall, error, advertisement or other.
+  string kind = 4;
+  // Right values: title, description, text, authors (comma separated),
+  // publish_date, top_image, summary, language.
+  map<string, string> corrections = 5;
+  // CSS selectors of fields on this site.
+  map<string, string> selectors = 6;
+  // Elements to remove on the whole site.
+  repeated string remove_selectors = 7;
+  repeated StripPattern strip_patterns = 8;
+  // 1 to 5; 0 for none.
+  uint32 rating = 9;
+  string note = 10;
+}
+
+message ReviewReply {
+  // The article after the review, when it is stored.
+  optional Article article = 1;
+  // Fields changed in the stored article.
+  repeated string revisions = 2;
+  // Fields the extraction got wrong.
+  repeated string wrong_fields = 3;
+  // Selectors learned for the site, by field.
+  map<string, string> learned_selectors = 4;
+  bool trained_classifier = 5;
+}

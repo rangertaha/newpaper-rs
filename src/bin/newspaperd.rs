@@ -22,7 +22,9 @@ struct Args {
     #[arg(short, long, env = "NEWSPAPER_CONFIG", value_name = "FILE")]
     config: Option<PathBuf>,
 
-    /// Address of the gRPC control interface [default: 127.0.0.1:7171].
+    /// Address of the gRPC interface, a loopback address: it has no
+    /// authentication, so only clients on this machine may connect
+    /// [default: 127.0.0.1:7171].
     #[arg(long, env = "NEWSPAPERD_LISTEN")]
     listen: Option<std::net::SocketAddr>,
 
@@ -123,6 +125,7 @@ fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
             .parse()
             .map_err(|e| format!("bad listen address in the configuration: {e}"))?,
     };
+    daemon::check_listen(&listen)?;
 
     let mut c = Config::default();
     // A crawler that runs unattended keeps to robots.txt unless told not to.

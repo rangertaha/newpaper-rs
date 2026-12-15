@@ -30,12 +30,12 @@ required-features = ["daemon"]
 default = ["db", "daemon", "tui"]
 # SQLite storage of articles through sea-orm (`newspaper::db`, `newspaper db`).
 db = ["dep:sea-orm", "dep:tokio"]
-# `newspaper tui`: review and browse stored articles in the terminal.
-tui = ["db", "dep:ratatui"]
+# `newspaper tui`: read and review the articles of newspaperd in the terminal.
+tui = ["daemon", "dep:ratatui"]
 # The newspaperd crawling daemon and its gRPC control interface
 # (`newspaper::daemon`, `newspaper daemon`).
 daemon = [
-    "db", "dep:tonic", "dep:tonic-prost", "dep:prost", "dep:protox", "dep:tonic-prost-build",
+    "db", "dep:tonic", "dep:tonic-prost", "dep:prost", "dep:protox", "dep:tonic-prost-build", "dep:tokio-stream",
     "tokio/macros", "tokio/rt-multi-thread", "tokio/signal", "tokio/time", "tokio/sync", "tokio/net",
 ]
 
@@ -73,6 +73,7 @@ tonic = { version = "0.14", optional = true }
 tonic-prost = { version = "0.14", optional = true }
 prost = { version = "0.14", optional = true }
 tokio = { version = "1", optional = true, features = ["rt"] }
+tokio-stream = { version = "0.1", optional = true, features = ["net"] }
 url = "2"
 
 [target.'cfg(unix)'.dependencies]

@@ -185,9 +185,13 @@ enum Cmd {
         #[arg(long, value_enum, default_value_t = Format::Json)]
         format: Format,
     },
-    /// Review and browse stored articles in a full-screen terminal interface.
+    /// Read and review the articles of newspaperd in a full-screen terminal interface.
     #[cfg(feature = "tui")]
     Tui {
+        /// The daemon's gRPC address [default: `listen` in the [daemon]
+        /// section of the configuration, or http://127.0.0.1:7171].
+        #[arg(long, env = "NEWSPAPERD_ADDR")]
+        addr: Option<String>,
         /// Who reviews, stored with each review.
         #[arg(long, default_value = "human:tui")]
         source: String,
@@ -453,9 +457,12 @@ fn run(cli: Cli) -> Res<()> {
             print_stored(&newspaper::db::Store::review_queue(&s, limit)?, format)
         }
         #[cfg(feature = "tui")]
-        Some(Cmd::Tui { source }) => {
-            let c = config(&ParseOpts::default(), &profiles)?;
-            tui::run(store(g)?, c, source)
+        Some(Cmd::Tui { addr, source }) => {
+            let addr = addr.unwrap_or_else(daemon_addr);
+            let client = newspaper::client::Client::connect(&addr).map_err(|e| {
+                format!("{e}\nStart it with `systemctl start newspaperd` or `newspaperd`, or give --addr.")
+            })?;
+            tui::run(client, source)
         }
         Some(Cmd::Feedback(a)) => feedback(&a, g, &profiles),
         Some(Cmd::Stats { site, prometheus }) => {
@@ -468,21 +475,7 @@ fn run(cli: Cli) -> Res<()> {
         }
         Some(Cmd::Mcp) => mcp(g, &profiles),
         #[cfg(feature = "daemon")]
-        Some(Cmd::Daemon { addr, cmd }) => {
-            let addr = addr.unwrap_or_else(|| {
-                let l = file()
-                    .daemon
-                    .listen
-                    .clone()
-                    .unwrap_or_else(|| newspaper::daemon::DEFAULT_LISTEN.into());
-                if l.contains("://") {
-                    l
-                } else {
-                    format!("http://{l}")
-                }
-            });
-            daemon_cmd(&addr, cmd)
-        }
+        Some(Cmd::Daemon { addr, cmd }) => daemon_cmd(&addr.unwrap_or_else(daemon_addr), cmd),
         Some(Cmd::Config(c)) => config_cmd(c, g, &loaded),
         Some(Cmd::Languages) => {
             for (code, name) in newspaper::languages() {
@@ -1066,10 +1059,21 @@ fn mcp(g: &Global, profiles: &Profiles) -> Res<()> {
     Ok(())
 }
 
+/// newspaperd's address in the configuration files, or the default.
+#[cfg(feature = "daemon")]
+fn daemon_addr() -> String {
+    newspaper::client::endpoint(
+        file()
+            .daemon
+            .listen
+            .as_deref()
+            .unwrap_or(newspaper::daemon::DEFAULT_LISTEN),
+    )
+}
+
 #[cfg(feature = "daemon")]
 fn daemon_cmd(addr: &str, cmd: DaemonCmd) -> Res<()> {
-    use newspaper::daemon::pb;
-    use pb::newspaperd_client::NewspaperdClient;
+    use newspaper::client::pb;
 
     fn when(t: i64) -> String {
         if t <= 0 {
@@ -1122,58 +1126,52 @@ fn daemon_cmd(addr: &str, cmd: DaemonCmd) -> Res<()> {
         }
     }
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    rt.block_on(async {
-        let mut c = NewspaperdClient::connect(addr.to_string())
-            .await
-            .map_err(|e| format!("cannot reach newspaperd at {addr}: {e}"))?;
-        match cmd {
-            DaemonCmd::Status { json } => {
-                let s = c.status(pb::StatusRequest {}).await?.into_inner();
-                if json {
-                    let v = serde_json::json!({
-                        "version": s.version, "started": s.started, "paused": s.paused, "db": s.db, "articles": s.articles,
-                        "sources": s.sources.iter().map(|x| serde_json::json!({
-                            "url": x.url, "site": x.site, "paused": x.paused, "crawling": x.crawling,
-                            "only_homepage": x.only_homepage, "limit": x.limit, "last_crawl": x.last_crawl,
-                            "next_crawl": x.next_crawl, "last_found": x.last_found, "last_new": x.last_new,
-                            "crawls": x.crawls, "last_error": x.last_error})).collect::<Vec<_>>(),
-                    });
-                    println!("{}", serde_json::to_string_pretty(&v)?);
-                } else {
-                    print_status(&s);
-                }
-            }
-            DaemonCmd::Add { url, only_homepage, limit } => {
-                let s = c.add_source(pb::AddSourceRequest { url, only_homepage, limit }).await?.into_inner();
-                println!("added {}", s.url);
-            }
-            DaemonCmd::Remove { url } => {
-                let r = c.remove_source(pb::RemoveSourceRequest { url: url.clone() }).await?.into_inner();
-                if !r.removed {
-                    return Err(format!("no source {url}").into());
-                }
-                println!("removed {url}");
-            }
-            DaemonCmd::Crawl { url } => {
-                let r = c.crawl_now(pb::CrawlNowRequest { url: url.unwrap_or_default() }).await?.into_inner();
-                if r.queued.is_empty() {
-                    return Err("no such source".into());
-                }
-                for u in r.queued {
-                    println!("queued {u}");
-                }
-            }
-            DaemonCmd::Pause { url } => print_status(&c.pause(pb::PauseRequest { url: url.unwrap_or_default() }).await?.into_inner()),
-            DaemonCmd::Resume { url } => print_status(&c.resume(pb::PauseRequest { url: url.unwrap_or_default() }).await?.into_inner()),
-            DaemonCmd::Metrics { prometheus } => {
-                print!("{}", c.metrics(pb::MetricsRequest { prometheus }).await?.into_inner().text);
+    let mut c = newspaper::client::Client::connect(addr)?;
+    match cmd {
+        DaemonCmd::Status { json } => {
+            let s = c.status()?;
+            if json {
+                let v = serde_json::json!({
+                    "version": s.version, "started": s.started, "paused": s.paused, "db": s.db, "articles": s.articles,
+                    "sources": s.sources.iter().map(|x| serde_json::json!({
+                        "url": x.url, "site": x.site, "paused": x.paused, "crawling": x.crawling,
+                        "only_homepage": x.only_homepage, "limit": x.limit, "last_crawl": x.last_crawl,
+                        "next_crawl": x.next_crawl, "last_found": x.last_found, "last_new": x.last_new,
+                        "crawls": x.crawls, "last_error": x.last_error})).collect::<Vec<_>>(),
+                });
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                print_status(&s);
             }
         }
-        Ok::<(), Box<dyn std::error::Error>>(())
-    })
+        DaemonCmd::Add {
+            url,
+            only_homepage,
+            limit,
+        } => {
+            let s = c.add_source(&url, only_homepage, limit)?;
+            println!("added {}", s.url);
+        }
+        DaemonCmd::Remove { url } => {
+            if !c.remove_source(&url)? {
+                return Err(format!("no source {url}").into());
+            }
+            println!("removed {url}");
+        }
+        DaemonCmd::Crawl { url } => {
+            let queued = c.crawl_now(url.as_deref())?;
+            if queued.is_empty() {
+                return Err("no such source".into());
+            }
+            for u in queued {
+                println!("queued {u}");
+            }
+        }
+        DaemonCmd::Pause { url } => print_status(&c.pause(url.as_deref())?),
+        DaemonCmd::Resume { url } => print_status(&c.resume(url.as_deref())?),
+        DaemonCmd::Metrics { prometheus } => print!("{}", c.metrics(prometheus)?),
+    }
+    Ok(())
 }
 
 /// `--skip-nlp`, or `nlp = false` in the configuration.

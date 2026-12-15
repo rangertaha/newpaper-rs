@@ -60,10 +60,13 @@ $ newspaper db stats
 
 ```console
 $ newspaper tui
+$ newspaper tui --addr 127.0.0.1:7171     # default: listen in [daemon]
 $ newspaper tui --source human:alice      # who the reviews are from
 ```
 
-Stored articles fill a table (date, site, title, authors, words, article
+The TUI is a client of [the service](daemon.md): it reads and reviews the
+articles newspaperd stored, over gRPC, so the service must be running.
+Articles fill a table (date, site, title, authors, words, article
 score, review status) that loads more rows as you scroll, with the keys or
 the mouse wheel. Enter or a click slides in a pane on the right to read the
 selected article; in it, `j`/`k` scroll, `n`/`p` go to the next or previous

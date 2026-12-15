@@ -116,10 +116,10 @@ newspaper db stats
 ### Reading in the terminal
 
 ```sh
-newspaper tui
+newspaper tui                # newspaperd's articles, over gRPC
 ```
 
-Stored articles in a table that loads more as you scroll. Enter or a click
+The articles of the crawling service in a table that loads more as you scroll. Enter or a click
 slides in a pane on the right to read the selected article; Tab switches to
 the review queue, `/` searches, and single keys review the selected article
 (`a` article, `x` not one, `e` to correct a field, `?` for all keys).

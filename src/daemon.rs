@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::{NewCrawlRun, SqliteStore, Store};
 use crate::feedback::site_of;
-use crate::{Config, Profiles, Result, Source, metrics};
+use crate::{Config, Feedback, Profiles, Result, Source, metrics};
 
 /// Generated gRPC code.
 #[allow(clippy::all, missing_docs)]
@@ -476,8 +476,191 @@ impl Daemon {
     }
 }
 
+/// Refuses addresses other machines could reach: the interface has no
+/// authentication, so it serves local clients only.
+pub fn check_listen(addr: &std::net::SocketAddr) -> std::result::Result<(), String> {
+    if addr.ip().is_loopback() {
+        Ok(())
+    } else {
+        Err(format!(
+            "cannot listen on {addr}: the gRPC interface has no authentication and listens on \
+             loopback addresses only (127.0.0.1 or [::1])"
+        ))
+    }
+}
+
+/// Most articles one list returns.
+pub const MAX_LIST: u64 = 1000;
+
+/// A stored article as a gRPC message; `with_text` false leaves the text out.
+pub fn article_message(m: &crate::db::StoredArticle, with_text: bool) -> pb::Article {
+    pb::Article {
+        id: m.id,
+        url: m.url.clone(),
+        site: m.site.clone(),
+        title: m.title.clone(),
+        description: m.description.clone(),
+        authors: m
+            .authors
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        publish_date: m.publish_date.clone().unwrap_or_default(),
+        kind: m.kind.clone(),
+        review_status: m.review_status.clone(),
+        article_score: m.article_score,
+        summary: m.summary.clone(),
+        text: if with_text {
+            m.text.clone()
+        } else {
+            String::new()
+        },
+        top_image: m.top_image.clone(),
+        language: m.language.clone(),
+        words: m.text.split_whitespace().count() as u32,
+        updated_at: m.updated_at.timestamp(),
+    }
+}
+
+/// A review message as [`Feedback`], checked.
+pub fn review_feedback(r: pb::Review) -> std::result::Result<Feedback, String> {
+    if r.url.is_empty() {
+        return Err("the review needs the article's URL".into());
+    }
+    let kind = if r.kind.is_empty() {
+        None
+    } else {
+        Some(r.kind.parse::<crate::PageKind>()?)
+    };
+    let rating = match r.rating {
+        0 => None,
+        n @ 1..=5 => Some(n as u8),
+        n => return Err(format!("rating {n}: give 1 to 5")),
+    };
+    let mut fb = Feedback {
+        url: r.url,
+        source: if r.source.is_empty() {
+            "client:grpc".into()
+        } else {
+            r.source
+        },
+        is_article: r.is_article.or(kind.map(|k| k == crate::PageKind::Article)),
+        kind,
+        rating,
+        note: r.note,
+        corrections: r.corrections.into_iter().collect(),
+        selectors: r.selectors.into_iter().collect(),
+        ..Default::default()
+    };
+    fb.cleaning.remove_selectors = r.remove_selectors;
+    for p in r.strip_patterns {
+        fb.cleaning
+            .strip_patterns
+            .entry(p.field)
+            .or_default()
+            .push(p.pattern);
+    }
+    Ok(fb)
+}
+
+impl Daemon {
+    fn list_articles(&self, r: pb::ListArticlesRequest) -> Result<pb::ListArticlesReply> {
+        let some = |s: String| (!s.is_empty()).then_some(s);
+        let q = crate::db::Query {
+            text: r.text,
+            site: some(r.site),
+            kind: some(r.kind),
+            review_status: some(r.review_status),
+            limit: Some(if r.limit == 0 {
+                50
+            } else {
+                r.limit.min(MAX_LIST)
+            }),
+            offset: Some(r.offset),
+        };
+        let articles = self
+            .store
+            .search(&q)?
+            .iter()
+            .map(|m| article_message(m, false))
+            .collect();
+        Ok(pb::ListArticlesReply { articles })
+    }
+
+    fn review_queue(&self, r: pb::ReviewQueueRequest) -> Result<pb::ListArticlesReply> {
+        let limit = if r.limit == 0 {
+            50
+        } else {
+            r.limit.min(MAX_LIST)
+        };
+        let articles = self
+            .store
+            .review_queue(r.offset + limit)?
+            .iter()
+            .skip(r.offset as usize)
+            .map(|m| article_message(m, false))
+            .collect();
+        Ok(pb::ListArticlesReply { articles })
+    }
+
+    fn get_article(&self, r: pb::GetArticleRequest) -> Result<Option<pb::Article>> {
+        let m = if r.id != 0 {
+            self.store.get(r.id)?
+        } else {
+            self.store.get_by_url(&r.url)?
+        };
+        Ok(m.map(|m| article_message(&m, true)))
+    }
+
+    fn submit_review(&self, fb: Feedback) -> Result<pb::ReviewReply> {
+        let r = crate::db::submit(self.store.as_ref(), &self.config, &fb)?;
+        if let Err(e) = self.profiles().save() {
+            log::error!("cannot save the profiles: {e}");
+        }
+        let article = self
+            .store
+            .get_by_url(&fb.url)?
+            .map(|m| article_message(&m, true));
+        let mut reply = pb::ReviewReply {
+            article,
+            revisions: r.review.revisions,
+            ..Default::default()
+        };
+        if let Some(l) = r.learned {
+            reply.wrong_fields = l
+                .accuracy
+                .into_iter()
+                .filter(|(_, ok)| !ok)
+                .map(|(f, _)| f)
+                .collect();
+            reply.learned_selectors = l.learned_selectors.into_iter().collect();
+            reply.trained_classifier = l.trained_classifier;
+        }
+        Ok(reply)
+    }
+}
+
 /// The gRPC service.
 pub struct Service(pub Arc<Daemon>);
+
+impl Service {
+    /// Runs `f` on the daemon on a blocking thread: the database and the
+    /// parser must not hold up the server.
+    async fn blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Daemon) -> Result<T> + Send + 'static,
+    ) -> std::result::Result<T, tonic::Status> {
+        let d = Arc::clone(&self.0);
+        tokio::task::spawn_blocking(move || f(&d))
+            .await
+            .map_err(|e| tonic::Status::internal(e.to_string()))?
+            .map_err(|e| tonic::Status::internal(e.to_string()))
+    }
+}
 
 type Reply<T> = std::result::Result<tonic::Response<T>, tonic::Status>;
 
@@ -526,6 +709,46 @@ impl pb::newspaperd_server::Newspaperd for Service {
         };
         Ok(tonic::Response::new(pb::MetricsReply { text }))
     }
+
+    async fn list_articles(
+        &self,
+        r: tonic::Request<pb::ListArticlesRequest>,
+    ) -> Reply<pb::ListArticlesReply> {
+        let r = r.into_inner();
+        self.blocking(move |d| d.list_articles(r))
+            .await
+            .map(tonic::Response::new)
+    }
+
+    async fn review_queue(
+        &self,
+        r: tonic::Request<pb::ReviewQueueRequest>,
+    ) -> Reply<pb::ListArticlesReply> {
+        let r = r.into_inner();
+        self.blocking(move |d| d.review_queue(r))
+            .await
+            .map(tonic::Response::new)
+    }
+
+    async fn get_article(&self, r: tonic::Request<pb::GetArticleRequest>) -> Reply<pb::Article> {
+        let r = r.into_inner();
+        let what = if r.id != 0 {
+            format!("article {}", r.id)
+        } else {
+            r.url.clone()
+        };
+        match self.blocking(move |d| d.get_article(r)).await? {
+            Some(a) => Ok(tonic::Response::new(a)),
+            None => Err(tonic::Status::not_found(format!("{what} is not stored"))),
+        }
+    }
+
+    async fn submit_review(&self, r: tonic::Request<pb::Review>) -> Reply<pb::ReviewReply> {
+        let fb = review_feedback(r.into_inner()).map_err(tonic::Status::invalid_argument)?;
+        self.blocking(move |d| d.submit_review(fb))
+            .await
+            .map(tonic::Response::new)
+    }
 }
 
 /// Serves gRPC on `addr` until `shutdown` completes, then stops the daemon.
@@ -543,6 +766,93 @@ pub async fn serve(
         .await;
     daemon.stop();
     res
+}
+
+/// A daemon served on a thread of its own; dropping it stops both.
+pub struct Background {
+    /// The address it listens on.
+    pub addr: std::net::SocketAddr,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for Background {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Background")
+            .field("addr", &self.addr)
+            .finish()
+    }
+}
+
+/// Serves `daemon` on `addr` (port 0 for a free one) in the background,
+/// for programs that embed it. Returns once it accepts connections.
+pub fn serve_background(daemon: Arc<Daemon>, addr: std::net::SocketAddr) -> Result<Background> {
+    check_listen(&addr).map_err(crate::Error::Daemon)?;
+    let listener = std::net::TcpListener::bind(addr)?;
+    let addr = listener.local_addr()?;
+    listener.set_nonblocking(true)?;
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (ready_tx, ready) = mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("newspaperd-grpc".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e.to_string()));
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                let listener = match tokio::net::TcpListener::from_std(listener) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e.to_string()));
+                        return;
+                    }
+                };
+                let _ = ready_tx.send(Ok(()));
+                daemon.start();
+                let res = tonic::transport::Server::builder()
+                    .add_service(pb::newspaperd_server::NewspaperdServer::new(Service(
+                        Arc::clone(&daemon),
+                    )))
+                    .serve_with_incoming_shutdown(
+                        tokio_stream::wrappers::TcpListenerStream::new(listener),
+                        async {
+                            let _ = stopped.await;
+                        },
+                    )
+                    .await;
+                daemon.stop();
+                if let Err(e) = res {
+                    log::error!("gRPC server: {e}");
+                }
+            });
+        })?;
+    ready
+        .recv()
+        .map_err(|e| crate::Error::Daemon(e.to_string()))?
+        .map_err(crate::Error::Daemon)?;
+    Ok(Background {
+        addr,
+        stop: Some(stop),
+        thread: Some(thread),
+    })
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        if let Some(s) = self.stop.take() {
+            let _ = s.send(());
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 #[cfg(test)]

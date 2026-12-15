@@ -117,6 +117,37 @@ let mut config = Config::default();
 config.fetcher = Some(Arc::new(Logged(HttpFetcher)));
 ```
 
+## The service client
+
+`newspaper::client::Client` connects to a running newspaperd (feature
+`daemon`). It blocks; async programs can use `client::AsyncClient`, the
+generated tonic client, with the messages of `client::pb`.
+
+```rust
+use newspaper::client::{ArticleQuery, Client};
+use newspaper::{Feedback, PageKind};
+
+let mut c = Client::connect_default()?;          // [daemon] listen, or 127.0.0.1:7171
+c.add_source("https://www.example.com", false, 20)?;
+c.crawl_now(None)?;
+
+let q = ArticleQuery { text: "storm".into(), limit: 100, ..Default::default() };
+for a in c.list_articles(&q)? {                  // without the text; a.words counts it
+    println!("{} {} {}", a.id, a.words, a.title);
+}
+let a = c.get_article(1)?.expect("stored");     // with the text
+
+let mut fb = Feedback { url: a.url.clone(), source: "human:me".into(), ..Default::default() };
+fb.kind = Some(PageKind::Article);
+fb.is_article = Some(true);
+fb.corrections.insert("title".into(), "The Right Title".into());
+let r = c.submit_review(&fb)?;                    // stored, applied, learned from
+println!("changed {:?}, wrong {:?}", r.revisions, r.wrong_fields);
+```
+
+`daemon::serve_background` runs a daemon on a thread of its own in your
+program, and stops it when dropped.
+
 ## Storage
 
 ```rust

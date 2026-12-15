@@ -2353,6 +2353,7 @@ dependencies = [
  "texting_robots",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-stream",
  "toml",
  "tonic",
  "tonic-prost",
