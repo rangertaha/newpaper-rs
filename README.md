@@ -4,6 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/rangertaha/newpaper-rs)](https://github.com/rangertaha/newpaper-rs/releases/latest)
 [![crates.io](https://img.shields.io/crates/v/newspaper.svg)](https://crates.io/crates/newspaper)
 [![docs.rs](https://img.shields.io/docsrs/newspaper)](https://docs.rs/newspaper)
+[![Docs](https://img.shields.io/badge/docs-site-blue.svg)](https://rangertaha.github.io/newpaper-rs/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust 1.94+](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](https://www.rust-lang.org)
 

@@ -19,7 +19,7 @@ TARGET_FLAG := --target $(TARGET)
 endif
 
 .DEFAULT_GOAL := help
-.PHONY: help build install assets test fmt fmt-check lint doc deny msrv check datasets bench train deb rpm clean
+.PHONY: help build install assets test fmt fmt-check lint doc docs deny msrv check datasets bench train deb rpm clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -54,6 +54,10 @@ lint: ## Run clippy with warnings as errors
 
 doc: ## Build the API docs, failing on warnings
 	RUSTDOCFLAGS="-D warnings" $(CARGO) doc --all-features --no-deps --locked
+
+docs: ## Build the documentation site into target/docs-html
+	[ -x target/docs-venv/bin/sphinx-build ] || { python3 -m venv target/docs-venv && target/docs-venv/bin/pip install -q -r docs/requirements.txt; }
+	target/docs-venv/bin/sphinx-build -W --keep-going -b html docs target/docs-html
 
 deny: ## Check advisories, licenses and sources (needs cargo-deny)
 	$(CARGO) deny check
