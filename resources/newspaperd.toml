@@ -1,0 +1,98 @@
+# Configuration of newspaperd, the crawling service.
+#
+# Written on first run: /etc/newspaper/newspaperd.toml for the system
+# service, ~/.config/newspaper/newspaperd.toml when a user runs newspaperd.
+# Flags and environment variables override it; `--config FILE` reads FILE.
+# Restart the service after a change: sudo systemctl restart newspaperd
+# Every setting is optional: uncomment what you want to change.
+
+[daemon]
+# Address of the gRPC API, for `newspaper`, its terminal reader and its MCP
+# server on this machine. A loopback address: 127.0.0.1 or [::1].
+# listen = "127.0.0.1:7171"
+# Address of the HTTP/JSON API, for clients on other machines; off unless
+# set. It has NO authentication: anyone who reaches it can read the
+# articles, add sites and send reviews. "0.0.0.0:8080" serves every network.
+# public = "0.0.0.0:8080"
+# Minutes between crawls of a site without history, and the bounds of the
+# adaptive interval.
+# interval = 60
+# min_interval = 10
+# max_interval = 1440
+# Crawls running at once.
+# workers = 2
+# Most articles downloaded per crawl.
+# limit = 50
+# File of the sources and their schedule; default DATA_DIR/sources.json.
+# state = "~/.local/share/newspaper/sources.json"
+# Sites added on start, besides those added with `newspaper daemon add`.
+# sources = ["https://www.example.com"]
+
+[notifications]
+# Desktop notifications, through notify-send. They need a desktop session:
+# a newspaperd run by a logged-in user, not the system service.
+# enabled = true
+# After a crawl that stored new articles, and how many it takes.
+# new_articles = true
+# min_new = 1
+# After a crawl that failed.
+# errors = true
+# After a crawl that stored articles matching [watch]. With new_articles
+# off, only these and errors are sent.
+# matches = true
+# Run this instead of notify-send (by sh -c), with NEWSPAPER_EVENT
+# (new_articles, matches or error), NEWSPAPER_TITLE, NEWSPAPER_BODY,
+# NEWSPAPER_SOURCE, NEWSPAPER_NEW and NEWSPAPER_MATCHES in the environment.
+# command = "logger -t newspaperd \"$NEWSPAPER_TITLE: $NEWSPAPER_BODY\""
+
+[watch]
+# What to watch new articles for, in their title, description, text and
+# keywords. Matches are notified, and teach each site's profile which links
+# and sections lead to them: those are downloaded and visited first, and
+# sites with recent matches are crawled twice as often.
+# Words or phrases: whole words, any case.
+# keywords = ["climate", "rate cut", "open source"]
+# Regular expressions (Rust syntax), any case; (?-i) to match case.
+# patterns = ['\bCVE-\d{4}-\d+\b', '(?-i)\bNASA\b']
+
+# How the service downloads, extracts, learns and stores. Under systemd its
+# data is in /var/lib/newspaper, its caches in /var/cache/newspaper.
+[http]
+# user_agent = "newspaper/0.1"
+# Seconds to wait for a response.
+# request_timeout = 10
+# proxy = "http://proxy.example:3128"
+# verify_ssl = true
+# honor_robots_txt = true
+# Allow localhost and private networks (10.x, 192.168.x...).
+# allow_private_hosts = false
+# follow_meta_refresh = false
+# Parallel downloads.
+# threads = 10
+# headers = { "Accept-Language" = "en" }
+# cookies = { consent = "yes" }
+
+[extract]
+# Language code; detected from the page when not set.
+# language = "en"
+# Download images to find the top image.
+# fetch_images = true
+# Keywords and summary.
+# nlp = true
+# max_keywords = 10
+# max_summary_sentences = 5
+# Pages with fewer words or sentences are not articles.
+# min_word_count = 300
+# min_sentence_count = 7
+# Use the trained block model next to the heuristic.
+# block_model = true
+
+[learning]
+# Learn from every run and from reviews, and use what was learned.
+# enabled = true
+# File of the profiles; default DATA_DIR/profiles.json.
+# profiles = "~/.local/share/newspaper/profiles.json"
+
+[storage]
+# Default DATA_DIR/articles.db.
+# database = "~/.local/share/newspaper/articles.db"

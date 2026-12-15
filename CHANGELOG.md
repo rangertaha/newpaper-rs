@@ -8,21 +8,50 @@ All notable changes to this project are kept here. The format follows
 
 ### Added
 
-- Configuration files: `/etc/newspaper/config.toml` and
-  `~/.config/newspaper/config.toml`, or `--config FILE`
-  (`NEWSPAPER_CONFIG`), with `[http]`, `[extract]`, `[learning]`,
-  `[storage]` and `[daemon]` sections. Flags and environment variables
-  override them; unknown keys are errors.
+- Configuration files, created from a commented template on first run. The
+  client reads `/etc/newspaper/config.toml` and
+  `~/.config/newspaper/config.toml` (`[[servers]]`, `[[providers]]`,
+  `[http]`, `[extract]`, `[learning]`, `[storage]`); newspaperd has its own
+  `newspaperd.toml` (`[daemon]`, `[notifications]`, `[watch]` and the
+  rest), in `/etc/newspaper` under systemd or `~/.config/newspaper` for a
+  user. `--config FILE` reads one file instead; flags and environment
+  variables override them; unknown keys, and sections of the other
+  program, are errors.
 - `newspaper config path|show|init`.
 - `newspaper::paths` and `newspaper::config_file`.
 - `newspaper tui`: newspaperd's articles in a table that loads more as it
   scrolls, a reading pane that slides in from the right, search, the review
-  queue, and reviews and corrections with single keys (feature `tui`, on by
-  default). It is a client of the daemon.
-- gRPC methods for stored articles: `ListArticles`, `ReviewQueue`,
-  `GetArticle` and `SubmitReview`.
-- `newspaper::client`: a blocking client of newspaperd, and the async tonic
-  client; `daemon::serve_background` to embed a daemon.
+  queue, and reviews and corrections (feature `tui`, on by default), with
+  Neovim-style keys: `hjkl`, counts, `gg`/`G`, `^d`/`^u`, `gt`, `]s`, `m`
+  and `c` prefixes, `:` commands. With several servers it lists them all
+  as one, each article once; reviews go to every server that has it.
+- Several servers: `[[servers]]` in the client's configuration,
+  `--server NAME|URL`, `newspaper servers`.
+- newspaperd serves gRPC on a loopback address for clients on the same
+  machine, and HTTP/JSON (`POST /v1/<Method>`, `GET /metrics`,
+  `GET /healthz`) on a public address if given (`public`, `--public`).
+- Calls for stored articles: `ListArticles`, `ReviewQueue`, `GetArticle`,
+  `SubmitReview`, and `AddArticles`: the server downloads and stores
+  articles a client sends and crawls their sites from then on.
+- `newspaper::client`: a blocking client of newspaperd over either
+  transport, a `Pool` of servers with articles merged and deduplicated
+  (`dedupe_keys`), and `daemon::serve_background` to embed a daemon.
+- Search providers on the client (`newspaper::providers`): Google News
+  (`gnews`) built in, with its links resolved to the articles', and plugins
+  that are commands printing JSON. `newspaper discover QUERY [--sites]
+  [--add]`, `newspaper providers`, and a `discover` MCP tool.
+- `newspaper mcp` works through the servers: `list_servers`,
+  `search_articles`, `get_article`, `review_queue`, `submit_review` (to
+  every server that has the article), `add_source`, `crawl_now`.
+- Watch rules (`[watch]`: keywords and regular expressions). Matching
+  articles are notified, and each article checked trains a per-site model of
+  which links lead to matches: likely matches are downloaded first within a
+  crawl's limit, sections that gave matches are visited first and a level
+  deeper, and sites with recent matches are crawled twice as often.
+- Desktop notifications from newspaperd (`[notifications]`): new articles,
+  matches and failed crawls, through `notify-send` or a command.
+- A systemd user unit, for a newspaperd that can send desktop
+  notifications.
 - A documentation site (Sphinx), published to GitHub Pages with each
   release: installation, command line, configuration, the service, MCP,
   how it learns, the library and the benchmark.
@@ -39,10 +68,21 @@ All notable changes to this project are kept here. The format follows
   the settings of those already there.
 - `source::data_dir` is deprecated in favour of `source::cache_dir`.
 
+### Fixed
+
+- Category links written as relative paths without a leading slash
+  (`features/`) were joined to the host without one
+  (`https://example.comfeatures/`).
+- Stopping newspaperd waits at most 3 seconds for idle connections.
+
 ### Security
 
-- newspaperd listens on loopback addresses only: its gRPC interface has no
-  authentication.
+- Neither interface of newspaperd has authentication. gRPC listens on
+  loopback addresses only. The HTTP/JSON API warns when it listens on an
+  address other machines can reach, takes only JSON bodies (no
+  cross-site form posts), and on loopback answers only loopback host names
+  (DNS rebinding). Articles sent with `AddArticles` are downloaded under
+  the same rules as crawls: no private addresses unless allowed.
 
 ## [0.1.0] - 2026-12-15
 

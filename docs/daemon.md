@@ -1,7 +1,11 @@
 # The crawling service
 
-`newspaperd` crawls news sites on a schedule and stores new articles in the
-database. `newspaper daemon` controls it over gRPC.
+`newspaperd` crawls news sites on a schedule, stores new articles in its
+database, watches them for words and patterns, and sends notifications.
+Clients on the same machine talk to it by gRPC; remote ones by HTTP/JSON.
+Clients find new sites with their [search providers](cli.md#finding-news)
+and send it what they find: it stores those articles and crawls their sites
+from then on.
 
 ## Running it
 
@@ -19,12 +23,17 @@ access to home directories and a private `/tmp`. It reads
 the configuration. To change the unit itself, use a drop-in
 (`systemctl edit newspaperd`) rather than editing the installed file.
 
-By hand, as your user:
+As your user, for desktop notifications (the system service has no
+desktop session), with the user unit or by hand:
 
 ```console
-$ newspaperd                         # ~/.config/newspaper/config.toml, ~/.local/share/newspaper
+$ systemctl --user enable --now newspaperd
+$ newspaperd                         # ~/.config/newspaper/newspaperd.toml, ~/.local/share/newspaper
 $ newspaperd --source https://www.example.com --interval 30
 ```
+
+Both write their configuration file from a commented template on the first
+run. The user unit uses the same port as the system one: run one of them.
 
 ## Controlling it
 
@@ -43,8 +52,43 @@ Sites added this way are kept across restarts. Sites in the `sources` list
 of the `[daemon]` section are added on start; that does not change the
 settings of sites already there.
 
-The service's database belongs to its dynamic user; read it with
-`sudo newspaper db list --db /var/lib/newspaper/articles.db`.
+Every user of the machine can use the service through its gRPC address:
+`newspaper tui`, `newspaper mcp` and `newspaper daemon` are its clients.
+The database itself belongs to the service's dynamic user.
+
+## Articles sent by clients
+
+`AddArticles` takes up to 200 articles a call, such as the results of
+`newspaper discover QUERY --add`. newspaperd downloads and stores those it
+does not have, under the same rules as crawls (no private addresses unless
+`allow_private_hosts`), and adds the site of each as a source, crawled on
+the schedule from then on.
+
+## Watching and notifications
+
+`[watch]` lists what to watch new articles for: `keywords` (words or
+phrases, whole words, any case) and `patterns` (regular expressions, any
+case; `(?-i)` to match case):
+
+```toml
+[watch]
+keywords = ["climate", "rate cut"]
+patterns = ['\bCVE-\d{4}-\d+\b']
+```
+
+Matches are notified, and teach each site's profile what leads to them: a
+logistic model over the words of a link's URL, its shape and the section
+it was found in, trained by a gradient step on every article checked. Within
+a crawl's `limit`, the links likeliest to match are downloaded first;
+sections that gave matches are visited first and a level deeper; sites with
+matches in their last five crawls are crawled twice as often.
+
+`[notifications]` sends desktop notifications through `notify-send`, or
+runs a `command` instead, after crawls that stored new articles
+(`new_articles`, `min_new`), stored matches (`matches`) or failed
+(`errors`). The command gets `NEWSPAPER_EVENT` (`new_articles`, `matches`
+or `error`), `NEWSPAPER_TITLE`, `NEWSPAPER_BODY`, `NEWSPAPER_SOURCE`,
+`NEWSPAPER_NEW` and `NEWSPAPER_MATCHES`.
 
 ## Schedule
 
@@ -52,17 +96,20 @@ Each site is crawled again after an interval that depends on the new
 articles its last five crawls found. With one to ten per crawl on average
 it stays at `interval`; more shortens it in proportion, down to a quarter.
 With fewer than one, each empty crawl in a row doubles it, up to sixteen
-times. It always stays between `min_interval` and `max_interval`. Only articles not already in the database are downloaded.
+times. Matches of the watch rules in the last five crawls halve it. It
+always stays between `min_interval` and `max_interval`. Only articles not
+already in the database are downloaded.
 Each crawl is recorded with its counts and metrics (`newspaper db crawls`).
 
 ## Settings
 
-In the `[daemon]` section of the configuration, or as flags of
+In the `[daemon]` section of `newspaperd.toml`, or as flags of
 `newspaperd`:
 
 | key | flag | default | |
 |---|---|---|---|
-| `listen` | `--listen` | `127.0.0.1:7171` | gRPC address |
+| `listen` | `--listen` | `127.0.0.1:7171` | gRPC address, loopback only |
+| `public` | `--public` | | HTTP/JSON address for remote clients |
 | `interval` | `--interval` | 60 | minutes between crawls of a new site |
 | `min_interval` | `--min-interval` | 10 | shortest wait, minutes |
 | `max_interval` | `--max-interval` | 1440 | longest wait, minutes |
@@ -74,17 +121,30 @@ In the `[daemon]` section of the configuration, or as flags of
 The `[http]`, `[extract]`, `[learning]` and `[storage]` sections apply too.
 newspaperd honors robots.txt unless `honor_robots_txt = false`.
 
-## The gRPC interface
+## Its interfaces
 
-newspaperd serves gRPC for clients on the same machine: control (status,
-sources, crawls, metrics) and the articles it stored (lists with paging,
-one article with its text, the review queue, reviews). `newspaper daemon`,
-`newspaper tui` and the [client library](library.md#the-service-client)
-use it.
+newspaperd serves the same calls two ways:
 
-It has no authentication, so newspaperd listens on loopback addresses only
-(`127.0.0.1`, `::1`) and refuses to start on any other. Every user of the
-machine can connect.
+- **gRPC** on `listen`, a loopback address (`127.0.0.1`, `::1`): for
+  clients on this machine. It refuses to start with another.
+- **HTTP/JSON** on `public`, off unless set, e.g. `0.0.0.0:8080`: for
+  clients on other machines. Each call is `POST /v1/<Method>` with the
+  request as JSON (the field names below) and the reply as JSON; errors are
+  `{"error": "..."}` with an HTTP status. `GET /metrics` gives the metrics
+  in the Prometheus format, `GET /healthz` says `ok`.
+
+```console
+$ curl -s -X POST -H 'content-type: application/json' \
+    -d '{"text": "storm", "limit": 5}' http://newsbox.lan:8080/v1/ListArticles
+```
+
+Neither has authentication: anyone who reaches them can read the articles,
+add sites and send reviews. newspaperd warns when the HTTP/JSON API listens
+on an address other machines can reach; put it behind a firewall or a
+reverse proxy with authentication if the network is not yours. It takes
+only JSON bodies, which a web page of another site cannot send without the
+browser asking first, and it never allows that. On a loopback address it
+also answers only requests for a loopback host name, against DNS rebinding.
 
 ```{literalinclude} ../proto/newspaperd.proto
 :language: protobuf

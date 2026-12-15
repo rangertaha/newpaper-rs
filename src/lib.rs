@@ -19,7 +19,7 @@ pub mod article;
 pub mod blocks;
 pub mod classifier;
 pub mod cleaners;
-#[cfg(feature = "daemon")]
+#[cfg(feature = "client")]
 pub mod client;
 pub mod config;
 pub mod config_file;
@@ -37,14 +37,18 @@ pub mod metrics;
 pub mod network;
 pub mod neural;
 pub mod nlp;
+#[cfg(feature = "daemon")]
+pub mod notify;
 pub mod output;
 pub mod parsers;
 pub mod paths;
 pub mod pipeline;
+pub mod providers;
 pub mod selector;
 pub mod source;
 pub mod text;
 pub mod urls;
+pub mod watch;
 
 #[cfg(feature = "db")]
 pub mod db;

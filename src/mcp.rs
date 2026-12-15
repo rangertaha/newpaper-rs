@@ -3,6 +3,12 @@
 //! whether a page is an article, correct its fields and suggest cleaning
 //! rules. Reviews train the engine like [`crate::Article::learn`].
 //!
+//! With a [`crate::client::Pool`] (`newspaper mcp`), stored articles come
+//! from the newspaperd servers of the configuration, each article once, and
+//! reviews go to every server that stores the article; agents can also
+//! list the servers, add sites and start crawls. Without one, a local
+//! database is used, if any.
+//!
 //! Messages are JSON-RPC 2.0, one per line.
 
 use std::io::{BufRead, Write};
@@ -19,13 +25,19 @@ pub struct Server {
     pub config: Config,
     #[cfg(feature = "db")]
     pub store: Option<Box<dyn crate::db::Store>>,
+    /// The newspaperd servers: stored articles, reviews and crawls go to
+    /// them.
+    #[cfg(feature = "client")]
+    pub pool: Option<crate::client::Pool>,
+    /// News search providers, for `discover`.
+    pub providers: Vec<crate::providers::Configured>,
 }
 
 fn schema(props: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": props, "required": required})
 }
 
-fn tools(with_db: bool) -> Vec<Value> {
+fn tools(with_db: bool, with_servers: bool, providers: &[String]) -> Vec<Value> {
     let feedback_props = json!({
         "url": {"type": "string", "description": "The page's URL."},
         "is_article": {"type": "boolean", "description": "Whether the page is a single news article."},
@@ -41,7 +53,8 @@ fn tools(with_db: bool) -> Vec<Value> {
                         "strip_patterns": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}},
                                            "description": "Field -> regexes to remove from it, e.g. {\"title\": [\" \\\\| Example News$\"]}."}}},
         "rating": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Quality of the extraction."},
-        "note": {"type": "string"}
+        "note": {"type": "string"},
+        "server": {"type": "string", "description": "Only this server (default: every server storing the article)."}
     });
     let mut t = vec![
         json!({"name": "extract_article", "description": "Download a news article (or use the given HTML) and extract title, authors, date, text, images, keywords and summary.",
@@ -49,18 +62,62 @@ fn tools(with_db: bool) -> Vec<Value> {
                    "url": {"type": "string"},
                    "html": {"type": "string", "description": "The page, to skip downloading."},
                    "language": {"type": "string"},
-                   "nlp": {"type": "boolean", "description": "Keywords and summary (default true)."},
-                   "save": {"type": "boolean", "description": "Store it in the database."}}), &["url"])}),
+                   "nlp": {"type": "boolean", "description": "Keywords and summary (default true)."}}), &["url"])}),
         json!({"name": "fulltext", "description": "Extract the article text from HTML.",
                "inputSchema": schema(json!({"html": {"type": "string"}, "language": {"type": "string"}}), &["html"])}),
         json!({"name": "build_source", "description": "Find the article URLs, categories and feeds of a news site.",
                "inputSchema": schema(json!({"url": {"type": "string"}, "only_homepage": {"type": "boolean"}, "limit": {"type": "integer"}}), &["url"])}),
-        json!({"name": "submit_review", "description": "Review an article: whether it is an article, corrections to its fields, selectors and cleaning rules for its site. Trains the engine and updates the stored article.",
+        json!({"name": "submit_review", "description": "Review an article: whether it is an article, corrections to its fields, selectors and cleaning rules for its site. Trains the engine and updates the stored article (on every server that stores it).",
                "inputSchema": schema(feedback_props, &["url"])}),
         json!({"name": "site_profile", "description": "What was learned about a site: fetch timings, productive sections, selectors, cleaning rules, field accuracy.",
                "inputSchema": schema(json!({"site": {"type": "string", "description": "Domain or URL."}}), &["site"])}),
     ];
+    if !providers.is_empty() {
+        let mut props = json!({
+            "query": {"type": "string", "description": "Words to search for; empty for the top stories."},
+            "providers": {"type": "array", "items": {"type": "string", "enum": providers},
+                          "description": "Providers to use (default: those enabled)."},
+            "language": {"type": "string", "description": "Language code, e.g. en."},
+            "country": {"type": "string", "description": "Country code, e.g. US."},
+            "limit": {"type": "integer", "description": "Most results per provider (default 30)."},
+            "sites": {"type": "boolean", "description": "Return the news sites found instead of the articles."}});
+        let mut about = "Find news with search providers (Google News and plugins): articles, or the news sites they are on.".to_string();
+        if with_servers {
+            props["add"] = json!({"type": "boolean", "description": "Send the articles to a server, which stores them and crawls their sites from then on."});
+            props["server"] = json!({"type": "string", "description": "Server to send them to (default: the first)."});
+            about.push_str(
+                " With add, a server stores the articles and crawls their sites from then on.",
+            );
+        }
+        t.push(
+            json!({"name": "discover", "description": about, "inputSchema": schema(props, &[])}),
+        );
+    }
     if with_db {
+        t[0]["inputSchema"]["properties"]["save"] =
+            json!({"type": "boolean", "description": "Store it in the database."});
+    }
+    if with_servers {
+        let server = json!({"type": "string", "description": "Name of one server of the configuration (default: all of them; see list_servers)."});
+        t.extend([
+            json!({"name": "list_servers", "description": "The newspaperd servers of the configuration: whether each answers, its stored articles and the sites it crawls.",
+                   "inputSchema": schema(json!({}), &[])}),
+            json!({"name": "search_articles", "description": "Search the stored articles of the servers, newest first, each article once even when several servers store it.",
+                   "inputSchema": schema(json!({
+                       "text": {"type": "string"}, "site": {"type": "string"}, "kind": {"type": "string"},
+                       "review_status": {"type": "string", "enum": ["pending", "reviewed", "rejected"]},
+                       "limit": {"type": "integer"}, "offset": {"type": "integer"}, "server": server}), &[])}),
+            json!({"name": "get_article", "description": "A stored article with its full text, by URL (or by id with server).",
+                   "inputSchema": schema(json!({"url": {"type": "string"}, "id": {"type": "integer"}, "server": server}), &[])}),
+            json!({"name": "review_queue", "description": "Stored articles waiting for review, the least certain first. Review each with submit_review.",
+                   "inputSchema": schema(json!({"limit": {"type": "integer"}, "server": server}), &[])}),
+            json!({"name": "add_source", "description": "Have a server crawl a news site on its schedule.",
+                   "inputSchema": schema(json!({"url": {"type": "string"}, "only_homepage": {"type": "boolean"},
+                       "limit": {"type": "integer", "description": "Most articles per crawl."}, "server": server}), &["url"])}),
+            json!({"name": "crawl_now", "description": "Crawl one site now, or all sites of the servers.",
+                   "inputSchema": schema(json!({"url": {"type": "string"}, "server": server}), &[])}),
+        ]);
+    } else if with_db {
         t.extend([
             json!({"name": "search_articles", "description": "Search stored articles by words, site, kind or review status.",
                    "inputSchema": schema(json!({
@@ -100,6 +157,20 @@ impl Server {
             config,
             #[cfg(feature = "db")]
             store: None,
+            #[cfg(feature = "client")]
+            pool: None,
+            providers: Vec::new(),
+        }
+    }
+
+    fn has_servers(&self) -> bool {
+        #[cfg(feature = "client")]
+        {
+            self.pool.is_some()
+        }
+        #[cfg(not(feature = "client"))]
+        {
+            false
         }
     }
 
@@ -120,8 +191,75 @@ impl Server {
 
     /// Runs a tool; `Err` is reported to the agent as a tool error.
     pub fn call(&self, name: &str, a: &Value) -> Result<Value, String> {
+        #[cfg(feature = "client")]
+        if let Some(pool) = &self.pool
+            && let Some(r) = remote::call(pool, name, a)
+        {
+            return r;
+        }
         let e = |e: crate::Error| e.to_string();
         match name {
+            "discover" if !self.providers.is_empty() => {
+                let q = crate::providers::Search {
+                    query: arg_str(a, "query").unwrap_or_default().to_string(),
+                    language: arg_str(a, "language").unwrap_or_default().to_string(),
+                    country: arg_str(a, "country").unwrap_or_default().to_string(),
+                    limit: a
+                        .get("limit")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(30)
+                        .min(100) as usize,
+                };
+                let use_: Vec<String> = a
+                    .get("providers")
+                    .and_then(Value::as_array)
+                    .map(|v| {
+                        v.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let (leads, errors) =
+                    crate::providers::search(&self.providers, &use_, &q).map_err(e)?;
+                let add = a.get("add").and_then(Value::as_bool).unwrap_or(false);
+                let by_site = add || a.get("sites").and_then(Value::as_bool).unwrap_or(false);
+                let mut v = if by_site {
+                    json!({"sites": crate::providers::sites(&leads)})
+                } else {
+                    json!({"articles": leads})
+                };
+                if !errors.is_empty() {
+                    v["not_answering"] = json!(
+                        errors
+                            .iter()
+                            .map(|(n, m)| format!("{n}: {m}"))
+                            .collect::<Vec<_>>()
+                    );
+                }
+                if add {
+                    #[cfg(feature = "client")]
+                    {
+                        let pool = self.pool.as_ref().ok_or("no server to add the sites to")?;
+                        let s = match arg_str(a, "server") {
+                            None => 0,
+                            Some(n) => pool
+                                .clients()
+                                .iter()
+                                .position(|c| c.name() == n)
+                                .ok_or_else(|| format!("no server {n}"))?,
+                        };
+                        let c = pool.client(s);
+                        let mut leads = leads.clone();
+                        crate::providers::resolve(&self.providers, &mut leads);
+                        let r = c.add_leads(&leads, false).map_err(e)?;
+                        v["added_to"] = json!(c.name());
+                        v["added"] = serde_json::to_value(&r).unwrap_or_default();
+                    }
+                    #[cfg(not(feature = "client"))]
+                    return Err("no server to add the sites to".into());
+                }
+                Ok(v)
+            }
             "extract_article" => {
                 let url = arg_str(a, "url").ok_or("url is required")?;
                 let mut c = self.config.clone();
@@ -282,7 +420,15 @@ impl Server {
                 }))
             }
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tools(self.has_db())})),
+            "tools/list" => {
+                use crate::providers::Provider;
+                let names: Vec<String> = self
+                    .providers
+                    .iter()
+                    .map(|p| p.name().to_string())
+                    .collect();
+                Ok(json!({"tools": tools(self.has_db(), self.has_servers(), &names)}))
+            }
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
@@ -326,6 +472,230 @@ impl Server {
             }
         }
         Ok(())
+    }
+}
+
+/// The tools that go through newspaperd servers.
+#[cfg(feature = "client")]
+mod remote {
+    use super::{arg_str, short};
+    use crate::client::{ArticleQuery, Client, Pool, pb};
+    use crate::{Feedback, PageKind};
+    use serde_json::{Value, json};
+
+    /// The servers `server` names, or all of them.
+    fn chosen(pool: &Pool, a: &Value) -> Result<Vec<usize>, String> {
+        match arg_str(a, "server") {
+            None => Ok((0..pool.len()).collect()),
+            Some(n) => pool
+                .clients()
+                .iter()
+                .position(|c| c.name() == n)
+                .map(|i| vec![i])
+                .ok_or_else(|| {
+                    let names: Vec<&str> = pool.clients().iter().map(Client::name).collect();
+                    format!("no server {n}; servers: {}", names.join(", "))
+                }),
+        }
+    }
+
+    fn one(pool: &Pool, a: &Value) -> Result<usize, String> {
+        Ok(chosen(pool, a)?[0])
+    }
+
+    fn article(
+        pool: &Pool,
+        m: &pb::Article,
+        server: usize,
+        also: &[usize],
+        max_text: usize,
+    ) -> Value {
+        let mut v = serde_json::to_value(m).unwrap_or_default();
+        v["server"] = json!(pool.client(server).name());
+        if !also.is_empty() {
+            v["also_on"] = json!(
+                also.iter()
+                    .map(|s| pool.client(*s).name())
+                    .collect::<Vec<_>>()
+            );
+        }
+        if m.text.is_empty() {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("text");
+            }
+        } else {
+            short(&mut v, max_text);
+        }
+        v
+    }
+
+    fn query(a: &Value) -> ArticleQuery {
+        let s = |k: &str| arg_str(a, k).map(str::to_string);
+        ArticleQuery {
+            text: s("text").unwrap_or_default(),
+            site: s("site"),
+            kind: s("kind"),
+            review_status: s("review_status"),
+            limit: 0,
+            offset: 0,
+        }
+    }
+
+    /// `None` for tools that are not about servers.
+    pub(super) fn call(pool: &Pool, name: &str, a: &Value) -> Option<Result<Value, String>> {
+        let e = |e: crate::Error| e.to_string();
+        Some((|| -> Result<Value, String> {
+            match name {
+                "list_servers" => Ok(Value::Array(
+                    pool.clients()
+                        .iter()
+                        .map(|c| match c.status() {
+                            Ok(st) => json!({"name": c.name(), "url": c.url(), "up": true,
+                                "version": st.version, "articles": st.articles, "paused": st.paused,
+                                "sites": st.sources.iter().map(|s| json!({"url": s.url, "paused": s.paused,
+                                    "crawls": s.crawls, "last_new": s.last_new, "last_error": s.last_error})).collect::<Vec<_>>()}),
+                            Err(err) => json!({"name": c.name(), "url": c.url(), "up": false, "error": err.to_string()}),
+                        })
+                        .collect(),
+                )),
+                "search_articles" => {
+                    let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(20).min(100) as usize;
+                    let offset = a.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    let mut q = query(a);
+                    if arg_str(a, "server").is_some() {
+                        let s = one(pool, a)?;
+                        q.limit = limit as u64;
+                        q.offset = offset as u64;
+                        let rows = pool.client(s).list_articles(&q).map_err(e)?;
+                        return Ok(rows.iter().map(|m| article(pool, m, s, &[], 0)).collect());
+                    }
+                    let (found, errors) = pool.list_articles(&q, offset + limit);
+                    let rows: Vec<Value> = found
+                        .iter()
+                        .skip(offset)
+                        .map(|f| article(pool, &f.article, f.server, &f.also_on, 0))
+                        .collect();
+                    if errors.is_empty() {
+                        Ok(Value::Array(rows))
+                    } else {
+                        let down: Vec<String> = errors.iter().map(|(_, m)| m.clone()).collect();
+                        Ok(json!({"articles": rows, "not_answering": down}))
+                    }
+                }
+                "get_article" => {
+                    let servers = chosen(pool, a)?;
+                    let mut hits: Vec<(usize, pb::Article)> = Vec::new();
+                    for &s in &servers {
+                        let c = pool.client(s);
+                        let r = match (a.get("id").and_then(Value::as_i64), arg_str(a, "url")) {
+                            (_, Some(u)) => c.get_article_by_url(u),
+                            (Some(id), None) if servers.len() == 1 => c.get_article(id),
+                            (Some(_), None) => return Err("ids differ between servers: give server with id, or url".into()),
+                            (None, None) => return Err("give url, or id and server".into()),
+                        };
+                        match r {
+                            Ok(Some(m)) => hits.push((s, m)),
+                            Ok(None) => {}
+                            Err(err) if servers.len() == 1 => return Err(err.to_string()),
+                            Err(err) => log::warn!("{err}"),
+                        }
+                    }
+                    let Some((s, m)) = hits.first() else {
+                        return Err("not found".into());
+                    };
+                    let also: Vec<usize> = hits[1..].iter().map(|(o, _)| *o).collect();
+                    Ok(article(pool, m, *s, &also, usize::MAX))
+                }
+                "review_queue" => {
+                    let n = a.get("limit").and_then(Value::as_u64).unwrap_or(10).min(50) as usize;
+                    if arg_str(a, "server").is_some() {
+                        let s = one(pool, a)?;
+                        let rows = pool.client(s).review_queue(0, n as u64).map_err(e)?;
+                        return Ok(rows.iter().map(|m| article(pool, m, s, &[], 0)).collect());
+                    }
+                    let mut m = pool.review_queue();
+                    let b = m.next(pool, n);
+                    let mut rows: Vec<Value> = b
+                        .new
+                        .iter()
+                        .map(|f| article(pool, &f.article, f.server, &[], 0))
+                        .collect();
+                    for (i, s) in b.also {
+                        if let Some(v) = rows.get_mut(i) {
+                            let list = v["also_on"].as_array().cloned().unwrap_or_default();
+                            let mut list = list;
+                            list.push(json!(pool.client(s).name()));
+                            v["also_on"] = Value::Array(list);
+                        }
+                    }
+                    Ok(Value::Array(rows))
+                }
+                "submit_review" => {
+                    let mut fb: Feedback =
+                        serde_json::from_value(a.clone()).map_err(|x| format!("bad review: {x}"))?;
+                    if fb.source.is_empty() {
+                        fb.source = "agent:mcp".into();
+                    }
+                    if fb.is_article.is_none() {
+                        fb.is_article = fb.kind.map(|k| k == PageKind::Article);
+                    }
+                    let mut results = serde_json::Map::new();
+                    for s in chosen(pool, a)? {
+                        let c = pool.client(s);
+                        match c.get_article_by_url(&fb.url) {
+                            Ok(Some(_)) => {}
+                            Ok(None) => continue,
+                            Err(err) => {
+                                results.insert(c.name().into(), json!({"error": err.to_string()}));
+                                continue;
+                            }
+                        }
+                        let r = match c.submit_review(&fb) {
+                            Ok(r) => {
+                                let mut v = serde_json::to_value(&r).unwrap_or_default();
+                                if let Some(art) = v.get_mut("article") {
+                                    short(art, 400);
+                                }
+                                v
+                            }
+                            Err(err) => json!({"error": err.to_string()}),
+                        };
+                        results.insert(c.name().into(), r);
+                    }
+                    if results.is_empty() {
+                        return Err(format!("no server stores {}; store it first, e.g. extract_article with save", fb.url));
+                    }
+                    Ok(Value::Object(results))
+                }
+                "add_source" => {
+                    let url = arg_str(a, "url").ok_or("url is required")?;
+                    let s = one(pool, a)?;
+                    let only = a.get("only_homepage").and_then(Value::as_bool).unwrap_or(false);
+                    let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let r = pool.client(s).add_source(url, only, limit).map_err(e)?;
+                    let mut v = serde_json::to_value(r).unwrap_or_default();
+                    v["server"] = json!(pool.client(s).name());
+                    Ok(v)
+                }
+                "crawl_now" => {
+                    let mut out = serde_json::Map::new();
+                    for s in chosen(pool, a)? {
+                        let c = pool.client(s);
+                        let r = c.crawl_now(arg_str(a, "url"));
+                        out.insert(
+                            c.name().into(),
+                            match r {
+                                Ok(q) => json!({"queued": q}),
+                                Err(err) => json!({"error": err.to_string()}),
+                            },
+                        );
+                    }
+                    Ok(Value::Object(out))
+                }
+                _ => Err(String::new()),
+            }
+        })())
+        .filter(|r| !matches!(r, Err(m) if m.is_empty()))
     }
 }
 
@@ -378,6 +748,158 @@ mod tests {
                 .contains("council voted")
         );
         assert_eq!(lines[3]["error"]["code"], -32601);
+    }
+
+    #[cfg(feature = "daemon")]
+    #[test]
+    fn through_servers() {
+        use crate::client::Pool;
+        use crate::config_file::ServerEntry;
+        use crate::daemon::{Listen, serve_background};
+        use crate::db::Store;
+        let dir = std::env::temp_dir().join(format!("np-mcp-{}", std::process::id()));
+        let serve = |sub: &str| {
+            let d = crate::client::tests::daemon(&dir.join(sub));
+            serve_background(
+                d.clone(),
+                Listen {
+                    grpc: "127.0.0.1:0".parse().unwrap(),
+                    http: Some("127.0.0.1:0".parse().unwrap()),
+                },
+            )
+            .map(|b| (b, d))
+            .unwrap()
+        };
+        let ((one, d1), (two, d2)) = (serve("one"), serve("two"));
+        let mut s = server();
+        s.pool = Some(
+            Pool::new(&[
+                ServerEntry {
+                    name: "one".into(),
+                    url: one.url(),
+                },
+                ServerEntry {
+                    name: "two".into(),
+                    url: two.http_url().unwrap(),
+                },
+            ])
+            .unwrap(),
+        );
+        let names: Vec<String> = tools(s.has_db(), s.has_servers(), &["gnews".to_string()])
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        for t in [
+            "list_servers",
+            "search_articles",
+            "get_article",
+            "review_queue",
+            "add_source",
+            "crawl_now",
+            "submit_review",
+        ] {
+            assert!(names.iter().any(|n| n == t), "{t} in {names:?}");
+        }
+
+        let up = s.call("list_servers", &json!({})).unwrap();
+        assert!(
+            up.as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["up"] == true && v["articles"] == 2)
+        );
+        let found = s
+            .call("search_articles", &json!({"text": "Thanksgiving"}))
+            .unwrap();
+        let found = found.as_array().unwrap();
+        assert_eq!(found.len(), 1, "once, though both store it");
+        assert_eq!(found[0]["also_on"], json!(["two"]));
+        assert!(found[0].get("text").is_none());
+        let url = found[0]["url"].as_str().unwrap().to_string();
+        let full = s.call("get_article", &json!({"url": url})).unwrap();
+        assert!(full["text"].as_str().unwrap().contains("Thanksgiving"));
+        assert!(
+            s.call("get_article", &json!({"id": 1})).is_err(),
+            "ids differ between servers"
+        );
+        assert!(
+            s.call("get_article", &json!({"id": 1, "server": "two"}))
+                .is_ok()
+        );
+        assert!(
+            s.call("search_articles", &json!({"server": "nope"}))
+                .unwrap_err()
+                .contains("servers: one, two")
+        );
+
+        // A review reaches every server that stores the article.
+        let r = s
+            .call("submit_review", &json!({"url": url, "kind": "article", "corrections": {"title": "Fixed by an agent"}}))
+            .unwrap();
+        assert!(r["one"]["revisions"].to_string().contains("title"), "{r}");
+        assert!(r["two"]["revisions"].to_string().contains("title"), "{r}");
+        for d in [&d1, &d2] {
+            assert_eq!(
+                d.store.get_by_url(&url).unwrap().unwrap().title,
+                "Fixed by an agent"
+            );
+        }
+        let q = s.call("review_queue", &json!({})).unwrap();
+        assert_eq!(q.as_array().unwrap().len(), 1, "{q}");
+        assert!(
+            s.call(
+                "submit_review",
+                &json!({"url": "https://example.com/none", "kind": "other"})
+            )
+            .unwrap_err()
+            .contains("no server stores")
+        );
+
+        let added = s
+            .call(
+                "add_source",
+                &json!({"url": "https://example.com/", "server": "two"}),
+            )
+            .unwrap();
+        assert_eq!(added["server"], "two");
+        assert_eq!(d2.status().sources.len(), 1);
+        assert_eq!(d1.status().sources.len(), 0);
+        // Local tools still work.
+        assert!(s.call("fulltext", &json!({"html": "<p>x</p>"})).is_ok());
+        drop((one, two));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discover_with_providers() {
+        let mut s = server();
+        s.providers = crate::providers::providers(
+            &Config::default(),
+            &[crate::config_file::ProviderEntry {
+                name: "fake".into(),
+                command: Some(r#"printf '{"url":"https://a.example/1","title":"One","publisher":"A"}\n{"url":"https://a.example/2"}\n{"url":"https://b.example/3"}\n'"#.into()),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let input = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+        let mut out = Vec::new();
+        s.serve(input.as_bytes(), &mut out).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("\"discover\""));
+        let v = s
+            .call("discover", &json!({"query": "x", "providers": ["fake"]}))
+            .unwrap();
+        assert_eq!(v["articles"].as_array().unwrap().len(), 3);
+        let v = s
+            .call("discover", &json!({"providers": ["fake"], "sites": true}))
+            .unwrap();
+        assert_eq!(v["sites"][0]["site"], "https://a.example/");
+        assert_eq!(v["sites"][0]["articles"], 2);
+        assert!(
+            s.call("discover", &json!({"providers": ["fake"], "add": true}))
+                .unwrap_err()
+                .contains("no server")
+        );
     }
 
     #[test]

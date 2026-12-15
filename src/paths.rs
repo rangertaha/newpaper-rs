@@ -4,14 +4,16 @@
 //!
 //! | what | where |
 //! |---|---|
-//! | configuration | `$XDG_CONFIG_HOME/newspaper/config.toml` (`~/.config/newspaper/config.toml`) |
+//! | client configuration | `$XDG_CONFIG_HOME/newspaper/config.toml` (`~/.config/newspaper/config.toml`) |
+//! | service configuration | `$XDG_CONFIG_HOME/newspaper/newspaperd.toml` |
 //! | data: articles database, learned profiles | `$XDG_DATA_HOME/newspaper` (`~/.local/share/newspaper`) |
 //! | cache: seen article URLs, category lists | `$XDG_CACHE_HOME/newspaper` (`~/.cache/newspaper`) |
 //!
 //! Under systemd, the directories the unit asks for (`StateDirectory=`,
 //! `CacheDirectory=`, `ConfigurationDirectory=`) win, so the service uses
-//! `/var/lib/newspaper`, `/var/cache/newspaper` and `/etc/newspaper`.
-//! The system wide configuration is `/etc/newspaper/config.toml`.
+//! `/var/lib/newspaper`, `/var/cache/newspaper` and `/etc/newspaper`
+//! (`/etc/newspaper/newspaperd.toml`). The clients' system wide
+//! configuration is `/etc/newspaper/config.toml`.
 
 use std::path::PathBuf;
 
@@ -71,7 +73,13 @@ pub fn user_config() -> PathBuf {
     config_dir().join("config.toml")
 }
 
-/// The configuration files that are read, in order (later ones win).
+/// The service's configuration file, `newspaperd.toml` in
+/// [`config_dir`]: `/etc/newspaper` under systemd.
+pub fn daemon_config() -> PathBuf {
+    config_dir().join("newspaperd.toml")
+}
+
+/// The client's configuration files that are read, in order (later ones win).
 pub fn config_files() -> Vec<PathBuf> {
     let mut v = vec![PathBuf::from(SYSTEM_CONFIG)];
     let user = user_config();

@@ -1,10 +1,51 @@
-# newspaper configuration.
+# Configuration of the newspaper client: the command line, the terminal
+# reader (`newspaper tui`) and the MCP server (`newspaper mcp`).
 #
-# Read from /etc/newspaper/config.toml, then ~/.config/newspaper/config.toml
-# ($XDG_CONFIG_HOME); later files, environment variables and command line
-# flags override earlier values. `--config FILE` reads only FILE.
-# Every setting is optional: uncomment what you want to change.
+# Written on first run. Read from /etc/newspaper/config.toml, then
+# ~/.config/newspaper/config.toml ($XDG_CONFIG_HOME); later files,
+# environment variables and command line flags override earlier values.
+# `--config FILE` reads only FILE. The crawling service has its own file,
+# newspaperd.toml. Every setting is optional: uncomment what you want to change.
 
+# Servers (newspaperd) to connect to, the default first; choose one with
+# `--server NAME` (or a URL), or switch with S in `newspaper tui`. A server
+# on this machine is reached by gRPC (grpc://), a remote one by HTTP/JSON
+# (http:// or https://, its `public` address). Neither has authentication.
+[[servers]]
+name = "local"
+url = "grpc://127.0.0.1:7171"
+
+# [[servers]]
+# name = "mine"
+# url = "grpc://127.0.0.1:7272"
+
+# [[servers]]
+# name = "newsbox"
+# url = "http://newsbox.lan:8080"
+
+# News search providers, for `newspaper discover` and the MCP tool of the
+# same name: they find articles and the sites they are on, and --add sends
+# those to a server, which stores them and crawls the sites from then on.
+# Google News (gnews) is built in; set its language and country here:
+# [[providers]]
+# name = "gnews"
+# language = "en"
+# country = "US"
+# limit = 50
+# enabled = true
+#
+# Plugins are commands that print one JSON result per line, such as
+# {"url": "...", "title": "...", "publisher": "...", "site": "https://..."}.
+# They get the search in NEWSPAPER_QUERY, NEWSPAPER_LANGUAGE,
+# NEWSPAPER_COUNTRY and NEWSPAPER_LIMIT, and each option in
+# NEWSPAPER_OPTION_<KEY>.
+# [[providers]]
+# name = "mysearch"
+# command = "/usr/local/bin/mysearch-newspaper"
+# options = { api_key = "..." }
+
+# How articles are downloaded and extracted on this machine (`newspaper -u`,
+# `newspaper source`, the MCP extract tools).
 [http]
 # user_agent = "newspaper/0.1"
 # Seconds to wait for a response.
@@ -41,21 +82,5 @@
 # profiles = "~/.local/share/newspaper/profiles.json"
 
 [storage]
+# Database of `--save` and `newspaper db` on this machine.
 # database = "~/.local/share/newspaper/articles.db"
-
-[daemon]
-# Address of newspaperd's gRPC interface. It has no authentication: keep
-# it on localhost.
-# listen = "127.0.0.1:7171"
-# Minutes between crawls of a site without history, and the bounds of the
-# adaptive interval.
-# interval = 60
-# min_interval = 10
-# max_interval = 1440
-# Crawls running at once.
-# workers = 2
-# Most articles downloaded per crawl.
-# limit = 50
-# state = "~/.local/share/newspaper/sources.json"
-# Sites added on start, besides those added with `newspaper daemon add`.
-# sources = ["https://www.example.com"]

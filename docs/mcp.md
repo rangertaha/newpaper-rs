@@ -28,17 +28,25 @@ database or configuration.
 
 ## Tools
 
+`newspaper mcp` works through the servers of the client's configuration
+(all of them, or the one `--server` names): stored articles come from
+them, each article once, and reviews go to every server that stores the
+article.
+
 | tool | arguments | |
 |---|---|---|
-| `extract_article` | `url`, `html`?, `language`?, `nlp`?, `save`? | extract an article, optionally store it |
+| `extract_article` | `url`, `html`?, `language`?, `nlp`? | extract an article |
 | `fulltext` | `html`, `language`? | the article text of HTML |
 | `build_source` | `url`, `only_homepage`?, `limit`? | a site's article URLs, categories and feeds |
-| `search_articles` | `text`?, `site`?, `kind`?, `review_status`?, `limit`?, `offset`? | stored articles |
-| `get_article` | `id` or `url` | a stored article and its revisions |
-| `review_queue` | `limit`? | stored articles to review, least certain first |
-| `submit_review` | `url`, and any of the fields below | review an article |
+| `discover` | `query`?, `providers`?, `language`?, `country`?, `limit`?, `sites`?, `add`?, `server`? | search news with the providers; `add` sends the articles to a server, which stores them and crawls their sites |
+| `list_servers` | | the servers, whether they answer, their sites |
+| `search_articles` | `text`?, `site`?, `kind`?, `review_status`?, `limit`?, `offset`?, `server`? | stored articles |
+| `get_article` | `url`, or `id` and `server` | a stored article with its text |
+| `review_queue` | `limit`?, `server`? | stored articles to review, least certain first |
+| `submit_review` | `url`, `server`?, and any of the fields below | review an article |
+| `add_source` | `url`, `only_homepage`?, `limit`?, `server`? | have a server crawl a site |
+| `crawl_now` | `url`?, `server`? | crawl now |
 | `site_profile` | `site` | what was learned about a site |
-| `db_stats` | | counts |
 
 `submit_review` takes:
 

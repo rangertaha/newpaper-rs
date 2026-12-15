@@ -1,0 +1,19 @@
+[Unit]
+Description=newspaperd for this user: crawl news sites and store new articles
+Documentation=man:newspaperd(1) https://github.com/rangertaha/newspaper-rs
+After=network-online.target
+
+# A user's own newspaperd: systemctl --user enable --now newspaperd
+# It uses ~/.config/newspaper/newspaperd.toml (written on first start),
+# ~/.local/share/newspaper and ~/.cache/newspaper, and can show desktop
+# notifications. If the system service also runs, give this one another
+# port (listen in [daemon]) and add it to [[servers]] in config.toml.
+[Service]
+Type=simple
+Environment=RUST_LOG=info
+ExecStart=/usr/bin/newspaperd
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=default.target

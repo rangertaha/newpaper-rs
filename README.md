@@ -29,7 +29,15 @@ command line and its JSON output, and adds:
 * storage of articles in SQLite (sea-orm), with search and a review queue
 * `newspaper mcp`, a Model Context Protocol server for AI agents
 * `newspaperd`, a systemd service that crawls sites on an adaptive
-  schedule, controlled with `newspaper daemon` over gRPC
+  schedule, watches new articles for keywords and regular expressions,
+  learns which links and sections lead to matches, and sends desktop
+  notifications. Clients on the machine use gRPC; remote ones HTTP/JSON
+* a client for several servers at once (`[[servers]]`), with the
+  articles merged and each shown once
+* search providers on the client, Google News built in and plugins, to find
+  news sites: what they find is sent to a server, which stores the
+  articles and crawls their sites from then on
+* `newspaper tui`, a terminal reader with Neovim-style keys
 * a pluggable pipeline: add, replace or remove extraction steps, and bring
   your own HTTP fetcher
 
@@ -116,13 +124,22 @@ newspaper db stats
 ### Reading in the terminal
 
 ```sh
-newspaper tui                # newspaperd's articles, over gRPC
+newspaper tui                # the articles of all servers, each once
 ```
 
-The articles of the crawling service in a table that loads more as you scroll. Enter or a click
-slides in a pane on the right to read the selected article; Tab switches to
-the review queue, `/` searches, and single keys review the selected article
-(`a` article, `x` not one, `e` to correct a field, `?` for all keys).
+The articles of the crawling services in a table that loads more as you
+scroll, with Neovim keys: `j`/`k`, `gg`/`G`, `^d`/`^u`, counts. `l` or Enter
+slides in a pane on the right to read the selected article, `h` closes it,
+`gt` switches to the review queue, `/` searches, `]s` goes to the next
+server, and `a`, `x` or `m` followed by a kind review the selected article
+(`c` to correct a field, `?` for all keys).
+
+### Finding news sites
+
+```sh
+newspaper discover open source --sites   # Google News, by site
+newspaper discover climate --add         # stored by the server, sites crawled from then on
+```
 
 ### Reviews and corrections
 
@@ -172,7 +189,7 @@ newspaper daemon crawl                 # all sites now
 newspaper daemon pause example.com
 newspaper daemon resume
 newspaper daemon metrics --prometheus
-sudo newspaper db list --db /var/lib/newspaper/articles.db
+newspaper servers
 ```
 
 The service reads `/etc/newspaper/newspaperd.toml`, keeps its database,
@@ -181,10 +198,12 @@ profiles and sources in `/var/lib/newspaper` and its caches in
 logs to the journal (`journalctl -u newspaperd`). Each site is crawled
 again after an interval that shrinks when the last crawls found many new
 articles and grows after empty ones (`interval`, `min_interval`,
-`max_interval` in the `[daemon]` section, in minutes). Only articles not already
-in the database are downloaded. The gRPC interface
-([proto/newspaperd.proto](proto/newspaperd.proto)) listens on
-127.0.0.1:7171 and has no authentication; keep it on localhost.
+`max_interval` in the `[daemon]` section, in minutes), and halves when they
+found articles matching `[watch]`. Only articles not already in the
+database are downloaded. The interface
+([proto/newspaperd.proto](proto/newspaperd.proto)) is served by gRPC on
+127.0.0.1:7171 for clients on the machine, and as HTTP/JSON on the
+`public` address, if set, for remote ones. Neither has authentication.
 
 ### As a library
 
@@ -216,7 +235,7 @@ Settings come from, in order, later ones winning:
 2. `/etc/newspaper/config.toml`
 3. `~/.config/newspaper/config.toml` (`$XDG_CONFIG_HOME`)
 4. environment variables (`NEWSPAPER_DB`, `NEWSPAPER_PROFILES`,
-   `NEWSPAPERD_ADDR`, ...)
+   `NEWSPAPER_SERVER`, ...)
 5. command line flags
 
 `--config FILE` (or `NEWSPAPER_CONFIG`) reads only that file. Unknown keys

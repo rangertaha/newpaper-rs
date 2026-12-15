@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use std::io::stdout;
 use std::time::{Duration, Instant};
 
-use newspaper::client::{ArticleQuery, Client, pb};
-use newspaper::db::status;
+use newspaper::client::{ArticleQuery, Client, Merged, Pool, pb};
+use newspaper::config_file::ServerEntry;
 use newspaper::{Feedback, PageKind};
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -48,6 +48,12 @@ enum Focus {
 }
 
 /// Fields that can be corrected in place: key, field name, label.
+/// Review states of an article, as the API sends them.
+mod status {
+    pub const REVIEWED: &str = "reviewed";
+    pub const REJECTED: &str = "rejected";
+}
+
 const FIELDS: &[(char, &str, &str)] = &[
     ('t', "title", "title"),
     ('d', "description", "description"),
@@ -62,7 +68,8 @@ enum Mode {
     Normal,
     Help,
     Search(String),
-    PickField,
+    /// A `:` command being typed.
+    Command(String),
     Edit {
         field: &'static str,
         label: &'static str,
@@ -73,6 +80,9 @@ enum Mode {
 /// A stored article with what its row shows.
 struct Item {
     m: pb::Article,
+    /// The server it was read from, and others that store it.
+    server: usize,
+    also_on: Vec<usize>,
     date: String,
     authors: String,
     /// The text was fetched: lists leave it out.
@@ -80,11 +90,13 @@ struct Item {
 }
 
 impl Item {
-    fn new(m: pb::Article, full: bool) -> Self {
+    fn new(m: pb::Article, server: usize, full: bool) -> Self {
         let date = m.publish_date.chars().take(10).collect();
         let authors = m.authors.join(", ");
         Item {
             m,
+            server,
+            also_on: Vec::new(),
             date,
             authors,
             full,
@@ -93,13 +105,20 @@ impl Item {
 }
 
 pub struct App {
-    client: Client,
+    /// A client of each server of the configuration.
+    pool: Pool,
+    servers: Vec<ServerEntry>,
+    /// The server listed, or `None` for all of them as one list.
+    view: Option<usize>,
+    /// The list of all servers, while `view` is `None`.
+    merged: Option<Merged>,
     source: String,
     page: u64,
     tab: Tab,
     focus: Focus,
     items: Vec<Item>,
-    ids: HashSet<i64>,
+    /// (server, id) of the rows listed.
+    ids: HashSet<(usize, i64)>,
     /// No more rows in the database.
     exhausted: bool,
     table: TableState,
@@ -119,21 +138,38 @@ pub struct App {
     /// Where the table's rows and the pane were last drawn, for the mouse.
     rows_area: Rect,
     pane_area: Rect,
+    /// Lines of the article in the pane at its last width, for `G`.
+    reader_lines: u16,
+    /// A count typed before a motion (`5j`), 0 for none.
+    count: usize,
+    /// A key waiting for the next one (`g` of `gg`).
+    prefix: Option<char>,
 }
 
-fn kind_key(c: char) -> Option<PageKind> {
-    Some(match c {
-        'a' => PageKind::Article,
-        'x' => PageKind::Other,
-        'L' => PageKind::Listing,
-        'v' => PageKind::Video,
-        'g' => PageKind::Gallery,
-        'P' => PageKind::Paywall,
-        'E' => PageKind::Error,
-        'A' => PageKind::Advertisement,
-        _ => return None,
-    })
+/// Keys that review the selected article as a kind of page: `a` and `x`,
+/// and the rest after `m` ("mark").
+const KIND_KEYS: &[(&str, PageKind)] = &[
+    ("a", PageKind::Article),
+    ("x", PageKind::Other),
+    ("ml", PageKind::Listing),
+    ("mv", PageKind::Video),
+    ("mg", PageKind::Gallery),
+    ("mp", PageKind::Paywall),
+    ("me", PageKind::Error),
+    ("ma", PageKind::Advertisement),
+    ("mo", PageKind::Other),
+];
+
+fn kind_of(keys: &str) -> Option<PageKind> {
+    KIND_KEYS
+        .iter()
+        .find(|(k, _)| *k == keys)
+        .map(|(_, kind)| *kind)
 }
+
+/// Keys that wait for another: `gg`, `gt`, `ma`, `ct`, `r4`, `]s`, `ZZ`,
+/// and Ctrl-w (stored as `W`).
+const PREFIXES: &[char] = &['g', 'm', 'c', 'r', '[', ']', 'Z'];
 
 fn field_value(m: &pb::Article, field: &str) -> String {
     match field {
@@ -154,13 +190,29 @@ fn ease(t: f32) -> f32 {
 }
 
 impl App {
-    pub fn new(client: Client, source: String) -> Res<Self> {
-        Self::with_page(client, source, PAGE)
+    /// The interface on `servers`: one of them, or all as one list with
+    /// `start` `None`.
+    pub fn new(servers: Vec<ServerEntry>, start: Option<usize>, source: String) -> Res<Self> {
+        Self::with_page(servers, start, source, PAGE)
     }
 
-    fn with_page(client: Client, source: String, page: u64) -> Res<Self> {
+    fn with_page(
+        servers: Vec<ServerEntry>,
+        start: Option<usize>,
+        source: String,
+        page: u64,
+    ) -> Res<Self> {
+        let pool = Pool::new(&servers)?;
+        let view = match start {
+            Some(i) => Some(i.min(servers.len() - 1)),
+            None if servers.len() > 1 => None,
+            None => Some(0),
+        };
         let mut app = App {
-            client,
+            pool,
+            servers,
+            view,
+            merged: None,
             source,
             page,
             tab: Tab::Articles,
@@ -173,7 +225,7 @@ impl App {
             mode: Mode::Normal,
             search: String::new(),
             pending: Feedback::default(),
-            status: "Enter read · / search · Tab review queue · ? help".into(),
+            status: "l read · / search · gt review queue · ? help".into(),
             quit: false,
             want_editor: false,
             pane: 0.0,
@@ -181,9 +233,111 @@ impl App {
             last_tick: Instant::now(),
             rows_area: Rect::default(),
             pane_area: Rect::default(),
+            reader_lines: 0,
+            count: 0,
+            prefix: None,
         };
-        app.reload()?;
+        app.connect();
         Ok(app)
+    }
+
+    /// Name of what is listed: a server, or all of them.
+    fn view_name(&self) -> String {
+        match self.view {
+            Some(i) => self.pool.client(i).name().to_string(),
+            None => "all servers".into(),
+        }
+    }
+
+    /// The client of server `i`.
+    fn client(&self, i: usize) -> &Client {
+        self.pool.client(i)
+    }
+
+    /// Loads the list of the view; a server that does not answer leaves
+    /// the list empty and says why.
+    fn connect(&mut self) {
+        if let Err(e) = self.reload() {
+            self.items.clear();
+            self.ids.clear();
+            self.table.select(None);
+            self.exhausted = true;
+            self.status = format!("{e}");
+        } else if self.servers.len() > 1 && !self.merge_errors() {
+            self.status = format!("{} · ]s next server · ? help", self.view_name());
+        }
+    }
+
+    /// Says which servers of the merged list did not answer; true if any.
+    fn merge_errors(&mut self) -> bool {
+        let Some(m) = &self.merged else { return false };
+        if m.errors.is_empty() {
+            return false;
+        }
+        let names: Vec<String> = m
+            .errors
+            .iter()
+            .map(|(s, _)| self.pool.client(*s).name().to_string())
+            .collect();
+        self.status = format!("not answering, left out: {}", names.join(", "));
+        true
+    }
+
+    /// The views in order: all servers (when there are several), then each.
+    fn views(&self) -> Vec<Option<usize>> {
+        let each = (0..self.servers.len()).map(Some);
+        if self.servers.len() > 1 {
+            std::iter::once(None).chain(each).collect()
+        } else {
+            each.collect()
+        }
+    }
+
+    /// Moves `by` views on (back when negative): all servers, then each.
+    fn next_server(&mut self, by: isize) -> Res<()> {
+        let views = self.views();
+        if views.len() < 2 {
+            self.status = "one server in the configuration; add [[servers]] to config.toml".into();
+            return Ok(());
+        }
+        let at = views.iter().position(|v| *v == self.view).unwrap_or(0) as isize;
+        self.view = views[(at + by).rem_euclid(views.len() as isize) as usize];
+        self.close_pane();
+        self.connect();
+        Ok(())
+    }
+
+    /// Lists the server of the configuration with this name, or `all`.
+    fn use_server(&mut self, name: &str) -> Res<()> {
+        let view = if name == "all" && self.servers.len() > 1 {
+            Some(None)
+        } else {
+            self.servers.iter().position(|s| s.name == name).map(Some)
+        };
+        match view {
+            Some(v) if v == self.view => {
+                self.status = format!("already on {name}");
+            }
+            Some(v) => {
+                self.view = v;
+                self.close_pane();
+                self.connect();
+            }
+            None => {
+                let names: Vec<&str> = self.servers.iter().map(|s| s.name.as_str()).collect();
+                self.status = format!("no server {name}; servers: {}, all", names.join(", "));
+            }
+        }
+        Ok(())
+    }
+
+    fn switch_tab(&mut self) -> Res<()> {
+        self.tab = if self.tab == Tab::Articles {
+            Tab::Review
+        } else {
+            Tab::Articles
+        };
+        self.reload()
     }
 
     /// Starts the list again from the top.
@@ -191,6 +345,17 @@ impl App {
         self.items.clear();
         self.ids.clear();
         self.exhausted = false;
+        self.merged = self.view.is_none().then(|| {
+            let mut m = match self.tab {
+                Tab::Articles => self.pool.articles(ArticleQuery {
+                    text: self.search.clone(),
+                    ..Default::default()
+                }),
+                Tab::Review => self.pool.review_queue(),
+            };
+            m.page = self.page;
+            m
+        });
         self.load_more()?;
         self.table.select(None);
         *self.table.offset_mut() = 0;
@@ -204,9 +369,29 @@ impl App {
         if self.exhausted {
             return Ok(());
         }
+        let Some(s) = self.view else {
+            let Some(m) = self.merged.as_mut() else {
+                return Ok(());
+            };
+            let b = m.next(&self.pool, self.page as usize);
+            self.exhausted = m.exhausted();
+            for f in b.new {
+                self.ids.insert((f.server, f.article.id));
+                self.items.push(Item::new(f.article, f.server, false));
+            }
+            for (i, server) in b.also {
+                if let Some(it) = self.items.get_mut(i)
+                    && !it.also_on.contains(&server)
+                {
+                    it.also_on.push(server);
+                }
+            }
+            self.merge_errors();
+            return Ok(());
+        };
         let have = self.items.len() as u64;
         let rows = match self.tab {
-            Tab::Articles => self.client.list_articles(&ArticleQuery {
+            Tab::Articles => self.client(s).list_articles(&ArticleQuery {
                 text: self.search.clone(),
                 limit: self.page,
                 offset: have,
@@ -214,14 +399,14 @@ impl App {
             })?,
             // Reviewed articles leave the queue, and the list, so the rows
             // not yet shown start after those loaded.
-            Tab::Review => self.client.review_queue(have, self.page)?,
+            Tab::Review => self.client(s).review_queue(have, self.page)?,
         };
         if (rows.len() as u64) < self.page {
             self.exhausted = true;
         }
         for m in rows {
-            if self.ids.insert(m.id) {
-                self.items.push(Item::new(m, false));
+            if self.ids.insert((s, m.id)) {
+                self.items.push(Item::new(m, s, false));
             }
         }
         Ok(())
@@ -235,9 +420,13 @@ impl App {
         if self.items.get(i).is_none_or(|it| it.full) {
             return Ok(());
         }
-        let id = self.items[i].m.id;
-        match self.client.get_article(id)? {
-            Some(m) => self.items[i] = Item::new(m, true),
+        let (id, server) = (self.items[i].m.id, self.items[i].server);
+        match self.client(server).get_article(id)? {
+            Some(m) => {
+                let also_on = std::mem::take(&mut self.items[i].also_on);
+                self.items[i] = Item::new(m, server, true);
+                self.items[i].also_on = also_on;
+            }
             None => self.status = format!("#{id} is no longer stored"),
         }
         Ok(())
@@ -260,7 +449,7 @@ impl App {
     }
 
     fn select(&mut self, i: usize) -> Res<()> {
-        if i + PREFETCH >= self.items.len() {
+        if i.saturating_add(PREFETCH) >= self.items.len() {
             self.load_more()?;
         }
         if self.items.is_empty() {
@@ -281,6 +470,42 @@ impl App {
     fn move_by(&mut self, d: isize) -> Res<()> {
         let i = self.table.selected().unwrap_or(0) as isize + d;
         self.select(i.max(0) as usize)
+    }
+
+    /// Selects row `i`, loading rows up to it; the last row if there are
+    /// fewer.
+    fn goto(&mut self, i: usize) -> Res<()> {
+        while i >= self.items.len() && !self.exhausted {
+            self.load_more()?;
+        }
+        self.table.select(None);
+        self.select(i)
+    }
+
+    /// Starts correcting `field` of the selected article.
+    fn start_edit(&mut self, c: char) {
+        if c == 'b' {
+            self.want_editor = true;
+            return;
+        }
+        let Some((_, field, label)) = FIELDS.iter().find(|f| f.0 == c) else {
+            self.status = format!("c{c}: no such field; t d w p i l, b for the text");
+            return;
+        };
+        let Some(m) = self.selected() else {
+            return;
+        };
+        let input = self
+            .pending
+            .corrections
+            .get(*field)
+            .cloned()
+            .unwrap_or_else(|| field_value(m, field));
+        self.mode = Mode::Edit {
+            field,
+            label,
+            input,
+        };
     }
 
     fn open_pane(&mut self) -> Res<()> {
@@ -326,7 +551,20 @@ impl App {
             self.status = "nothing to send: mark a kind (a, x...) or correct a field first".into();
             return Ok(());
         }
-        let r = self.client.submit_review(&fb)?;
+        let i = self.table.selected().unwrap_or(0);
+        let (server, also_on) = match self.items.get(i) {
+            Some(it) => (it.server, it.also_on.clone()),
+            None => return Ok(()),
+        };
+        let r = self.client(server).submit_review(&fb)?;
+        // The copies on other servers get the same review, so each learns.
+        let mut missed = Vec::new();
+        for &o in &also_on {
+            if let Err(e) = self.client(o).submit_review(&fb) {
+                log::warn!("review of {} on {}: {e}", fb.url, self.client(o).name());
+                missed.push(self.client(o).name().to_string());
+            }
+        }
         let mut msg = format!(
             "#{} {}: {}",
             cur.id,
@@ -348,13 +586,23 @@ impl App {
             s.sort_unstable();
             msg.push_str(&format!("; selectors learned: {}", s.join(", ")));
         }
+        if !also_on.is_empty() {
+            msg.push_str(&format!("; copies: {}", also_on.len() - missed.len()));
+        }
+        if !missed.is_empty() {
+            msg.push_str(&format!("; not sent to {}", missed.join(", ")));
+        }
         self.status = msg;
-        let i = self.table.selected().unwrap_or(0);
         match self.tab {
             // Reviewed articles leave the queue; the next one takes the place.
             Tab::Review => {
                 let gone = self.items.remove(i);
-                self.ids.remove(&gone.m.id);
+                self.ids.remove(&(gone.server, gone.m.id));
+                if let Some(m) = self.merged.as_mut() {
+                    for s in std::iter::once(gone.server).chain(gone.also_on) {
+                        m.removed(s);
+                    }
+                }
                 self.table.select(None);
                 self.select(i)?;
                 self.reset_pending();
@@ -364,7 +612,8 @@ impl App {
             }
             Tab::Articles => {
                 if let Some(m) = r.article {
-                    self.items[i] = Item::new(m, true);
+                    self.items[i] = Item::new(m, server, true);
+                    self.items[i].also_on = also_on;
                 }
                 self.reset_pending();
             }
@@ -404,27 +653,20 @@ impl App {
                 }
                 _ => self.mode = Mode::Search(s),
             },
-            Mode::PickField => {
-                if let KeyCode::Char(c) = k.code {
-                    if c == 'T' {
-                        self.want_editor = true;
-                    } else if let Some((_, field, label)) = FIELDS.iter().find(|f| f.0 == c)
-                        && let Some(m) = self.selected()
-                    {
-                        let input = self
-                            .pending
-                            .corrections
-                            .get(*field)
-                            .cloned()
-                            .unwrap_or_else(|| field_value(m, field));
-                        self.mode = Mode::Edit {
-                            field,
-                            label,
-                            input,
-                        };
+            Mode::Command(mut s) => match k.code {
+                KeyCode::Enter => self.command(s.trim())?,
+                KeyCode::Esc => {}
+                KeyCode::Backspace => {
+                    if s.pop().is_some() {
+                        self.mode = Mode::Command(s);
                     }
                 }
-            }
+                KeyCode::Char(c) => {
+                    s.push(c);
+                    self.mode = Mode::Command(s);
+                }
+                _ => self.mode = Mode::Command(s),
+            },
             Mode::Edit {
                 field,
                 label,
@@ -473,88 +715,241 @@ impl App {
                     }
                 }
             },
-            Mode::Normal => match self.focus {
-                Focus::Table => self.table_key(k)?,
-                Focus::Reader => self.reader_key(k)?,
+            Mode::Normal => self.normal_key(k)?,
+        }
+        Ok(())
+    }
+
+    /// Normal mode: counts, two-key sequences, then the keys of the table
+    /// or the pane.
+    fn normal_key(&mut self, k: KeyEvent) -> Res<()> {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        if let Some(p) = self.prefix.take() {
+            let count = std::mem::take(&mut self.count);
+            if let KeyCode::Char(c) = k.code {
+                self.sequence(p, c, count)?;
+            }
+            return Ok(());
+        }
+        match k.code {
+            KeyCode::Char(c @ '0'..='9') if !ctrl && (c != '0' || self.count > 0) => {
+                let d = c.to_digit(10).unwrap_or(0) as usize;
+                self.count = (self.count * 10 + d).min(99_999);
+                return Ok(());
+            }
+            KeyCode::Char('w') if ctrl => {
+                self.prefix = Some('W');
+                return Ok(());
+            }
+            KeyCode::Char(c) if !ctrl && PREFIXES.contains(&c) => {
+                self.prefix = Some(c);
+                return Ok(());
+            }
+            _ => {}
+        }
+        let count = std::mem::take(&mut self.count);
+        match self.focus {
+            Focus::Table => self.table_key(k, count),
+            Focus::Reader => self.reader_key(k, count),
+        }
+    }
+
+    /// The second key of a sequence: `p` then `c`.
+    fn sequence(&mut self, p: char, c: char, count: usize) -> Res<()> {
+        let n = count.max(1) as isize;
+        match (p, c) {
+            ('g', 'g') if self.focus == Focus::Reader => self.scroll = 0,
+            ('g', 'g') => self.goto(count.saturating_sub(1))?,
+            ('g', 't' | 'T') => self.switch_tab()?,
+            ('m', _) => match kind_of(&format!("m{c}")) {
+                Some(kind) => self.submit(Some(kind))?,
+                None => self.status = format!("m{c}: no such kind; ? lists them"),
             },
-        }
-        Ok(())
-    }
-
-    fn table_key(&mut self, k: KeyEvent) -> Res<()> {
-        let page = self.rows_area.height.max(1) as isize;
-        match k.code {
-            KeyCode::Char('q') => self.quit = true,
-            KeyCode::Esc if self.pane_open => self.close_pane(),
-            KeyCode::Esc => self.quit = true,
-            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.open_pane()?,
-            KeyCode::Down | KeyCode::Char('j') => self.move_by(1)?,
-            KeyCode::Up | KeyCode::Char('k') => self.move_by(-1)?,
-            KeyCode::PageDown | KeyCode::Char(' ') => self.move_by(page)?,
-            KeyCode::PageUp => self.move_by(-page)?,
-            KeyCode::Home => self.select(0)?,
-            KeyCode::End => {
-                while !self.exhausted {
-                    self.load_more()?;
+            ('c', _) => self.start_edit(c),
+            ('r', '1'..='5') => {
+                self.pending.rating = c.to_digit(10).map(|d| d as u8);
+                self.status = format!("rating {c}; send it with a kind (a, x, m…) or s");
+            }
+            (']', 's') => self.next_server(n)?,
+            ('[', 's') => self.next_server(-n)?,
+            (']', ']') => self.move_by(n)?,
+            ('[', '[') => self.move_by(-n)?,
+            ('Z', 'Z' | 'Q') => self.quit = true,
+            ('W', 'w' | 'W') if self.pane_open => {
+                self.focus = match self.focus {
+                    Focus::Table => Focus::Reader,
+                    Focus::Reader => Focus::Table,
                 }
-                self.select(usize::MAX)?;
             }
-            KeyCode::Tab | KeyCode::BackTab => {
-                self.tab = if self.tab == Tab::Articles {
-                    Tab::Review
+            ('W', 'h') => self.focus = Focus::Table,
+            ('W', 'l') if self.pane_open => self.focus = Focus::Reader,
+            ('W', _) => {}
+            _ => {
+                let p = if p == 'W' {
+                    "^W".to_string()
                 } else {
-                    Tab::Articles
+                    p.to_string()
                 };
-                self.reload()?;
+                self.status = format!("{p}{c}: not a key; ? lists them");
             }
-            _ => self.common_key(k)?,
         }
         Ok(())
     }
 
-    fn reader_key(&mut self, k: KeyEvent) -> Res<()> {
-        let page = self.pane_area.height.saturating_sub(4).max(1);
-        match k.code {
-            KeyCode::Char('q') | KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
-                self.close_pane()
+    /// Runs a `:` command.
+    fn command(&mut self, cmd: &str) -> Res<()> {
+        let (name, arg) = cmd.split_once(' ').unwrap_or((cmd, ""));
+        let arg = arg.trim();
+        match name {
+            "" => {}
+            "q" | "q!" | "qa" | "qa!" | "quit" => self.quit = true,
+            "w" | "write" => self.submit(None)?,
+            "wq" | "x" => {
+                if self.pending_changes() {
+                    self.submit(None)?;
+                }
+                self.quit = true;
             }
-            KeyCode::Tab | KeyCode::BackTab => self.focus = Focus::Table,
-            KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
-            KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
-            KeyCode::PageDown | KeyCode::Char(' ') => {
-                self.scroll = self.scroll.saturating_add(page)
-            }
-            KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(page),
-            KeyCode::Home => self.scroll = 0,
-            KeyCode::Char('n') | KeyCode::Char(']') => self.move_by(1)?,
-            KeyCode::Char('p') | KeyCode::Char('[') => self.move_by(-1)?,
-            _ => self.common_key(k)?,
-        }
-        Ok(())
-    }
-
-    /// Keys that work in the table and in the reader.
-    fn common_key(&mut self, k: KeyEvent) -> Res<()> {
-        match k.code {
-            KeyCode::Char('?') | KeyCode::F(1) => self.mode = Mode::Help,
-            KeyCode::Char('/') => self.mode = Mode::Search(self.search.clone()),
-            KeyCode::Char('r') => {
+            "e" | "e!" | "edit" | "reload" => {
                 self.reload()?;
                 self.status = "reloaded".into();
             }
-            KeyCode::Char('e') if self.selected().is_some() => self.mode = Mode::PickField,
+            "server" | "se" if arg.is_empty() => {
+                let mut names: Vec<String> = self
+                    .servers
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let mark = if self.view == Some(i) { "*" } else { "" };
+                        format!("{mark}{} {}", s.name, s.url)
+                    })
+                    .collect();
+                if self.servers.len() > 1 {
+                    let mark = if self.view.is_none() { "*" } else { "" };
+                    names.insert(0, format!("{mark}all"));
+                }
+                self.status = names.join("  ");
+            }
+            "server" | "se" => self.use_server(arg)?,
+            "bn" | "bnext" => self.next_server(1)?,
+            "bp" | "bprevious" => self.next_server(-1)?,
+            "review" => {
+                if self.tab != Tab::Review {
+                    self.switch_tab()?;
+                }
+            }
+            "articles" | "all" => {
+                if self.tab != Tab::Articles {
+                    self.switch_tab()?;
+                }
+            }
+            "h" | "help" => self.mode = Mode::Help,
+            n if n.parse::<usize>().is_ok() => {
+                self.goto(n.parse::<usize>().unwrap_or(1).saturating_sub(1))?
+            }
+            _ => self.status = format!("not a command: {cmd}"),
+        }
+        Ok(())
+    }
+
+    /// True if a correction or a rating waits to be sent.
+    fn pending_changes(&self) -> bool {
+        !self.pending.corrections.is_empty() || self.pending.rating.is_some()
+    }
+
+    fn table_key(&mut self, k: KeyEvent, count: usize) -> Res<()> {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let n = count.max(1) as isize;
+        let page = self.rows_area.height.max(1) as isize;
+        let top = self.table.offset();
+        let shown = (self.rows_area.height as usize).min(self.items.len().saturating_sub(top));
+        match k.code {
+            KeyCode::Char('q') if !ctrl => self.quit = true,
+            KeyCode::Esc => {
+                if self.pane_open {
+                    self.close_pane()
+                }
+            }
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.open_pane()?,
+            KeyCode::Left | KeyCode::Char('h') => self.close_pane(),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('n') if !ctrl => self.move_by(n)?,
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('N') | KeyCode::Char('p') if !ctrl => {
+                self.move_by(-n)?
+            }
+            KeyCode::Char('d') if ctrl => self.move_by(n * (page / 2).max(1))?,
+            KeyCode::Char('u') if ctrl => self.move_by(-n * (page / 2).max(1))?,
+            KeyCode::Char('f') if ctrl => self.move_by(n * page)?,
+            KeyCode::Char('b') if ctrl => self.move_by(-n * page)?,
+            KeyCode::PageDown | KeyCode::Char(' ') => self.move_by(n * page)?,
+            KeyCode::PageUp => self.move_by(-n * page)?,
+            KeyCode::Char('H') => self.select(top)?,
+            KeyCode::Char('M') => self.select(top + shown.saturating_sub(1) / 2)?,
+            KeyCode::Char('L') => self.select(top + shown.saturating_sub(1))?,
+            KeyCode::Home => self.select(0)?,
+            KeyCode::Char('G') if count > 0 => self.goto(count - 1)?,
+            KeyCode::End | KeyCode::Char('G') => self.goto(usize::MAX)?,
+            KeyCode::Tab | KeyCode::BackTab => self.switch_tab()?,
+            _ => self.common_key(k)?,
+        }
+        Ok(())
+    }
+
+    fn reader_key(&mut self, k: KeyEvent, count: usize) -> Res<()> {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let n = count.max(1) as u16;
+        let page = self.pane_area.height.saturating_sub(4).max(1);
+        let half = (page / 2).max(1);
+        let last = self.reader_lines.saturating_sub(page);
+        match k.code {
+            KeyCode::Char('q') if !ctrl => self.close_pane(),
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => self.close_pane(),
+            KeyCode::Tab | KeyCode::BackTab => self.focus = Focus::Table,
+            KeyCode::Down | KeyCode::Char('j') if !ctrl => {
+                self.scroll = self.scroll.saturating_add(n)
+            }
+            KeyCode::Up | KeyCode::Char('k') if !ctrl => {
+                self.scroll = self.scroll.saturating_sub(n)
+            }
+            KeyCode::Char('e') if ctrl => self.scroll = self.scroll.saturating_add(n),
+            KeyCode::Char('y') if ctrl => self.scroll = self.scroll.saturating_sub(n),
+            KeyCode::Char('d') if ctrl => self.scroll = self.scroll.saturating_add(n * half),
+            KeyCode::Char('u') if ctrl => self.scroll = self.scroll.saturating_sub(n * half),
+            KeyCode::Char('f') if ctrl => self.scroll = self.scroll.saturating_add(n * page),
+            KeyCode::Char('b') if ctrl => self.scroll = self.scroll.saturating_sub(n * page),
+            KeyCode::PageDown | KeyCode::Char(' ') => {
+                self.scroll = self.scroll.saturating_add(n * page)
+            }
+            KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(n * page),
+            KeyCode::Home => self.scroll = 0,
+            KeyCode::End | KeyCode::Char('G') => self.scroll = last,
+            KeyCode::Char('n') if !ctrl => self.move_by(n as isize)?,
+            KeyCode::Char('N') | KeyCode::Char('p') if !ctrl => self.move_by(-(n as isize))?,
+            _ => self.common_key(k)?,
+        }
+        Ok(())
+    }
+
+    /// Keys that work in the table and in the pane.
+    fn common_key(&mut self, k: KeyEvent) -> Res<()> {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            KeyCode::Char('l') if ctrl => {}
+            KeyCode::Char('?') | KeyCode::F(1) => self.mode = Mode::Help,
+            KeyCode::Char('/') => self.mode = Mode::Search(self.search.clone()),
+            KeyCode::Char(':') => self.mode = Mode::Command(String::new()),
+            KeyCode::Char('R') => {
+                self.reload()?;
+                self.status = "reloaded".into();
+            }
+            KeyCode::Char('S') => self.next_server(1)?,
             KeyCode::Char('T') if self.selected().is_some() => self.want_editor = true,
-            KeyCode::Char('u') => {
+            KeyCode::Char('u') if !ctrl => {
                 self.reset_pending();
                 self.status = "pending review cleared".into();
             }
-            KeyCode::Char('s') => self.submit(None)?,
-            KeyCode::Char(c @ '1'..='5') => {
-                self.pending.rating = c.to_digit(10).map(|d| d as u8);
-                self.status = format!("rating {c}; send it with a kind (a, x...) or s");
-            }
-            KeyCode::Char(c) => {
-                if let Some(kind) = kind_key(c) {
+            KeyCode::Char('s') if !ctrl => self.submit(None)?,
+            KeyCode::Char(c) if !ctrl => {
+                if let Some(kind) = kind_of(&c.to_string()) {
                     self.submit(Some(kind))?;
                 }
             }
@@ -646,7 +1041,11 @@ impl App {
         self.draw_table(f, left);
         self.pane_area = right;
         if w > 2 {
-            self.draw_reader(f, right);
+            self.reader_lines = self.draw_reader(f, right);
+            let last = self
+                .reader_lines
+                .saturating_sub(self.pane_area.height.saturating_sub(4).max(1));
+            self.scroll = self.scroll.min(last);
         }
         self.draw_footer(f, bottom);
         if self.mode == Mode::Help {
@@ -659,9 +1058,23 @@ impl App {
             .select(if self.tab == Tab::Articles { 0 } else { 1 })
             .highlight_style(Style::new().reversed())
             .divider("");
-        let [tabs_area, info_area] =
-            Layout::horizontal([Constraint::Length(30), Constraint::Min(0)]).areas(area);
+        let [tabs_area, server_area, info_area] = Layout::horizontal([
+            Constraint::Length(30),
+            Constraint::Length(30),
+            Constraint::Min(0),
+        ])
+        .areas(area);
         f.render_widget(tabs, tabs_area);
+        let mut server = vec![
+            Span::styled("● ", Style::new().fg(Color::Green)),
+            Span::raw(self.view_name()),
+        ];
+        if self.servers.len() > 1 {
+            let views = self.views();
+            let at = views.iter().position(|v| *v == self.view).unwrap_or(0);
+            server.push(format!("  {}/{}", at + 1, views.len()).dark_gray());
+        }
+        f.render_widget(Paragraph::new(Line::from(server)), server_area);
         let more = if self.exhausted { "" } else { "+" };
         let mut info = format!("{}{more} ", self.items.len());
         info.push_str(match self.tab {
@@ -682,6 +1095,11 @@ impl App {
         if medium {
             header.push("Site");
             widths.push(Constraint::Length(16));
+        }
+        let all = self.view.is_none();
+        if all && medium {
+            header.push("Server");
+            widths.push(Constraint::Length(12));
         }
         header.push("Title");
         widths.push(Constraint::Fill(1));
@@ -714,6 +1132,13 @@ impl App {
                 ];
                 if medium {
                     cells.push(Cell::from(m.site.clone()).style(Style::new().fg(Color::Cyan)));
+                }
+                if all && medium {
+                    let mut name = self.pool.client(it.server).name().to_string();
+                    if !it.also_on.is_empty() {
+                        name.push_str(&format!(" +{}", it.also_on.len()));
+                    }
+                    cells.push(Cell::from(name).style(Style::new().fg(Color::Magenta)));
                 }
                 let title_style = if m.review_status == status::REJECTED {
                     Style::new().dark_gray()
@@ -768,7 +1193,9 @@ impl App {
         }
     }
 
-    fn draw_reader(&self, f: &mut Frame, area: Rect) {
+    /// Draws the pane; returns how many lines the article takes at this
+    /// width.
+    fn draw_reader(&self, f: &mut Frame, area: Rect) -> u16 {
         f.render_widget(Clear, area);
         let border = if self.focus == Focus::Reader {
             Color::Blue
@@ -780,7 +1207,7 @@ impl App {
             .border_style(Style::new().fg(border));
         let Some(m) = self.selected() else {
             f.render_widget(block, area);
-            return;
+            return 0;
         };
         let inner = block.inner(area);
         f.render_widget(block, area);
@@ -855,10 +1282,16 @@ impl App {
             lines.push(Line::styled(p.trim().to_string(), style));
             lines.push(Line::default());
         }
+        // Wrapped lines, about: what `G` and the end of scrolling go by.
+        let width = inner.width.max(1) as usize;
+        let total: usize = lines.iter().map(|l| l.width().div_ceil(width).max(1)).sum();
+        let total = total.min(u16::MAX as usize) as u16;
+        let scroll = self.scroll.min(total.saturating_sub(inner.height));
         let para = Paragraph::new(Text::from(lines))
             .wrap(Wrap { trim: false })
-            .scroll((self.scroll, 0));
+            .scroll((scroll, 0));
         f.render_widget(para, inner);
+        total
     }
 
     fn draw_footer(&self, f: &mut Frame, area: Rect) {
@@ -866,9 +1299,14 @@ impl App {
             Mode::Search(s) => {
                 Line::from(vec!["search: ".bold(), Span::raw(s.clone()), "█".into()])
             }
-            Mode::PickField => Line::from(
-                "edit: t title  d description  w authors  p date  i image  l language  T text in $EDITOR  Esc cancel",
+            Mode::Command(s) => Line::from(vec![":".bold(), Span::raw(s.clone()), "█".into()]),
+            _ if self.prefix == Some('c') => Line::from(
+                "change: t title  d description  w authors  p date  i image  l language  b text in $EDITOR",
             ),
+            _ if self.prefix == Some('m') => Line::from(
+                "mark as: l listing  v video  g gallery  p paywall  e error page  a advertisement  o other",
+            ),
+            _ if self.prefix == Some('r') => Line::from("rate the extraction: 1 to 5"),
             Mode::Edit { label, input, .. } => Line::from(vec![
                 format!("{label}: ").bold(),
                 Span::raw(input.clone()),
@@ -877,34 +1315,54 @@ impl App {
             _ => Line::from(self.status.clone()),
         };
         f.render_widget(Paragraph::new(line), area);
+        // What is typed so far, like Neovim's showcmd.
+        let mut typed = String::new();
+        if self.count > 0 {
+            typed.push_str(&self.count.to_string());
+        }
+        match self.prefix {
+            Some('W') => typed.push_str("^W"),
+            Some(p) => typed.push(p),
+            None => {}
+        }
+        if !typed.is_empty() && self.mode == Mode::Normal {
+            let w = (typed.len() as u16 + 1).min(area.width);
+            let r = Rect::new(area.x + area.width - w, area.y, w, 1);
+            f.render_widget(Clear, r);
+            f.render_widget(Paragraph::new(typed.dark_gray()), r);
+        }
     }
 }
 
 fn draw_help(f: &mut Frame) {
     let help = "\
-Read
-  j/k ↑/↓  move           Enter/click  open the article
-  Space PgDn/PgUp  page   Home/End  first / last
-  in the article: j/k scroll, n/p next/previous,
-  Esc close, Tab back to the table
-  Tab  articles / review queue    /  search    r  reload
+Move                              (a count first: 5j, 10G)
+  j/k ↓/↑  next / previous         gg/G  first / last (nG: row n)
+  ^d/^u  half page   ^f/^b Space  page   H/M/L  top/middle/bottom
+  l Enter  open the article        h Esc  close it
+  in the article: j/k ^e/^y ^d/^u ^f/^b gg/G scroll,
+    n/N ]]/[[  next / previous article
+  ^w w  between the table and the article
+  gt Tab  articles / review queue   /  search
+  ]s/[s S  next / previous server   R  reload
 
 Review the selected article (saves, trains, moves on)
   a  article          x  not an article
-  L  listing          v  video        g  gallery
-  P  paywall          E  error page   A  advertisement
-  s  send corrections and rating only
+  m  mark as: ml listing  mv video  mg gallery  mp paywall
+     me error page  ma advertisement  mo other
+  s :w  send corrections and rating only
 
 Correct before sending
-  e  edit a field (t title, d description, w authors,
-     p date, i image, l language)
-  T  edit the text in $EDITOR
-  1-5  rating         u  clear what is pending
+  c  change: ct title  cd description  cw authors  cp date
+     ci image  cl language  cb (or T) the text in $EDITOR
+  r1-r5  rate the extraction    u  clear what is pending
 
-  q  quit             ?  this help";
+Commands
+  :q :wq ZZ  quit    :12  row 12    :server NAME  :server
+  :review :articles  :e  reload     ?  this help";
     let area = f.area();
-    let w = 60.min(area.width);
-    let h = 26.min(area.height);
+    let w = 70.min(area.width);
+    let h = 29.min(area.height);
     let rect = Rect::new(
         area.x + (area.width - w) / 2,
         area.y + (area.height - h) / 2,
@@ -930,8 +1388,8 @@ fn leave() {
 }
 
 /// Runs the interface until the user quits.
-pub fn run(client: Client, source: String) -> Res<()> {
-    let mut app = App::new(client, source)?;
+pub fn run(servers: Vec<ServerEntry>, start: Option<usize>, source: String) -> Res<()> {
+    let mut app = App::new(servers, start, source)?;
     let mut terminal = ratatui::init();
     execute!(stdout(), EnableMouseCapture)?;
     let res = event_loop(&mut app, &mut terminal);
@@ -973,7 +1431,7 @@ fn event_loop(app: &mut App, terminal: &mut DefaultTerminal) -> Res<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "daemon"))]
 mod tests {
     use super::*;
     use newspaper::db::Store;
@@ -994,6 +1452,26 @@ mod tests {
     /// A daemon with two stored articles, served on a free loopback port
     /// for the rest of the test run, and the app connected to it.
     fn served(page: u64) -> (App, std::sync::Arc<newspaper::daemon::Daemon>) {
+        let (url, d) = stored_daemon();
+        let servers = vec![
+            ServerEntry {
+                name: "test".into(),
+                url,
+            },
+            ServerEntry {
+                name: "gone".into(),
+                url: "grpc://127.0.0.1:1".into(),
+            },
+        ];
+        (
+            App::with_page(servers, Some(0), "human:test".into(), page).unwrap(),
+            d,
+        )
+    }
+
+    /// A daemon storing two articles, served on a free loopback port for
+    /// the rest of the test run: its URL and itself.
+    fn stored_daemon() -> (String, std::sync::Arc<newspaper::daemon::Daemon>) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static N: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -1033,16 +1511,54 @@ mod tests {
         }
         let server = newspaper::daemon::serve_background(
             std::sync::Arc::clone(&d),
-            "127.0.0.1:0".parse().unwrap(),
+            newspaper::daemon::Listen {
+                grpc: "127.0.0.1:0".parse().unwrap(),
+                http: None,
+            },
         )
         .unwrap();
-        let client = Client::connect(&server.addr.to_string()).unwrap();
+        let url = server.url();
         // Served until the tests end.
         std::mem::forget(server);
-        (
-            App::with_page(client, "human:test".into(), page).unwrap(),
-            d,
-        )
+        (url, d)
+    }
+
+    #[test]
+    fn all_servers_as_one_list() {
+        let (one, d1) = stored_daemon();
+        let (two, d2) = stored_daemon();
+        let servers = vec![
+            ServerEntry {
+                name: "one".into(),
+                url: one,
+            },
+            ServerEntry {
+                name: "two".into(),
+                url: two,
+            },
+        ];
+        let mut a = App::with_page(servers, None, "human:test".into(), PAGE).unwrap();
+        assert_eq!(a.view_name(), "all servers");
+        assert_eq!(a.items.len(), 2, "each article once");
+        assert!(a.items.iter().all(|it| it.also_on.len() == 1));
+        let s = screen(&mut a);
+        assert!(s.contains("Server") && s.contains("one +1"), "{s}");
+        // The text comes from the server of the row; a review goes to both.
+        code(&mut a, KeyCode::Enter);
+        assert!(a.items[0].full && a.items[0].also_on == vec![1]);
+        let url = a.selected().unwrap().url.clone();
+        press(&mut a, "x");
+        assert!(a.status.contains("copies: 1"), "{}", a.status);
+        for d in [&d1, &d2] {
+            let m = d.store.get_by_url(&url).unwrap().unwrap();
+            assert_eq!(m.review_status, status::REJECTED);
+        }
+        // The review queue merges too, and the reviewed one has left it.
+        press(&mut a, "gt");
+        assert_eq!(a.tab, Tab::Review);
+        assert_eq!(a.items.len(), 1);
+        press(&mut a, "a");
+        assert!(a.items.is_empty());
     }
 
     fn app(page: u64) -> App {
@@ -1072,7 +1588,7 @@ mod tests {
         assert_eq!(a.items.len(), 2, "the first selection already prefetches");
         let mut b = app(1);
         b.items.truncate(1);
-        b.ids = b.items.iter().map(|i| i.m.id).collect();
+        b.ids = b.items.iter().map(|i| (i.server, i.m.id)).collect();
         b.exhausted = false;
         code(&mut b, KeyCode::Down);
         assert_eq!(b.items.len(), 2);
@@ -1166,12 +1682,12 @@ mod tests {
         code(&mut a, KeyCode::Enter);
 
         // e t: edit the title; clear it, type a new one, keep it.
-        press(&mut a, "et");
+        press(&mut a, "ct");
         a.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
             .unwrap();
         press(&mut a, "A better title");
         code(&mut a, KeyCode::Enter);
-        press(&mut a, "4");
+        press(&mut a, "r4");
         assert!(screen(&mut a).contains("A better title"));
         // a: it is an article; sent, and the queue moves on.
         press(&mut a, "a");
@@ -1208,18 +1724,122 @@ mod tests {
             if open {
                 code(&mut a, KeyCode::Enter);
             }
-            for c in ['a', 'x', 'L', 'v', 'g', 'P', 'E', 'A'] {
-                let kind = kind_key(c).unwrap();
+            for (keys, kind) in KIND_KEYS {
                 a.status.clear();
-                press(&mut a, &c.to_string());
+                press(&mut a, keys);
                 assert!(
                     a.status.contains(kind.as_str()),
-                    "{c} with the reader open: {open}: {}",
+                    "{keys} with the reader open: {open}: {}",
                     a.status
                 );
                 assert_eq!(a.pane_open, open);
             }
         }
+    }
+
+    #[test]
+    fn switches_servers() {
+        let mut a = app(PAGE);
+        assert!(screen(&mut a).contains("test  2/3"));
+        assert_eq!(a.items.len(), 2);
+        press(&mut a, "]s");
+        assert_eq!(a.view_name(), "gone");
+        assert!(a.items.is_empty());
+        assert!(a.status.contains("not reachable"), "{}", a.status);
+        press(&mut a, "[s");
+        assert_eq!(a.view_name(), "test");
+        assert_eq!(a.items.len(), 2);
+        command(&mut a, "server gone");
+        assert_eq!(a.view_name(), "gone");
+        command(&mut a, "server nope");
+        assert!(
+            a.status.contains("servers: test, gone, all"),
+            "{}",
+            a.status
+        );
+        // ]s from the last server: all of them as one list.
+        press(&mut a, "S");
+        assert_eq!(a.view_name(), "all servers");
+        assert_eq!(a.items.len(), 2, "the server that answers");
+        assert!(a.status.contains("left out: gone"), "{}", a.status);
+        press(&mut a, "S");
+        assert_eq!(a.view_name(), "test");
+    }
+
+    fn command(app: &mut App, cmd: &str) {
+        press(app, &format!(":{cmd}"));
+        code(app, KeyCode::Enter);
+    }
+
+    fn ctrl(app: &mut App, c: char) {
+        app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+            .unwrap();
+    }
+
+    #[test]
+    fn neovim_keys() {
+        let mut a = app(1);
+        screen(&mut a);
+        // Counts and motions; rows load as the motions need them.
+        press(&mut a, "G");
+        assert_eq!(a.table.selected(), Some(1));
+        assert!(a.exhausted);
+        press(&mut a, "gg");
+        assert_eq!(a.table.selected(), Some(0));
+        press(&mut a, "2G");
+        assert_eq!(a.table.selected(), Some(1));
+        press(&mut a, "5k");
+        assert_eq!(a.table.selected(), Some(0));
+        ctrl(&mut a, 'd');
+        assert_eq!(a.table.selected(), Some(1));
+        ctrl(&mut a, 'u');
+        assert_eq!(a.table.selected(), Some(0));
+        command(&mut a, "2");
+        assert_eq!(a.table.selected(), Some(1));
+        press(&mut a, "1");
+        let s = screen(&mut a);
+        assert!(
+            s.lines().last().unwrap().trim_end().ends_with('1'),
+            "showcmd:\n{s}"
+        );
+        press(&mut a, "gg");
+        assert_eq!(a.table.selected(), Some(0));
+        // l opens, the text scrolls and G goes to its end, h closes.
+        press(&mut a, "l");
+        assert!(a.pane_open && a.focus == Focus::Reader);
+        screen(&mut a);
+        press(&mut a, "3j");
+        assert_eq!(a.scroll, 3);
+        press(&mut a, "G");
+        assert!(a.scroll > 3, "{}", a.scroll);
+        let end = a.scroll;
+        press(&mut a, "j");
+        screen(&mut a);
+        assert_eq!(a.scroll, end, "no scrolling past the end");
+        press(&mut a, "gg");
+        assert_eq!(a.scroll, 0);
+        ctrl(&mut a, 'w');
+        press(&mut a, "w");
+        assert_eq!(a.focus, Focus::Table);
+        ctrl(&mut a, 'w');
+        press(&mut a, "l");
+        assert_eq!(a.focus, Focus::Reader);
+        press(&mut a, "h");
+        assert!(!a.pane_open);
+        // Tabs, unknown sequences and quitting.
+        press(&mut a, "gt");
+        assert_eq!(a.tab, Tab::Review);
+        command(&mut a, "articles");
+        assert_eq!(a.tab, Tab::Articles);
+        press(&mut a, "gq");
+        assert!(a.status.contains("gq"), "{}", a.status);
+        command(&mut a, "nope");
+        assert!(a.status.contains("not a command"), "{}", a.status);
+        press(&mut a, "ZZ");
+        assert!(a.quit);
+        let mut b = app(PAGE);
+        command(&mut b, "q");
+        assert!(b.quit);
     }
 
     #[test]
@@ -1233,6 +1853,7 @@ mod tests {
         assert!(a.status.contains("nothing to send"));
         press(&mut a, "?");
         assert!(screen(&mut a).contains("not an article"));
+        assert!(screen(&mut a).contains("gg/G"));
         press(&mut a, "q");
         assert!(!a.quit, "the first key closes the help");
         press(&mut a, "q");
