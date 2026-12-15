@@ -36,7 +36,7 @@ command line and its JSON output, and adds:
 
 * Linux (other Unix systems should work but are not tested)
 * [Rust](https://www.rust-lang.org/tools/install) 1.94 or newer (edition
-  2024) to build it; the repository pins 1.95 in `rust-toolchain.toml`
+  2024) to build it; the repository pins 1.100 in `rust-toolchain.toml`
 
 ## Installation
 
