@@ -38,7 +38,9 @@ run. The user unit uses the same port as the system one: run one of them.
 ## Controlling it
 
 ```console
-$ newspaper daemon add https://www.example.com
+$ newspaper add example.com                      # same as daemon add
+$ newspaper add example.com --every 2h           # about every 2 hours, adapting
+$ newspaper add news.example.org --every 30m --fixed   # exactly every 30 minutes
 $ newspaper daemon add https://news.example.org --only-homepage -n 20
 $ newspaper daemon status [--json]
 $ newspaper daemon crawl [SITE]          # now
@@ -91,6 +93,10 @@ or `error`), `NEWSPAPER_TITLE`, `NEWSPAPER_BODY`, `NEWSPAPER_SOURCE`,
 `NEWSPAPER_NEW` and `NEWSPAPER_MATCHES`.
 
 ## Schedule
+
+A site added with `--every` starts from its own interval instead of
+`interval`; with `--fixed` it is crawled exactly that often. Neither goes
+below `min_interval`, and adding a site again changes its settings.
 
 Each site is crawled again after an interval that depends on the new
 articles its last five crawls found. With one to ten per crawl on average

@@ -68,6 +68,52 @@ pub enum Transport {
     Http,
 }
 
+/// How a server crawls a site (see [`Client::add_source`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceOptions {
+    /// Only the home page, not its sections and feeds.
+    pub only_homepage: bool,
+    /// Most articles downloaded per crawl; 0 for the server's default.
+    pub limit: u32,
+    /// Minutes between crawls; 0 for the server's interval.
+    pub interval: u32,
+    /// Crawl every `interval` exactly, instead of adapting to the site.
+    pub fixed: bool,
+}
+
+/// Minutes in an interval such as `90`, `45m`, `2h`, `1d` or `1h30m`.
+pub fn parse_minutes(s: &str) -> std::result::Result<u32, String> {
+    let t = s.trim().to_ascii_lowercase();
+    if let Ok(n) = t.parse::<u32>() {
+        return if n > 0 {
+            Ok(n)
+        } else {
+            Err(format!("not an interval: {s}"))
+        };
+    }
+    let mut total: u64 = 0;
+    let mut num = String::new();
+    for c in t.chars() {
+        if c.is_ascii_digit() {
+            num.push(c);
+            continue;
+        }
+        let n: u64 = num.parse().map_err(|_| format!("not an interval: {s}"))?;
+        num.clear();
+        total += n * match c {
+            'm' => 1,
+            'h' => 60,
+            'd' => 1440,
+            'w' => 10080,
+            _ => return Err(format!("not an interval: {s} (use m, h, d or w)")),
+        };
+    }
+    if !num.is_empty() || total == 0 || total > u32::MAX as u64 {
+        return Err(format!("not an interval: {s}"));
+    }
+    Ok(total as u32)
+}
+
 /// What [`Client::list_articles`] returns: all filters are optional.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ArticleQuery {
@@ -339,11 +385,15 @@ impl Client {
 
     /// Adds a news site to crawl, or changes its settings. `limit` 0 keeps
     /// the default.
-    pub fn add_source(&self, url: &str, only_homepage: bool, limit: u32) -> Result<pb::SourceInfo> {
+    /// Has the server crawl a news site on a schedule, or changes the
+    /// settings of one it has. `url` may be a bare domain.
+    pub fn add_source(&self, url: &str, o: &SourceOptions) -> Result<pb::SourceInfo> {
         let q = pb::AddSourceRequest {
             url: url.into(),
-            only_homepage,
-            limit,
+            only_homepage: o.only_homepage,
+            limit: o.limit,
+            interval: o.interval,
+            fixed: o.fixed,
         };
         self.call(
             "AddSource",
@@ -814,6 +864,24 @@ pub(crate) mod tests {
     use crate::daemon::{Daemon, Listen, serve_background};
     use crate::{Config, PageKind, Profiles};
     use std::sync::Arc;
+
+    #[test]
+    fn intervals() {
+        for (t, m) in [
+            ("90", 90),
+            ("45m", 45),
+            ("2h", 120),
+            ("1d", 1440),
+            ("1h30m", 90),
+            ("1w", 10080),
+            (" 2H ", 120),
+        ] {
+            assert_eq!(parse_minutes(t), Ok(m), "{t}");
+        }
+        for t in ["", "0", "h", "2x", "1h30", "-5m", "99999999999m"] {
+            assert!(parse_minutes(t).is_err(), "{t}");
+        }
+    }
 
     #[test]
     fn transports_by_url() {

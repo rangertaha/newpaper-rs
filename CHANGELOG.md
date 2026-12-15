@@ -25,6 +25,11 @@ All notable changes to this project are kept here. The format follows
   Neovim-style keys: `hjkl`, counts, `gg`/`G`, `^d`/`^u`, `gt`, `]s`, `m`
   and `c` prefixes, `:` commands. With several servers it lists them all
   as one, each article once; reviews go to every server that has it.
+- `newspaper add SITE [--every 2h] [--fixed]` (also `daemon add`, the
+  `add_source` MCP tool and `:add SITE 2h` in the TUI): sites by domain
+  (`example.com`; https is assumed), each with its own crawl interval,
+  which adapts to the site unless `--fixed`, and is never below
+  `min_interval`. Shown by `daemon status`, kept across restarts.
 - Several servers: `[[servers]]` in the client's configuration,
   `--server NAME|URL`, `newspaper servers`.
 - newspaperd serves gRPC on a loopback address for clients on the same
