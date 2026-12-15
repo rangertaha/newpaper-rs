@@ -212,6 +212,10 @@ enum Cmd {
     Forget { site: Option<String> },
     /// Serve the Model Context Protocol on standard input and output, for AI agents.
     Mcp,
+    /// Have the server crawl a news site on a schedule (same as `daemon
+    /// add`): `newspaper add example.com --every 2h`.
+    #[cfg(feature = "client")]
+    Add(AddArgs),
     /// Control newspaperd, the crawling daemon.
     #[cfg(feature = "client")]
     Daemon {
@@ -360,6 +364,26 @@ enum ConfigCmd {
 }
 
 #[cfg(feature = "client")]
+#[derive(clap::Args, Debug)]
+struct AddArgs {
+    /// The site's address or domain, e.g. example.com (https is assumed).
+    url: String,
+    /// Only the home page, not its sections and feeds.
+    #[arg(long)]
+    only_homepage: bool,
+    /// Most articles per crawl (0: the server's default).
+    #[arg(short = 'n', long, default_value_t = 0)]
+    limit: u32,
+    /// Time between crawls: 30m, 2h, 1d, 1h30m (default: the server's
+    /// interval). It adapts to how much the site publishes.
+    #[arg(short = 'e', long, value_parser = newspaper::client::parse_minutes)]
+    every: Option<u32>,
+    /// Crawl exactly every --every instead of adapting.
+    #[arg(long, requires = "every")]
+    fixed: bool,
+}
+
+#[cfg(feature = "client")]
 #[derive(Subcommand, Debug)]
 enum DaemonCmd {
     /// The daemon and its sources.
@@ -368,14 +392,9 @@ enum DaemonCmd {
         json: bool,
     },
     /// Add a site to crawl.
-    Add {
-        url: String,
-        #[arg(long)]
-        only_homepage: bool,
-        /// Most articles per crawl (0: the daemon's default).
-        #[arg(short = 'n', long, default_value_t = 0)]
-        limit: u32,
-    },
+    /// Crawl a news site on a schedule, or change the schedule of one the
+    /// server has: `newspaper daemon add example.com --every 2h`.
+    Add(AddArgs),
     /// Stop crawling a site.
     Remove { url: String },
     /// Crawl a site (or all sites) now.
@@ -536,6 +555,8 @@ fn run(cli: Cli) -> Res<()> {
         Some(Cmd::Mcp) => mcp(g, &profiles),
         #[cfg(feature = "client")]
         Some(Cmd::Daemon { cmd }) => daemon_cmd(&client(g)?, cmd),
+        #[cfg(feature = "client")]
+        Some(Cmd::Add(a)) => daemon_cmd(&client(g)?, DaemonCmd::Add(a)),
         #[cfg(feature = "client")]
         Some(Cmd::Servers { json }) => servers_cmd(json),
         Some(Cmd::Discover {
@@ -1314,6 +1335,28 @@ fn daemon_cmd(c: &newspaper::client::Client, cmd: DaemonCmd) -> Res<()> {
             })
             .unwrap_or_default()
     }
+    /// "every 2h (adapts)", "every 30m", "default schedule".
+    fn schedule(x: &pb::SourceInfo) -> String {
+        if x.interval == 0 {
+            return "default schedule".into();
+        }
+        let m = x.interval;
+        let t = if m.is_multiple_of(1440) {
+            format!("{}d", m / 1440)
+        } else if m.is_multiple_of(60) {
+            format!("{}h", m / 60)
+        } else if m > 60 {
+            format!("{}h{}m", m / 60, m % 60)
+        } else {
+            format!("{m}m")
+        };
+        if x.fixed {
+            format!("every {t}")
+        } else {
+            format!("every {t} (adapts)")
+        }
+    }
+
     fn print_status(s: &pb::StatusReply) {
         println!(
             "newspaperd {}  up since {}  {}  {} articles in {}",
@@ -1332,9 +1375,10 @@ fn daemon_cmd(c: &newspaper::client::Client, cmd: DaemonCmd) -> Res<()> {
                 "scheduled"
             };
             println!(
-                "  {:<9} {}  last {}  next {}  crawls {}  found {}  new {}{}",
+                "  {:<9} {}  {}  last {}  next {}  crawls {}  found {}  new {}{}",
                 state,
                 x.url,
+                schedule(x),
                 when(x.last_crawl),
                 if x.next_crawl <= 0 {
                     "now".into()
@@ -1370,13 +1414,21 @@ fn daemon_cmd(c: &newspaper::client::Client, cmd: DaemonCmd) -> Res<()> {
                 print_status(&s);
             }
         }
-        DaemonCmd::Add {
+        DaemonCmd::Add(AddArgs {
             url,
             only_homepage,
             limit,
-        } => {
-            let s = c.add_source(&url, only_homepage, limit)?;
-            println!("added {}", s.url);
+            every,
+            fixed,
+        }) => {
+            let o = newspaper::client::SourceOptions {
+                only_homepage,
+                limit,
+                interval: every.unwrap_or(0),
+                fixed,
+            };
+            let s = c.add_source(&url, &o)?;
+            println!("added {}  {}", s.url, schedule(&s));
         }
         DaemonCmd::Remove { url } => {
             if !c.remove_source(&url)? {

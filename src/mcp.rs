@@ -111,9 +111,13 @@ fn tools(with_db: bool, with_servers: bool, providers: &[String]) -> Vec<Value> 
                    "inputSchema": schema(json!({"url": {"type": "string"}, "id": {"type": "integer"}, "server": server}), &[])}),
             json!({"name": "review_queue", "description": "Stored articles waiting for review, the least certain first. Review each with submit_review.",
                    "inputSchema": schema(json!({"limit": {"type": "integer"}, "server": server}), &[])}),
-            json!({"name": "add_source", "description": "Have a server crawl a news site on its schedule.",
-                   "inputSchema": schema(json!({"url": {"type": "string"}, "only_homepage": {"type": "boolean"},
-                       "limit": {"type": "integer", "description": "Most articles per crawl."}, "server": server}), &["url"])}),
+            json!({"name": "add_source", "description": "Have a server crawl a news site on a schedule, or change the schedule of one it has.",
+                   "inputSchema": schema(json!({"url": {"type": "string", "description": "The site's address or domain, e.g. example.com."},
+                       "only_homepage": {"type": "boolean"},
+                       "limit": {"type": "integer", "description": "Most articles per crawl."},
+                       "every": {"type": "string", "description": "Time between crawls, e.g. 30m, 2h, 1d (default: the server's)."},
+                       "fixed": {"type": "boolean", "description": "Crawl exactly that often instead of adapting to how much the site publishes."},
+                       "server": server}), &["url"])}),
             json!({"name": "crawl_now", "description": "Crawl one site now, or all sites of the servers.",
                    "inputSchema": schema(json!({"url": {"type": "string"}, "server": server}), &[])}),
         ]);
@@ -672,7 +676,20 @@ mod remote {
                     let s = one(pool, a)?;
                     let only = a.get("only_homepage").and_then(Value::as_bool).unwrap_or(false);
                     let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(0) as u32;
-                    let r = pool.client(s).add_source(url, only, limit).map_err(e)?;
+                    let interval = match arg_str(a, "every") {
+                        Some(t) => crate::client::parse_minutes(t)?,
+                        None => 0,
+                    };
+                    let o = crate::client::SourceOptions {
+                        only_homepage: only,
+                        limit,
+                        interval,
+                        fixed: a.get("fixed").and_then(Value::as_bool).unwrap_or(false),
+                    };
+                    if o.fixed && interval == 0 {
+                        return Err("fixed needs every".into());
+                    }
+                    let r = pool.client(s).add_source(url, &o).map_err(e)?;
                     let mut v = serde_json::to_value(r).unwrap_or_default();
                     v["server"] = json!(pool.client(s).name());
                     Ok(v)
@@ -801,6 +818,28 @@ mod tests {
             assert!(names.iter().any(|n| n == t), "{t} in {names:?}");
         }
 
+        let added = s
+            .call(
+                "add_source",
+                &json!({"url": "example.com", "every": "6h", "fixed": true}),
+            )
+            .unwrap();
+        assert_eq!(added["url"], "https://example.com/");
+        assert_eq!(
+            (added["interval"].as_u64(), added["fixed"].as_bool()),
+            (Some(360), Some(true))
+        );
+        assert!(
+            s.call("add_source", &json!({"url": "example.com", "fixed": true}))
+                .is_err()
+        );
+        assert!(
+            s.call(
+                "add_source",
+                &json!({"url": "example.com", "every": "often"})
+            )
+            .is_err()
+        );
         let up = s.call("list_servers", &json!({})).unwrap();
         assert!(
             up.as_array()
@@ -863,7 +902,7 @@ mod tests {
             .unwrap();
         assert_eq!(added["server"], "two");
         assert_eq!(d2.status().sources.len(), 1);
-        assert_eq!(d1.status().sources.len(), 0);
+        assert_eq!(d1.status().sources.len(), 1, "example.com, added above");
         // Local tools still work.
         assert!(s.call("fulltext", &json!({"html": "<p>x</p>"})).is_ok());
         drop((one, two));

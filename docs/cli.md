@@ -67,6 +67,16 @@ $ newspaper servers [--json]                 # which answer, their articles and 
 $ newspaper --server newsbox daemon status
 ```
 
+## Sites to crawl
+
+```console
+$ newspaper add example.com --every 2h      # the default server crawls it
+$ newspaper --server newsbox add example.org --every 1d --fixed
+```
+
+A domain is enough; https is assumed. `--every` takes `30m`, `2h`, `1d` or
+`1h30m`. See [the service](daemon.md#schedule).
+
 ## Finding news
 
 Search providers find articles and the news sites they are on. Google News

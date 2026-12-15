@@ -843,12 +843,55 @@ impl App {
                     self.switch_tab()?;
                 }
             }
+            "add" | "a" => self.add_site(arg)?,
             "h" | "help" => self.mode = Mode::Help,
             n if n.parse::<usize>().is_ok() => {
                 self.goto(n.parse::<usize>().unwrap_or(1).saturating_sub(1))?
             }
             _ => self.status = format!("not a command: {cmd}"),
         }
+        Ok(())
+    }
+
+    /// `:add SITE [EVERY] [fixed]`: has the server listed (or the first,
+    /// with all of them listed) crawl a site on a schedule.
+    fn add_site(&mut self, arg: &str) -> Res<()> {
+        let mut words = arg.split_whitespace();
+        let Some(site) = words.next() else {
+            self.status = "usage: :add SITE [EVERY] [fixed], e.g. :add example.com 2h".into();
+            return Ok(());
+        };
+        let mut o = newspaper::client::SourceOptions::default();
+        for w in words {
+            if w == "fixed" {
+                o.fixed = true;
+            } else {
+                match newspaper::client::parse_minutes(w) {
+                    Ok(m) => o.interval = m,
+                    Err(e) => {
+                        self.status = e;
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        if o.fixed && o.interval == 0 {
+            self.status = "fixed needs a time, e.g. :add example.com 2h fixed".into();
+            return Ok(());
+        }
+        let i = self.view.unwrap_or(0);
+        let c = self.client(i);
+        self.status = match c.add_source(site, &o) {
+            Ok(s) => {
+                let every = match (s.interval, s.fixed) {
+                    (0, _) => "on its default schedule".to_string(),
+                    (m, true) => format!("every {m} minutes"),
+                    (m, false) => format!("about every {m} minutes"),
+                };
+                format!("{}: crawling {} {every}", c.name(), s.url)
+            }
+            Err(e) => format!("{}: {e}", c.name()),
+        };
         Ok(())
     }
 
@@ -1359,10 +1402,11 @@ Correct before sending
 
 Commands
   :q :wq ZZ  quit    :12  row 12    :server NAME  :server
-  :review :articles  :e  reload     ?  this help";
+  :review :articles  :e  reload     ?  this help
+  :add SITE [EVERY] [fixed]  crawl a site, e.g. :add example.com 2h";
     let area = f.area();
     let w = 70.min(area.width);
-    let h = 29.min(area.height);
+    let h = 30.min(area.height);
     let rect = Rect::new(
         area.x + (area.width - w) / 2,
         area.y + (area.height - h) / 2,
@@ -1764,6 +1808,42 @@ mod tests {
         assert!(a.status.contains("left out: gone"), "{}", a.status);
         press(&mut a, "S");
         assert_eq!(a.view_name(), "test");
+    }
+
+    #[test]
+    fn adds_a_site() {
+        let mut a = app(PAGE);
+        command(&mut a, "add example.com 2h");
+        assert!(
+            a.status
+                .contains("crawling https://example.com/ about every 120 minutes"),
+            "{}",
+            a.status
+        );
+        command(&mut a, "add example.net 30m fixed");
+        assert!(a.status.contains("every 30 minutes"), "{}", a.status);
+        command(&mut a, "add example.org fixed");
+        assert!(a.status.contains("fixed needs a time"), "{}", a.status);
+        command(&mut a, "add example.org soon");
+        assert!(a.status.contains("not an interval"), "{}", a.status);
+        command(&mut a, "add");
+        assert!(a.status.contains("usage"), "{}", a.status);
+        let sites: Vec<(String, u32, bool)> = a
+            .client(0)
+            .status()
+            .unwrap()
+            .sources
+            .into_iter()
+            .map(|s| (s.url, s.interval, s.fixed))
+            .collect();
+        assert!(
+            sites.contains(&("https://example.com/".into(), 120, false)),
+            "{sites:?}"
+        );
+        assert!(
+            sites.contains(&("https://example.net/".into(), 30, true)),
+            "{sites:?}"
+        );
     }
 
     fn command(app: &mut App, cmd: &str) {

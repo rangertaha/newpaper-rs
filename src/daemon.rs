@@ -30,6 +30,7 @@ use std::time::Duration;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
+use crate::client::SourceOptions;
 use crate::db::{NewCrawlRun, SqliteStore, Store};
 use crate::feedback::site_of;
 use crate::{Config, Feedback, Profiles, Result, Source, metrics};
@@ -92,6 +93,12 @@ pub struct SourceState {
     /// 0: the daemon's default.
     #[serde(default)]
     pub limit: u32,
+    /// Minutes between crawls; 0: the daemon's interval.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub interval: u32,
+    /// Crawled every `interval` exactly instead of adapting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
     #[serde(default)]
     pub paused: bool,
     /// Unix seconds, 0 when never.
@@ -126,8 +133,51 @@ impl SourceState {
             crawls: self.crawls,
             last_error: self.last_error.clone(),
             crawling: self.crawling,
+            interval: self.interval,
+            fixed: self.fixed,
         }
     }
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+fn options(q: &pb::AddSourceRequest) -> SourceOptions {
+    SourceOptions {
+        only_homepage: q.only_homepage,
+        limit: q.limit,
+        interval: q.interval,
+        fixed: q.fixed,
+    }
+}
+
+/// The home page of a site given as a URL or a bare domain
+/// (`example.com`, `www.example.com/news`): https unless a scheme is given.
+pub fn site_url(input: &str) -> Result<String> {
+    let t = input.trim();
+    let bad = || crate::Error::Url(format!("not a news site: {input}"));
+    let with_scheme = if t.contains("://") {
+        t.to_string()
+    } else {
+        format!("https://{t}")
+    };
+    let u = url::Url::parse(&with_scheme).map_err(|_| bad())?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return Err(bad());
+    }
+    if !u.username().is_empty() || u.password().is_some() {
+        return Err(bad());
+    }
+    let host = u.host_str().ok_or_else(bad)?;
+    if !host.contains('.') && host != "localhost" && u.port().is_none() {
+        return Err(bad());
+    }
+    let url = crate::urls::prepare_url(u.as_str(), None);
+    if !url.starts_with("http") {
+        return Err(bad());
+    }
+    Ok(url)
 }
 
 /// What a crawl did.
@@ -357,9 +407,24 @@ impl Daemon {
             log::error!("cannot save the profiles: {e}");
         }
         let s = &self.settings;
-        let wait = self
-            .profiles()
-            .next_interval(&site, s.interval, s.min_interval, s.max_interval);
+        let (own, fixed) = lock(&self.state)
+            .sources
+            .get(url)
+            .map(|x| (x.interval, x.fixed))
+            .unwrap_or_default();
+        let base = if own > 0 {
+            Duration::from_secs(own as u64 * 60)
+        } else {
+            s.interval
+        };
+        let wait = if fixed {
+            base.max(s.min_interval)
+        } else {
+            // The site's own interval widens the upper bound if above it.
+            let max = s.max_interval.max(base);
+            self.profiles()
+                .next_interval(&site, base, s.min_interval, max)
+        };
         let mut st = lock(&self.state);
         if let Some(src) = st.sources.get_mut(url) {
             src.crawling = false;
@@ -450,11 +515,10 @@ impl Daemon {
         Ok(r)
     }
 
-    pub fn add_source(&self, url: &str, only_homepage: bool, limit: u32) -> Result<SourceState> {
-        let url = crate::urls::prepare_url(url, None);
-        if !url.starts_with("http") {
-            return Err(crate::Error::Url(format!("not a web address: {url}")));
-        }
+    /// Adds a site to crawl, or changes the settings of one already there.
+    /// `url` may be a bare domain such as `example.com`.
+    pub fn add_source(&self, url: &str, o: &SourceOptions) -> Result<SourceState> {
+        let url = site_url(url)?;
         let mut st = lock(&self.state);
         let s = st
             .sources
@@ -463,8 +527,18 @@ impl Daemon {
                 url: url.clone(),
                 ..Default::default()
             });
-        s.only_homepage = only_homepage;
-        s.limit = limit;
+        s.only_homepage = o.only_homepage;
+        s.limit = o.limit;
+        let was = s.interval;
+        s.interval = o.interval;
+        s.fixed = o.fixed;
+        // A shorter interval than before takes effect now, not after the
+        // wait already scheduled.
+        if s.interval > 0 && (was == 0 || s.interval < was) && s.next_crawl > 0 {
+            let min = self.settings.min_interval.as_secs() as i64;
+            let at = s.last_crawl + (s.interval as i64 * 60).max(min);
+            s.next_crawl = s.next_crawl.min(at.max(now()));
+        }
         let out = s.clone();
         self.save_state(&st);
         self.changed.notify_all();
@@ -561,11 +635,11 @@ impl Daemon {
         }
         if !q.no_sources {
             for site in sites {
-                let key = crate::urls::prepare_url(&site, None);
+                let Ok(key) = site_url(&site) else { continue };
                 if lock(&self.state).sources.contains_key(&key) {
                     continue;
                 }
-                match self.add_source(&site, false, 0) {
+                match self.add_source(&site, &SourceOptions::default()) {
                     Ok(s) => reply.sources_added.push(s.url),
                     Err(e) => log::warn!("cannot add {site}: {e}"),
                 }
@@ -580,11 +654,11 @@ impl Daemon {
     /// Adds a source with default settings unless it is there already, so
     /// settings changed with [`Daemon::add_source`] survive restarts.
     pub fn ensure_source(&self, url: &str) -> Result<()> {
-        let key = crate::urls::prepare_url(url, None);
+        let key = site_url(url)?;
         if lock(&self.state).sources.contains_key(&key) {
             return Ok(());
         }
-        self.add_source(url, false, 0).map(|_| ())
+        self.add_source(url, &SourceOptions::default()).map(|_| ())
     }
 
     pub fn remove_source(&self, url: &str) -> bool {
@@ -593,7 +667,8 @@ impl Daemon {
             || st
                 .sources
                 .remove(&crate::urls::prepare_url(url, None))
-                .is_some();
+                .is_some()
+            || site_url(url).is_ok_and(|k| st.sources.remove(&k).is_some());
         self.save_state(&st);
         removed
     }
@@ -949,7 +1024,7 @@ pub fn router(daemon: Arc<Daemon>, local: bool) -> Router {
     let r = Router::new();
     let r = rpc!(r, "Status", |d, _q: pb::StatusRequest| Ok(d.status()));
     let r = rpc!(r, "AddSource", |d, q: pb::AddSourceRequest| d
-        .add_source(&q.url, q.only_homepage, q.limit)
+        .add_source(&q.url, &options(&q))
         .map(|s| s.info())
         .map_err(|e| bad(e.to_string())));
     let r = rpc!(r, "RemoveSource", |d, q: pb::RemoveSourceRequest| Ok(
@@ -1051,7 +1126,7 @@ impl pb::newspaperd_server::Newspaperd for Service {
     async fn add_source(&self, r: tonic::Request<pb::AddSourceRequest>) -> Reply<pb::SourceInfo> {
         let r = r.into_inner();
         self.0
-            .add_source(&r.url, r.only_homepage, r.limit)
+            .add_source(&r.url, &options(&r))
             .map(|s| tonic::Response::new(s.info()))
             .map_err(|e| tonic::Status::invalid_argument(e.to_string()))
     }
@@ -1460,7 +1535,15 @@ mod tests {
         c.allow_private_hosts = true;
         c.fetch_images = false;
         let d = Daemon::new(settings, c).unwrap();
-        let spec = d.add_source(&base, true, 0).unwrap();
+        let spec = d
+            .add_source(
+                &base,
+                &SourceOptions {
+                    only_homepage: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let site = site_of(&spec.url);
 
         let r = d.crawl(&spec).unwrap();
@@ -1573,19 +1656,156 @@ mod tests {
     }
 
     #[test]
+    fn sites_by_domain() {
+        assert_eq!(site_url("example.com").unwrap(), "https://example.com/");
+        assert_eq!(
+            site_url(" www.bbc.co.uk/news ").unwrap(),
+            "https://www.bbc.co.uk/news"
+        );
+        assert_eq!(
+            site_url("http://example.com").unwrap(),
+            "http://example.com/"
+        );
+        assert_eq!(
+            site_url("127.0.0.1:8080").unwrap(),
+            "https://127.0.0.1:8080/"
+        );
+        for bad in ["", "news", "ftp://example.com", "mailto:a@b.c", "https://"] {
+            assert!(site_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_site_on_its_own_schedule() {
+        let dir = std::env::temp_dir().join(format!("np-sched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let links = Arc::new(Mutex::new(vec![
+            "/news/2024/05/01/a-story-of-the-week.html".to_string(),
+        ]));
+        let base = site(Arc::clone(&links));
+        let mut c = Config::default();
+        c.profiles = Profiles::new();
+        c.allow_private_hosts = true;
+        c.fetch_images = false;
+        let settings = Settings {
+            db: dir.join("a.db"),
+            state: dir.join("sources.json"),
+            interval: Duration::from_secs(3600),
+            min_interval: Duration::from_secs(600),
+            max_interval: Duration::from_secs(86400),
+            ..Default::default()
+        };
+        let d = Daemon::new(settings, c).unwrap();
+        let host = base.trim_start_matches("http://").to_string();
+        let o = |interval, fixed| SourceOptions {
+            only_homepage: true,
+            interval,
+            fixed,
+            ..Default::default()
+        };
+        // A bare host:port, every 2 hours exactly.
+        let s = d.add_source(&host, &o(120, true)).unwrap();
+        assert_eq!(s.url, format!("https://{host}/"));
+        // The test site is plain http.
+        d.remove_source(&s.url);
+        let s = d.add_source(&base, &o(120, true)).unwrap();
+        assert_eq!((s.interval, s.fixed), (120, true));
+        d.run_crawl(&s.url);
+        let st = d
+            .status()
+            .sources
+            .into_iter()
+            .find(|x| x.url == s.url)
+            .unwrap();
+        assert_eq!((st.interval, st.fixed), (120, true));
+        let every = |st: &pb::SourceInfo| st.next_crawl - st.last_crawl;
+        // A crawl takes a moment: the wait starts when it ends.
+        assert!(
+            (7200..7210).contains(&every(&st)),
+            "exactly every 2h: {}",
+            every(&st)
+        );
+
+        // Never more often than min_interval, even when fixed.
+        d.add_source(&base, &o(1, true)).unwrap();
+        d.run_crawl(&s.url);
+        let st = d
+            .status()
+            .sources
+            .into_iter()
+            .find(|x| x.url == s.url)
+            .unwrap();
+        assert!((600..610).contains(&every(&st)), "{}", every(&st));
+
+        // Adapting from 3 days: above max_interval, which it widens.
+        d.add_source(&base, &o(3 * 1440, false)).unwrap();
+        d.run_crawl(&s.url);
+        let st = d
+            .status()
+            .sources
+            .into_iter()
+            .find(|x| x.url == s.url)
+            .unwrap();
+        let wait = st.next_crawl - st.last_crawl;
+        assert!(wait > 86400 && wait <= 16 * 3 * 86400, "{wait}");
+
+        // A shorter interval applies to the crawl already scheduled.
+        let s2 = d.add_source(&base, &o(30, true)).unwrap();
+        assert!(
+            s2.next_crawl <= st.last_crawl + 1800 || s2.next_crawl <= now() + 1,
+            "{s2:?}"
+        );
+
+        // Kept across restarts.
+        drop(d);
+        let mut c = Config::default();
+        c.profiles = Profiles::new();
+        let d = Daemon::new(
+            Settings {
+                db: dir.join("a.db"),
+                state: dir.join("sources.json"),
+                ..Default::default()
+            },
+            c,
+        )
+        .unwrap();
+        let st = d
+            .status()
+            .sources
+            .into_iter()
+            .find(|x| x.url == s.url)
+            .unwrap();
+        assert_eq!((st.interval, st.fixed), (30, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn sources_persist() {
         let dir = std::env::temp_dir().join(format!("newspaperd-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let d = daemon(&dir);
-        d.add_source("https://example.com", true, 5).unwrap();
+        d.add_source(
+            "https://example.com",
+            &SourceOptions {
+                only_homepage: true,
+                limit: 5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         d.ensure_source("https://example.com").unwrap();
         assert!(
             d.status().sources.iter().any(|s| s.limit == 5),
             "ensure_source keeps settings"
         );
         assert!(
-            d.add_source("not a url at all", false, 0).is_err() || d.status().sources.len() == 2
+            d.add_source("not a url at all", &SourceOptions::default())
+                .is_err()
         );
+        d.add_source("example.org", &SourceOptions::default())
+            .unwrap();
+        assert!(d.remove_source("example.org"), "by domain");
         d.set_paused("example.com", true);
         assert_eq!(d.crawl_now("example.com").len(), 1, "crawl now unpauses");
         let st = d.status();

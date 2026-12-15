@@ -50,6 +50,10 @@ message SourceInfo {
   uint64 crawls = 10;
   string last_error = 11;
   bool crawling = 12;
+  // Minutes between crawls set for this site; 0 for the daemon's interval.
+  uint32 interval = 13;
+  // Crawled every `interval` exactly, instead of adapting to what it yields.
+  bool fixed = 14;
 }
 
 message StatusReply {
@@ -61,11 +65,18 @@ message StatusReply {
   repeated SourceInfo sources = 6;
 }
 
+// Adds a site, or changes the settings of one already there. `url` may be
+// a bare domain ("example.com"): https is assumed.
 message AddSourceRequest {
   string url = 1;
   bool only_homepage = 2;
   // Most articles to download per crawl; 0 for the default.
   uint32 limit = 3;
+  // Minutes between crawls; 0 for the daemon's interval. The schedule
+  // adapts to what the site yields unless `fixed`. Never below the
+  // daemon's min_interval.
+  uint32 interval = 4;
+  bool fixed = 5;
 }
 
 message RemoveSourceRequest { string url = 1; }
