@@ -25,13 +25,17 @@ fn main() {
     let dest = Path::new(&env::var("OUT_DIR").unwrap()).join("stopwords.rs");
     fs::write(dest, out).unwrap();
 
-    // gRPC code of the daemon, compiled without protoc.
-    #[cfg(feature = "daemon")]
+    // gRPC code of newspaperd, compiled without protoc, with serde derives
+    // for the JSON form of the same messages.
+    #[cfg(feature = "client")]
     {
         println!("cargo:rerun-if-changed=proto/newspaperd.proto");
         let fds =
             protox::compile(["proto/newspaperd.proto"], ["proto"]).expect("proto/newspaperd.proto");
         tonic_prost_build::configure()
+            .build_server(cfg!(feature = "daemon"))
+            .type_attribute(".", "#[derive(serde::Serialize, serde::Deserialize)]")
+            .type_attribute(".", "#[serde(default)]")
             .compile_fds(fds)
             .expect("gRPC code generation");
     }

@@ -56,30 +56,79 @@ $ newspaper db crawls [--site S]
 $ newspaper db stats
 ```
 
+## Servers
+
+The client's configuration lists the newspaperd servers it uses, the
+default first (see [configuration](configuration.md)). `--server NAME`, or
+a URL, picks another for one command.
+
+```console
+$ newspaper servers [--json]                 # which answer, their articles and sites
+$ newspaper --server newsbox daemon status
+```
+
+## Finding news
+
+Search providers find articles and the news sites they are on. Google News
+(`gnews`) is built in; plugins are commands (see
+[configuration](configuration.md#search-providers)). They run in the
+client only.
+
+```console
+$ newspaper discover open source               # articles
+$ newspaper discover climate --sites           # the sites they are on
+$ newspaper discover --country GB --limit 20   # top stories
+$ newspaper discover rate cut --add            # send them to the server
+$ newspaper providers
+```
+
+With `--add` the server (`--server`, or the default) downloads and stores
+the articles and crawls their sites from then on. Google News links are
+first resolved to the articles' own addresses.
+
 ## Reading in the terminal
 
 ```console
-$ newspaper tui
-$ newspaper tui --addr 127.0.0.1:7171     # default: listen in [daemon]
+$ newspaper tui                           # all servers as one list
+$ newspaper --server newsbox tui          # one server
 $ newspaper tui --source human:alice      # who the reviews are from
 ```
 
 The TUI is a client of [the service](daemon.md): it reads and reviews the
-articles newspaperd stored, over gRPC, so the service must be running.
-Articles fill a table (date, site, title, authors, words, article
-score, review status) that loads more rows as you scroll, with the keys or
-the mouse wheel. Enter or a click slides in a pane on the right to read the
-selected article; in it, `j`/`k` scroll, `n`/`p` go to the next or previous
-article and Esc closes it. Tab switches between all articles and the review
-queue, `/` searches, `?` lists every key.
+articles of the servers. Articles fill a table (date, site, title, authors,
+words, article score, review status) that loads more rows as you scroll.
+With several servers it starts on all of them as one list, newest first,
+each article once, with the server that has it (`+1` when another has a
+copy); `]s` and `[s` go through the servers one by one and back.
 
-Single keys review the selected article, in the table or the reader: `a`
-article, `x` not an article, `L` listing, `v` video, `g` gallery, `P`
-paywall, `E` error page, `A` advertisement. Before that, `e` corrects a field
-in place, `T` edits the text in `$EDITOR` and `1`-`5` rate the extraction;
-corrections show in yellow until sent. A review is saved and trains the
-engine like `newspaper feedback`, and the review queue moves on to the next
-article.
+The keys follow Neovim. A count before a motion repeats it (`5j`, `10G`).
+
+| keys | |
+|---|---|
+| `j` `k` | next, previous article |
+| `gg` `G`, `nG` | first, last, row n |
+| `^d` `^u`, `^f` `^b`, Space | half a page, a page |
+| `H` `M` `L` | top, middle, bottom of the screen |
+| `l` Enter, `h` Esc | open the article in the pane, close it |
+| in the pane: `j` `k` `^e` `^y` `^d` `^u` `gg` `G` | scroll |
+| in the pane: `n` `N`, `]]` `[[` | next, previous article |
+| `^w w`, `^w h`, `^w l` | between the table and the pane |
+| `gt`, Tab | articles, review queue |
+| `/` | search |
+| `]s` `[s` | next, previous server (or all) |
+| `R` | reload |
+| `:q` `ZZ` `:12` `:server NAME` `:server` `:review` `:articles` | commands |
+| `?` | every key |
+
+Reviews of the selected article, in the table or the pane: `a` article,
+`x` not an article, and the other kinds after `m`: `ml` listing, `mv`
+video, `mg` gallery, `mp` paywall, `me` error page, `ma` advertisement,
+`mo` other. Before that, `c` changes a field (`ct` title, `cd` description,
+`cw` authors, `cp` date, `ci` image, `cl` language, `cb` or `T` the text in
+`$EDITOR`), `r1` to `r5` rate the extraction and `u` clears what is
+pending; corrections show in yellow until sent, and `s` or `:w` sends them
+alone. A review is saved and trains the engine like `newspaper feedback`,
+on every server that has the article, and the review queue moves on.
 
 ## Reviews
 
@@ -118,6 +167,8 @@ $ newspaper languages
 $ newspaper popular              # home pages of popular news sites
 $ newspaper hot                  # trending search terms
 $ newspaper mcp                  # see MCP
+$ newspaper servers              # the servers of the configuration
+$ newspaper providers            # the search providers
 $ newspaper daemon ...           # see the service
 $ newspaper config path|show|init
 ```
@@ -127,6 +178,7 @@ $ newspaper config path|show|init
 | option | environment | |
 |---|---|---|
 | `--config FILE` | `NEWSPAPER_CONFIG` | read only this configuration file |
+| `--server NAME\|URL` | `NEWSPAPER_SERVER` | the newspaperd to use |
 | `--db FILE` | `NEWSPAPER_DB` | article database |
 | `--profiles FILE` | `NEWSPAPER_PROFILES` | learned profiles |
 | `--no-learn` | | do not use or change the profiles |

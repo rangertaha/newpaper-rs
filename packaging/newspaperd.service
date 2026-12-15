@@ -9,12 +9,13 @@ Type=simple
 DynamicUser=yes
 # /var/lib/newspaper, /var/cache/newspaper and /etc/newspaper; newspaperd
 # finds them in $STATE_DIRECTORY, $CACHE_DIRECTORY and
-# $CONFIGURATION_DIRECTORY.
+# $CONFIGURATION_DIRECTORY; its configuration is
+# /etc/newspaper/newspaperd.toml.
 StateDirectory=newspaper
 CacheDirectory=newspaper
 ConfigurationDirectory=newspaper
 Environment=RUST_LOG=info
-ExecStart=/usr/bin/newspaperd --config /etc/newspaper/newspaperd.toml
+ExecStart=/usr/bin/newspaperd
 Restart=on-failure
 RestartSec=10s
 

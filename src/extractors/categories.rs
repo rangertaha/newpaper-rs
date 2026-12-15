@@ -227,6 +227,16 @@ fn other_links(doc: &Document, source_domain: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// `scheme://domain/path`, with the slash a relative path (`features/`)
+/// lacks.
+fn join(scheme: &str, domain: &str, path: &str) -> String {
+    if path.is_empty() || path.starts_with('/') {
+        format!("{scheme}://{domain}{path}")
+    } else {
+        format!("{scheme}://{domain}/{path}")
+    }
+}
+
 /// The category URLs of the site at `source_url`, sorted.
 pub fn extract(source_url: &str, doc: &Document) -> Vec<String> {
     let source_tld = urls::tld_extract(source_url);
@@ -243,7 +253,7 @@ pub fn extract(source_url: &str, doc: &Document) -> Vec<String> {
                 c.scheme = "http".to_string();
             }
             let path = c.path.strip_suffix('/').unwrap_or(&c.path);
-            valid.insert(format!("{}://{}{}", c.scheme, c.domain, path));
+            valid.insert(join(&c.scheme, &c.domain, path));
         }
     }
     if valid.is_empty() {
@@ -251,7 +261,7 @@ pub fn extract(source_url: &str, doc: &Document) -> Vec<String> {
             if let Some(c) = is_valid_link(&link, &source_tld.domain, source_url)
                 && no_stopwords(&c)
             {
-                valid.insert(format!("{}://{}{}", c.scheme, c.domain, c.path));
+                valid.insert(join(&c.scheme, &c.domain, &c.path));
             }
         }
     }
@@ -268,6 +278,27 @@ pub fn extract(source_url: &str, doc: &Document) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_paths_get_their_slash() {
+        assert_eq!(
+            join("https", "www.digitalfoundry.net", "features/"),
+            "https://www.digitalfoundry.net/features/"
+        );
+        assert_eq!(
+            join("https", "a.example", "/news"),
+            "https://a.example/news"
+        );
+        assert_eq!(join("https", "a.example", ""), "https://a.example");
+        // A page whose only section links are relative, without a slash.
+        let doc = Document::parse(r#"<a href="features/">F</a><a href="videos/">V</a>"#);
+        let c = extract("https://www.digitalfoundry.net/", &doc);
+        assert!(
+            c.iter()
+                .all(|u| !u.contains(".netfeatures") && !u.contains(".netvideos")),
+            "{c:?}"
+        );
+    }
 
     #[test]
     fn categories() {

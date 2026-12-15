@@ -1,13 +1,20 @@
 //! Configuration files.
 //!
-//! Settings are resolved in this order, later ones winning: built in
-//! defaults, `/etc/newspaper/config.toml`, the user's
-//! `~/.config/newspaper/config.toml` (see [`crate::paths`]), environment
-//! variables, then command line flags. `--config FILE` (or
-//! `NEWSPAPER_CONFIG`) reads that one file instead of the two.
+//! The client (`newspaper`) and the service (`newspaperd`) have files of
+//! their own, both created with a commented template on first run:
 //!
-//! Every key is optional; unknown keys are errors, so a typo does not go
-//! unnoticed. `newspaper config init` writes a commented template.
+//! - the client reads `/etc/newspaper/config.toml`, then the user's
+//!   `~/.config/newspaper/config.toml` ([`TEMPLATE`]): the servers it
+//!   connects to (`[[servers]]`) and how it downloads and extracts;
+//! - the service reads `newspaperd.toml` in its configuration directory,
+//!   `/etc/newspaper` under systemd or `~/.config/newspaper` for a user
+//!   ([`DAEMON_TEMPLATE`]): `[daemon]`, `[notifications]`, `[watch]` and how it
+//!   downloads, extracts, learns and stores.
+//!
+//! Environment variables and command line flags override the files;
+//! `--config FILE` reads that one file instead. Every key is optional;
+//! unknown keys, and sections of the other program, are errors, so a typo
+//! does not go unnoticed.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,8 +24,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Config, Error, Result};
 
-/// A commented template of every setting.
+/// A commented template of the client's settings.
 pub const TEMPLATE: &str = include_str!("../resources/config.toml");
+
+/// A commented template of the service's settings.
+pub const DAEMON_TEMPLATE: &str = include_str!("../resources/newspaperd.toml");
 
 macro_rules! section {
     ($(#[$m:meta])* $name:ident { $($(#[$fm:meta])* $f:ident : $t:ty),* $(,)? }) => {
@@ -96,8 +106,11 @@ section!(
 section!(
     /// `[daemon]`: newspaperd.
     Daemon {
-        /// Address of the gRPC control interface.
+        /// Address of the gRPC API, for clients on this machine: a loopback
+        /// address.
         listen: String,
+        /// Address of the HTTP/JSON API for remote clients; off when unset.
+        public: String,
         /// Minutes between crawls of a site without history.
         interval: u64,
         min_interval: u64,
@@ -113,10 +126,88 @@ section!(
     }
 );
 
+section!(
+    /// `[notifications]`: desktop notifications of newspaperd.
+    Notifications {
+        enabled: bool,
+        /// After a crawl that stored new articles.
+        new_articles: bool,
+        /// Fewest new articles worth a notification.
+        min_new: u64,
+        /// After a crawl that failed.
+        errors: bool,
+        /// After a crawl that stored articles matching `[watch]`.
+        matches: bool,
+        /// Command run instead of `notify-send`, by `sh -c`, with the
+        /// notification in `NEWSPAPER_EVENT`, `NEWSPAPER_TITLE`,
+        /// `NEWSPAPER_BODY`, `NEWSPAPER_SOURCE`, `NEWSPAPER_NEW` and
+        /// `NEWSPAPER_MATCHES`.
+        command: String,
+    }
+);
+
+section!(
+    /// `[watch]`: what newspaperd watches new articles for. Matches are
+    /// notified and teach each site's profile what to crawl first.
+    Watch {
+        /// Words or phrases: whole words, any case.
+        keywords: Vec<String>,
+        /// Regular expressions, any case (`(?-i)` to match case).
+        patterns: Vec<String>,
+    }
+);
+
+/// `[[servers]]`: a newspaperd the client connects to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerEntry {
+    /// Short name, for `--server NAME`.
+    pub name: String,
+    /// `grpc://127.0.0.1:7171` for a server on this machine (gRPC),
+    /// `http://newsbox.lan:8080` for a remote one (HTTP/JSON).
+    pub url: String,
+}
+
+/// `[[providers]]`: settings of a provider of the client (see
+/// [`crate::providers`]): of a built-in one, such as `gnews`, or of a
+/// plugin, a command that prints search results.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderEntry {
+    /// Short name, for `--provider NAME`: `gnews`, or a plugin's.
+    pub name: String,
+    /// A plugin's command, run by `sh -c` with the search in
+    /// `NEWSPAPER_QUERY`, `NEWSPAPER_LANGUAGE`, `NEWSPAPER_COUNTRY` and
+    /// `NEWSPAPER_LIMIT`; none for a built-in provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// False to leave it out of searches that do not name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Language and country of its results, unless a search says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    /// Most results per search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    /// Settings of a plugin, such as an API key: each in the environment
+    /// as `NEWSPAPER_OPTION_<KEY>`, the key in upper case.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, String>,
+}
+
 /// The contents of configuration files.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigFile {
+    /// Servers of the client, the default first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<ServerEntry>,
+    /// Provider plugins of the client.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<ProviderEntry>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub http: Http,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -127,6 +218,53 @@ pub struct ConfigFile {
     pub storage: Storage,
     #[serde(default, skip_serializing_if = "is_default")]
     pub daemon: Daemon,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub notifications: Notifications,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub watch: Watch,
+}
+
+/// `addr` as a full URL: `grpc://` for a bare loopback `host:port`,
+/// `http://` for other bare ones.
+fn endpoint_url(addr: &str) -> String {
+    let a = addr.trim().trim_end_matches('/');
+    if a.contains("://") {
+        return a.to_string();
+    }
+    let host = match a.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => a.rsplit_once(':').map_or(a, |(h, _)| h),
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let local = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    format!("{}://{a}", if local { "grpc" } else { "http" })
+}
+
+/// Writes `template` to `path` if there is no file there yet, creating its
+/// directory. True if it wrote it.
+pub fn ensure_file(path: &Path, template: &str) -> Result<bool> {
+    if path.exists() {
+        return Ok(false);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(mut f) => {
+            std::io::Write::write_all(&mut f, template.as_bytes())?;
+            Ok(true)
+        }
+        // Another process made it first.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
@@ -171,6 +309,77 @@ impl ConfigFile {
         self.learning.merge(other.learning);
         self.storage.merge(other.storage);
         self.daemon.merge(other.daemon);
+        self.notifications.merge(other.notifications);
+        self.watch.merge(other.watch);
+        if !other.servers.is_empty() {
+            self.servers = other.servers;
+        }
+        if !other.providers.is_empty() {
+            self.providers = other.providers;
+        }
+    }
+
+    /// Errors if a client's file has sections of the service.
+    fn check_client(&self, path: &Path) -> Result<()> {
+        if !is_default(&self.daemon) || !is_default(&self.notifications) || !is_default(&self.watch)
+        {
+            return Err(Error::Config(format!(
+                "{}: [daemon], [notifications] and [watch] belong in newspaperd's own file, {}",
+                path.display(),
+                crate::paths::daemon_config().display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Errors if the service's file has sections of the client.
+    fn check_daemon(&self, path: &Path) -> Result<()> {
+        if !self.servers.is_empty() || !self.providers.is_empty() {
+            return Err(Error::Config(format!(
+                "{}: [[servers]] and [[providers]] belong in the client's file, {}",
+                path.display(),
+                crate::paths::user_config().display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// The client's servers, the default first: those of the file, or one
+    /// named `local` at `grpc://127.0.0.1:7171`.
+    pub fn servers(&self) -> Vec<ServerEntry> {
+        if self.servers.is_empty() {
+            vec![ServerEntry {
+                name: "local".into(),
+                url: "grpc://127.0.0.1:7171".into(),
+            }]
+        } else {
+            self.servers.clone()
+        }
+    }
+
+    /// The server `which` names, by name or URL (`host:port` or
+    /// `http://...`); the default server for `None`.
+    pub fn server(&self, which: Option<&str>) -> Result<ServerEntry> {
+        let all = self.servers();
+        let Some(w) = which.filter(|w| !w.is_empty()) else {
+            return Ok(all[0].clone());
+        };
+        if let Some(s) = all.iter().find(|s| s.name == w) {
+            return Ok(s.clone());
+        }
+        if w.contains(':') {
+            let url = endpoint_url(w);
+            let name = all
+                .iter()
+                .find(|s| endpoint_url(&s.url) == url)
+                .map_or_else(|| url.clone(), |s| s.name.clone());
+            return Ok(ServerEntry { name, url });
+        }
+        let names: Vec<&str> = all.iter().map(|s| s.name.as_str()).collect();
+        Err(Error::Config(format!(
+            "no server named {w:?}; the configuration has {}",
+            names.join(", ")
+        )))
     }
 
     /// Reads `explicit` alone, or else the system and user files that
@@ -178,13 +387,16 @@ impl ConfigFile {
     /// the files read.
     pub fn load(explicit: Option<&Path>) -> Result<(Self, Vec<PathBuf>)> {
         if let Some(p) = explicit {
-            return Ok((Self::read(p)?, vec![p.to_path_buf()]));
+            let c = Self::read(p)?;
+            c.check_client(p)?;
+            return Ok((c, vec![p.to_path_buf()]));
         }
         let mut c = ConfigFile::default();
         let mut read = Vec::new();
         for p in crate::paths::config_files() {
             match Self::read(&p) {
                 Ok(f) => {
+                    f.check_client(&p)?;
                     c.merge(f);
                     read.push(p);
                 }
@@ -193,6 +405,45 @@ impl ConfigFile {
             }
         }
         Ok((c, read))
+    }
+
+    /// The client's settings, as [`ConfigFile::load`], after writing the
+    /// user's file from [`TEMPLATE`] if it has none yet. The second value
+    /// is the file written, if any.
+    pub fn load_client(explicit: Option<&Path>) -> Result<(Self, Vec<PathBuf>, Option<PathBuf>)> {
+        let mut created = None;
+        if explicit.is_none() {
+            let user = crate::paths::user_config();
+            match ensure_file(&user, TEMPLATE) {
+                Ok(true) => created = Some(user),
+                Ok(false) => {}
+                Err(e) => log::warn!("cannot create {}: {e}", user.display()),
+            }
+        }
+        let (c, read) = Self::load(explicit)?;
+        Ok((c, read, created))
+    }
+
+    /// The service's settings: `explicit`, or else
+    /// [`crate::paths::daemon_config`], written from [`DAEMON_TEMPLATE`]
+    /// first if missing. Returns the settings, the file, and whether it
+    /// was written.
+    pub fn load_daemon(explicit: Option<&Path>) -> Result<(Self, PathBuf, bool)> {
+        let path = explicit.map_or_else(crate::paths::daemon_config, Path::to_path_buf);
+        let created = match ensure_file(&path, DAEMON_TEMPLATE) {
+            Ok(c) => c,
+            Err(e) => {
+                log::warn!("cannot create {}: {e}", path.display());
+                false
+            }
+        };
+        let c = match Self::read(&path) {
+            Ok(c) => c,
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => ConfigFile::default(),
+            Err(e) => return Err(e),
+        };
+        c.check_daemon(&path)?;
+        Ok((c, path, created))
     }
 
     /// Sets what the file says on `config`; what it does not say keeps
@@ -285,21 +536,100 @@ impl ConfigFile {
 mod tests {
     use super::*;
 
-    #[test]
-    fn template_parses_and_is_empty() {
-        // Every line of the template is commented out: it changes nothing.
-        assert_eq!(ConfigFile::parse(TEMPLATE).unwrap(), ConfigFile::default());
-        // Uncommented, it is valid too.
-        let uncommented: String = TEMPLATE
-            .lines()
+    fn uncomment(t: &str) -> String {
+        t.lines()
             .map(|l| {
                 l.strip_prefix("# ")
                     .filter(|r| r.contains(" = ") || r.starts_with('['))
                     .unwrap_or(l)
             })
             .map(|l| format!("{l}\n"))
-            .collect();
-        ConfigFile::parse(&uncommented).unwrap();
+            .collect()
+    }
+
+    #[test]
+    fn templates_parse_and_change_nothing() {
+        // The client's template only spells out the default server.
+        let c = ConfigFile::parse(TEMPLATE).unwrap();
+        assert_eq!(c.servers(), ConfigFile::default().servers());
+        assert_eq!(
+            ConfigFile {
+                servers: vec![],
+                ..c.clone()
+            },
+            ConfigFile::default()
+        );
+        c.check_client(Path::new("t")).unwrap();
+        // The service's is all comments.
+        let d = ConfigFile::parse(DAEMON_TEMPLATE).unwrap();
+        assert_eq!(d, ConfigFile::default());
+        // Uncommented, both are valid, and each only has its own sections.
+        let c = ConfigFile::parse(&uncomment(TEMPLATE)).unwrap();
+        c.check_client(Path::new("t")).unwrap();
+        let d = ConfigFile::parse(&uncomment(DAEMON_TEMPLATE)).unwrap();
+        d.check_daemon(Path::new("t")).unwrap();
+        assert!(d.notifications.enabled.is_some() && d.daemon.listen.is_some());
+        assert!(c.check_daemon(Path::new("t")).is_err() || c.servers.is_empty());
+        assert!(d.check_client(Path::new("t")).is_err());
+    }
+
+    #[test]
+    fn servers_by_name_or_url() {
+        let c = ConfigFile::parse(
+            "[[servers]]\nname = \"home\"\nurl = \"grpc://127.0.0.1:7171\"\n\
+             [[servers]]\nname = \"mine\"\nurl = \"grpc://127.0.0.1:7272/\"\n\
+             [[servers]]\nname = \"far\"\nurl = \"http://news.example:8080\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.server(None).unwrap().name, "home");
+        assert_eq!(
+            c.server(Some("mine")).unwrap().url,
+            "grpc://127.0.0.1:7272/"
+        );
+        assert_eq!(c.server(Some("127.0.0.1:7272")).unwrap().name, "mine");
+        assert_eq!(c.server(Some("news.example:8080")).unwrap().name, "far");
+        let adhoc = c.server(Some("localhost:9000")).unwrap();
+        assert_eq!(adhoc.url, "grpc://localhost:9000");
+        assert_eq!(
+            c.server(Some("10.0.0.2:8080")).unwrap().url,
+            "http://10.0.0.2:8080"
+        );
+        let e = c.server(Some("nope")).unwrap_err().to_string();
+        assert!(e.contains("home, mine, far"), "{e}");
+        assert_eq!(ConfigFile::default().server(None).unwrap().name, "local");
+        assert!(
+            ConfigFile::parse("[[servers]]\nname = \"x\"").is_err(),
+            "url is required"
+        );
+    }
+
+    #[test]
+    fn created_once() {
+        let dir = std::env::temp_dir().join(format!("np-cfg-{}", std::process::id()));
+        let p = dir.join("sub/newspaperd.toml");
+        assert!(ensure_file(&p, DAEMON_TEMPLATE).unwrap());
+        std::fs::write(&p, "[daemon]\nworkers = 3\n").unwrap();
+        assert!(
+            !ensure_file(&p, DAEMON_TEMPLATE).unwrap(),
+            "never overwritten"
+        );
+        let (c, path, created) = ConfigFile::load_daemon(Some(&p)).unwrap();
+        assert_eq!(
+            (c.daemon.workers, path, created),
+            (Some(3), p.clone(), false)
+        );
+        std::fs::write(
+            &p,
+            "[[servers]]\nname = \"a\"\nurl = \"http://127.0.0.1:1\"\n",
+        )
+        .unwrap();
+        assert!(ConfigFile::load_daemon(Some(&p)).is_err());
+        std::fs::write(&p, "[daemon]\nworkers = 3\n").unwrap();
+        assert!(
+            ConfigFile::load(Some(&p)).is_err(),
+            "the client refuses [daemon]"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,10 +1,24 @@
 //! newspaperd: crawls news sites on a schedule, stores new articles in the
-//! database, and is controlled over gRPC (`proto/newspaperd.proto`).
+//! database, sends notifications, and serves the calls of
+//! `proto/newspaperd.proto` two ways (see [`crate::client`]):
+//!
+//! - gRPC on a loopback address (`listen`, `127.0.0.1:7171`), for clients
+//!   on this machine;
+//! - HTTP/JSON on a public address (`public`, off unless given), for remote
+//!   clients: `POST /v1/<Method>` with JSON bodies, plus `GET /metrics`
+//!   (Prometheus) and `GET /healthz`.
 //!
 //! Each site is crawled again after [`Profiles::next_interval`]: sooner
 //! when its last crawls found many new articles, later after empty ones.
-//! Crawls run on worker threads; the gRPC server only reads and changes
-//! the schedule.
+//! Crawls run on worker threads; database work of the API runs on blocking
+//! threads.
+//!
+//! Neither has authentication: anyone who reaches them can read the
+//! articles, add sources and send reviews. gRPC listens on loopback
+//! addresses only. The HTTP API takes only JSON bodies, which browsers
+//! cannot send to another origin without a CORS preflight, which it never
+//! allows; on a loopback address it also answers only requests to a
+//! loopback name, against DNS rebinding.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -19,14 +33,17 @@ use serde::{Deserialize, Serialize};
 use crate::db::{NewCrawlRun, SqliteStore, Store};
 use crate::feedback::site_of;
 use crate::{Config, Feedback, Profiles, Result, Source, metrics};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Request, State as Shared};
+use axum::http::{Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 
-/// Generated gRPC code.
-#[allow(clippy::all, missing_docs)]
-pub mod pb {
-    tonic::include_proto!("newspaperd.v1");
-}
+pub use crate::client::pb;
 
-/// Default address of the gRPC server.
+/// Default address of the HTTP API.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7171";
 
 /// How the daemon runs.
@@ -43,6 +60,11 @@ pub struct Settings {
     pub workers: usize,
     /// Most articles downloaded per crawl, unless the source says.
     pub limit: u32,
+    /// Desktop notifications after crawls; off by default.
+    pub notify: crate::notify::Notifier,
+    /// What new articles are watched for: matches are notified and teach
+    /// the sites' profiles what to crawl first.
+    pub watch: crate::watch::Watch,
 }
 
 impl Default for Settings {
@@ -55,6 +77,8 @@ impl Default for Settings {
             max_interval: Duration::from_secs(86400),
             workers: 2,
             limit: 50,
+            notify: crate::notify::Notifier::default(),
+            watch: crate::watch::Watch::default(),
         }
     }
 }
@@ -107,11 +131,15 @@ impl SourceState {
 }
 
 /// What a crawl did.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct CrawlResult {
     pub found: u64,
     pub new: u64,
     pub errors: u64,
+    /// Titles of the new articles.
+    pub titles: Vec<String>,
+    /// New articles that match the watch rules.
+    pub hits: Vec<crate::notify::Hit>,
 }
 
 struct State {
@@ -316,6 +344,15 @@ impl Daemon {
         if let Err(e) = self.store.record_crawl(&run) {
             log::error!("cannot record the crawl of {url}: {e}");
         }
+        if !self.settings.watch.is_empty() && err.is_empty() {
+            self.profiles()
+                .record_crawl_matches(&site, r.hits.len() as u64);
+        }
+        let notify = &self.settings.notify;
+        for n in notify.notices(url, &site, r.new, &r.titles, &r.hits, &err) {
+            metrics::incr("daemon.notifications");
+            notify.send(&n);
+        }
         if let Err(e) = self.profiles().save() {
             log::error!("cannot save the profiles: {e}");
         }
@@ -364,6 +401,14 @@ impl Daemon {
         } else {
             self.settings.limit
         } as usize;
+        // Within the limit, links like those that matched the watch rules
+        // before go first.
+        let watch = &self.settings.watch;
+        let site = site_of(&spec.url);
+        let profiles = &self.config.profiles;
+        if !watch.is_empty() && fresh.len() > limit {
+            profiles.order_by_interest(&site, &mut fresh);
+        }
         fresh.truncate(limit);
         src.articles = fresh;
         src.download_articles();
@@ -376,8 +421,25 @@ impl Daemon {
             if let Err(e) = a.nlp() {
                 log::debug!("nlp of {} failed: {e}", a.url);
             }
+            // Every article checked trains the site's interest model.
+            let rules = watch.matches(a);
+            if !watch.is_empty() {
+                let from = a.discovered_from.as_deref().unwrap_or_default();
+                profiles.learn_interest(&site, &a.url, from, !rules.is_empty());
+            }
             match self.store.save(a) {
-                Ok(_) => r.new += 1,
+                Ok(_) => {
+                    r.new += 1;
+                    r.titles.push(a.title.clone());
+                    if !rules.is_empty() {
+                        metrics::incr("daemon.watch_matches");
+                        r.hits.push(crate::notify::Hit {
+                            title: a.title.clone(),
+                            url: a.url.clone(),
+                            rules,
+                        });
+                    }
+                }
                 Err(e) => {
                     r.errors += 1;
                     log::warn!("cannot store {}: {e}", a.url);
@@ -407,6 +469,112 @@ impl Daemon {
         self.save_state(&st);
         self.changed.notify_all();
         Ok(out)
+    }
+
+    /// Downloads and stores articles found elsewhere (by a client's search
+    /// providers), and adds their sites as sources unless `no_sources`.
+    pub fn add_articles(&self, q: pb::AddArticlesRequest) -> Result<pb::AddArticlesReply> {
+        use rayon::prelude::*;
+        if q.articles.len() > MAX_ADD_ARTICLES {
+            return Err(crate::Error::Daemon(format!(
+                "{} articles; send at most {MAX_ADD_ARTICLES} at a time",
+                q.articles.len()
+            )));
+        }
+        let _t = metrics::Timer::new("daemon.add_articles");
+        let mut reply = pb::AddArticlesReply::default();
+        let mut todo: Vec<(usize, crate::Article)> = Vec::new();
+        let mut sites: Vec<String> = Vec::new();
+        for lead in &q.articles {
+            let url = crate::urls::prepare_url(&lead.url, None);
+            let mut done = pb::AddedArticle {
+                url: url.clone(),
+                ..Default::default()
+            };
+            let site = crate::providers::home_page(&lead.site)
+                .or_else(|| crate::providers::home_page(&url));
+            if let Some(s) = site
+                && !sites.contains(&s)
+            {
+                sites.push(s);
+            }
+            if !url.starts_with("http") {
+                done.status = "failed".into();
+                done.error = "not a web address".into();
+            } else if let Some(m) = self.store.get_by_url(&url)? {
+                done.status = "known".into();
+                done.id = m.id;
+            } else {
+                match crate::Article::with_config(&url, self.config.clone()) {
+                    Ok(a) => todo.push((reply.articles.len(), a)),
+                    Err(e) => {
+                        done.status = "failed".into();
+                        done.error = e.to_string();
+                    }
+                }
+            }
+            reply.articles.push(done);
+        }
+        let threads = self.config.number_threads.max(1);
+        let work = |v: &mut Vec<(usize, crate::Article)>| {
+            v.par_iter_mut().for_each(|(_, a)| {
+                a.download();
+                if let Err(e) = a.parse() {
+                    log::debug!("parse of {} failed: {e}", a.url);
+                }
+            })
+        };
+        match rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
+            Ok(p) => p.install(|| work(&mut todo)),
+            Err(_) => work(&mut todo),
+        }
+        let watch = &self.settings.watch;
+        for (i, mut a) in todo {
+            let done = &mut reply.articles[i];
+            if !a.is_parsed {
+                done.status = "failed".into();
+                done.error = a
+                    .download_exception_msg
+                    .clone()
+                    .unwrap_or_else(|| "not downloaded".into());
+                continue;
+            }
+            if let Err(e) = a.nlp() {
+                log::debug!("nlp of {} failed: {e}", a.url);
+            }
+            if !watch.is_empty() {
+                let matched = !watch.matches(&a).is_empty();
+                self.profiles()
+                    .learn_interest(&site_of(&a.url), &a.url, "", matched);
+            }
+            match self.store.save(&a) {
+                Ok(id) => {
+                    done.status = "stored".into();
+                    done.id = id;
+                    metrics::incr("daemon.articles_added");
+                }
+                Err(e) => {
+                    done.status = "failed".into();
+                    done.error = e.to_string();
+                }
+            }
+        }
+        if !q.no_sources {
+            for site in sites {
+                let key = crate::urls::prepare_url(&site, None);
+                if lock(&self.state).sources.contains_key(&key) {
+                    continue;
+                }
+                match self.add_source(&site, false, 0) {
+                    Ok(s) => reply.sources_added.push(s.url),
+                    Err(e) => log::warn!("cannot add {site}: {e}"),
+                }
+            }
+        }
+        if let Err(e) = self.profiles().save() {
+            log::error!("cannot save the profiles: {e}");
+        }
+        Ok(reply)
     }
 
     /// Adds a source with default settings unless it is there already, so
@@ -489,10 +657,29 @@ pub fn check_listen(addr: &std::net::SocketAddr) -> std::result::Result<(), Stri
     }
 }
 
+/// True if other machines may reach `addr`.
+pub fn is_remote(addr: &std::net::SocketAddr) -> bool {
+    !addr.ip().is_loopback()
+}
+
+/// Logs what serving the HTTP API on `addr` means.
+fn warn_if_remote(addr: &std::net::SocketAddr) {
+    if is_remote(addr) {
+        log::warn!(
+            "the HTTP/JSON API listens on {addr}, which other machines may reach, and has no \
+             authentication: anyone who reaches it can read the articles, add sources and \
+             send reviews"
+        );
+    }
+}
+
+/// Most articles one AddArticles call takes.
+pub const MAX_ADD_ARTICLES: usize = 200;
+
 /// Most articles one list returns.
 pub const MAX_LIST: u64 = 1000;
 
-/// A stored article as a gRPC message; `with_text` false leaves the text out.
+/// A stored article as a protobuf message; `with_text` false leaves the text out.
 pub fn article_message(m: &crate::db::StoredArticle, with_text: bool) -> pb::Article {
     pb::Article {
         id: m.id,
@@ -644,6 +831,197 @@ impl Daemon {
     }
 }
 
+/// An error of the HTTP API: a status and `{"error": "..."}`.
+#[derive(Debug)]
+struct ApiError(StatusCode, String);
+
+impl From<crate::Error> for ApiError {
+    fn from(e: crate::Error) -> Self {
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.0,
+            [(header::CONTENT_TYPE, crate::client::JSON_CONTENT_TYPE)],
+            serde_json::json!({ "error": self.1 }).to_string(),
+        )
+            .into_response()
+    }
+}
+
+fn bad(msg: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, msg.into())
+}
+
+/// Decodes the JSON request, runs `f` on a blocking thread and encodes its
+/// reply as JSON.
+async fn call<Q, R>(
+    d: Arc<Daemon>,
+    body: Bytes,
+    f: impl FnOnce(&Daemon, Q) -> std::result::Result<R, ApiError> + Send + 'static,
+) -> Response
+where
+    Q: Default + serde::de::DeserializeOwned + Send + 'static,
+    R: Serialize + Send + 'static,
+{
+    let q = if body.iter().all(u8::is_ascii_whitespace) {
+        Q::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(q) => q,
+            Err(e) => return bad(format!("bad JSON body: {e}")).into_response(),
+        }
+    };
+    match tokio::task::spawn_blocking(move || f(&d, q)).await {
+        Ok(Ok(r)) => match serde_json::to_vec(&r) {
+            Ok(b) => (
+                [(header::CONTENT_TYPE, crate::client::JSON_CONTENT_TYPE)],
+                b,
+            )
+                .into_response(),
+            Err(e) => ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        },
+        Ok(Err(e)) => e.into_response(),
+        Err(e) => ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// True for `localhost`, `127.0.0.1`, `[::1]`..., with or without a port.
+fn loopback_host(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Checks requests before the API sees them: see the module documentation.
+/// `local` is true when the server listens on a loopback address.
+async fn guard(local: bool, req: Request, next: Next) -> Response {
+    if local {
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        if !loopback_host(host) {
+            return ApiError(StatusCode::FORBIDDEN, "local clients only".into()).into_response();
+        }
+    }
+    let json = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim() == crate::client::JSON_CONTENT_TYPE);
+    if req.method() == Method::POST && !json {
+        return ApiError(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            format!("send {}", crate::client::JSON_CONTENT_TYPE),
+        )
+        .into_response();
+    }
+    next.run(req).await
+}
+
+macro_rules! rpc {
+    ($router:expr, $name:literal, |$d:ident, $q:ident: $Q:ty| $body:expr) => {
+        $router.route(
+            concat!("/v1/", $name),
+            post(|Shared(d): Shared<Arc<Daemon>>, body: Bytes| {
+                call(d, body, |$d: &Daemon, $q: $Q| $body)
+            }),
+        )
+    };
+}
+
+/// The HTTP/JSON API: `POST /v1/<Method>` with JSON bodies, as declared in
+/// `proto/newspaperd.proto`, `GET /metrics` in the Prometheus format and
+/// `GET /healthz`. `local`: it listens on a loopback address, so it
+/// answers only requests to a loopback name.
+pub fn router(daemon: Arc<Daemon>, local: bool) -> Router {
+    let r = Router::new();
+    let r = rpc!(r, "Status", |d, _q: pb::StatusRequest| Ok(d.status()));
+    let r = rpc!(r, "AddSource", |d, q: pb::AddSourceRequest| d
+        .add_source(&q.url, q.only_homepage, q.limit)
+        .map(|s| s.info())
+        .map_err(|e| bad(e.to_string())));
+    let r = rpc!(r, "RemoveSource", |d, q: pb::RemoveSourceRequest| Ok(
+        pb::RemoveSourceReply {
+            removed: d.remove_source(&q.url)
+        }
+    ));
+    let r = rpc!(r, "CrawlNow", |d, q: pb::CrawlNowRequest| Ok(
+        pb::CrawlNowReply {
+            queued: d.crawl_now(&q.url)
+        }
+    ));
+    let r = rpc!(r, "Pause", |d, q: pb::PauseRequest| {
+        d.set_paused(&q.url, true);
+        Ok(d.status())
+    });
+    let r = rpc!(r, "Resume", |d, q: pb::PauseRequest| {
+        d.set_paused(&q.url, false);
+        Ok(d.status())
+    });
+    let r = rpc!(r, "Metrics", |_d, q: pb::MetricsRequest| Ok(
+        pb::MetricsReply {
+            text: if q.prometheus {
+                metrics::prometheus()
+            } else {
+                metrics::report(&metrics::snapshot())
+            }
+        }
+    ));
+    let r = rpc!(r, "ListArticles", |d, q: pb::ListArticlesRequest| Ok(
+        d.list_articles(q)?
+    ));
+    let r = rpc!(r, "ReviewQueue", |d, q: pb::ReviewQueueRequest| Ok(
+        d.review_queue(q)?
+    ));
+    let r = rpc!(r, "GetArticle", |d, q: pb::GetArticleRequest| {
+        let what = if q.id != 0 {
+            format!("article {}", q.id)
+        } else {
+            q.url.clone()
+        };
+        d.get_article(q)?
+            .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("{what} is not stored")))
+    });
+    let r = rpc!(r, "AddArticles", |d, q: pb::AddArticlesRequest| {
+        if q.articles.len() > MAX_ADD_ARTICLES {
+            return Err(bad(format!(
+                "send at most {MAX_ADD_ARTICLES} articles at a time"
+            )));
+        }
+        Ok(d.add_articles(q)?)
+    });
+    let r = rpc!(r, "SubmitReview", |d, q: pb::Review| {
+        let fb = review_feedback(q).map_err(bad)?;
+        Ok(d.submit_review(fb)?)
+    });
+    r.route(
+        "/metrics",
+        get(|| async {
+            (
+                [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
+                metrics::prometheus(),
+            )
+        }),
+    )
+    .route("/healthz", get(|| async { "ok" }))
+    .layer(middleware::from_fn(move |req, next| {
+        guard(local, req, next)
+    }))
+    .with_state(daemon)
+}
+
 /// The gRPC service.
 pub struct Service(pub Arc<Daemon>);
 
@@ -743,6 +1121,21 @@ impl pb::newspaperd_server::Newspaperd for Service {
         }
     }
 
+    async fn add_articles(
+        &self,
+        r: tonic::Request<pb::AddArticlesRequest>,
+    ) -> Reply<pb::AddArticlesReply> {
+        let q = r.into_inner();
+        if q.articles.len() > MAX_ADD_ARTICLES {
+            return Err(tonic::Status::invalid_argument(format!(
+                "send at most {MAX_ADD_ARTICLES} articles at a time"
+            )));
+        }
+        self.blocking(move |d| d.add_articles(q))
+            .await
+            .map(tonic::Response::new)
+    }
+
     async fn submit_review(&self, r: tonic::Request<pb::Review>) -> Reply<pb::ReviewReply> {
         let fb = review_feedback(r.into_inner()).map_err(tonic::Status::invalid_argument)?;
         self.blocking(move |d| d.submit_review(fb))
@@ -751,50 +1144,155 @@ impl pb::newspaperd_server::Newspaperd for Service {
     }
 }
 
-/// Serves gRPC on `addr` until `shutdown` completes, then stops the daemon.
-pub async fn serve(
+/// Where newspaperd serves: gRPC on a loopback address, and HTTP/JSON on
+/// another if given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listen {
+    pub grpc: std::net::SocketAddr,
+    pub http: Option<std::net::SocketAddr>,
+}
+
+/// Serves on the bound listeners until `shutdown` completes, then stops
+/// the daemon.
+async fn serve_listeners(
     daemon: Arc<Daemon>,
-    addr: std::net::SocketAddr,
-    shutdown: impl std::future::Future<Output = ()>,
-) -> std::result::Result<(), tonic::transport::Error> {
+    grpc: tokio::net::TcpListener,
+    http: Option<tokio::net::TcpListener>,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<()> {
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown.await;
+        let _ = stop_tx.send(true);
+    });
+    let stopped = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
+        let _ = rx.wait_for(|s| *s).await;
+    };
     daemon.start();
-    let res = tonic::transport::Server::builder()
+    let grace = stopped(stop_rx.clone());
+    let grpc_server = tonic::transport::Server::builder()
         .add_service(pb::newspaperd_server::NewspaperdServer::new(Service(
             Arc::clone(&daemon),
         )))
-        .serve_with_shutdown(addr, shutdown)
-        .await;
+        .serve_with_incoming_shutdown(
+            tokio_stream::wrappers::TcpListenerStream::new(grpc),
+            stopped(stop_rx.clone()),
+        );
+    let app = http.as_ref().map(|l| {
+        let local = l.local_addr().is_ok_and(|a| !is_remote(&a));
+        router(Arc::clone(&daemon), local)
+    });
+    let servers = async move {
+        match http.zip(app) {
+            Some((l, app)) => {
+                let http_server = axum::serve(l, app).with_graceful_shutdown(stopped(stop_rx));
+                let (g, h) = tokio::join!(grpc_server, http_server);
+                g.map_err(|e| crate::Error::Daemon(e.to_string()))
+                    .and(h.map_err(crate::Error::from))
+            }
+            None => grpc_server
+                .await
+                .map_err(|e| crate::Error::Daemon(e.to_string())),
+        }
+    };
+    // Idle clients may keep connections open: wait for them a little, not
+    // for ever.
+    let res = tokio::select! {
+        r = servers => r,
+        _ = async {
+            grace.await;
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        } => {
+            log::info!("closing the connections still open");
+            Ok(())
+        }
+    };
     daemon.stop();
     res
 }
 
+/// How long stopping waits for open connections to close.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+
+/// Serves gRPC on `listen.grpc` (a loopback address) and HTTP/JSON on
+/// `listen.http` until `shutdown` completes, then stops the daemon.
+pub async fn serve(
+    daemon: Arc<Daemon>,
+    listen: Listen,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<()> {
+    check_listen(&listen.grpc).map_err(crate::Error::Daemon)?;
+    let grpc = tokio::net::TcpListener::bind(listen.grpc).await?;
+    let http = match listen.http {
+        Some(a) => {
+            warn_if_remote(&a);
+            Some(tokio::net::TcpListener::bind(a).await?)
+        }
+        None => None,
+    };
+    serve_listeners(daemon, grpc, http, shutdown).await
+}
+
 /// A daemon served on a thread of its own; dropping it stops both.
 pub struct Background {
-    /// The address it listens on.
-    pub addr: std::net::SocketAddr,
+    /// Where it listens, with the ports chosen.
+    pub listen: Listen,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Background {
+    /// The gRPC URL, for clients on this machine.
+    pub fn url(&self) -> String {
+        format!("grpc://{}", self.listen.grpc)
+    }
+
+    /// The HTTP/JSON URL, if it serves one (with a loopback host when it
+    /// listens on every address).
+    pub fn http_url(&self) -> Option<String> {
+        self.listen.http.map(|a| {
+            if a.ip().is_unspecified() {
+                format!("http://127.0.0.1:{}", a.port())
+            } else {
+                format!("http://{a}")
+            }
+        })
+    }
 }
 
 impl std::fmt::Debug for Background {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Background")
-            .field("addr", &self.addr)
+            .field("listen", &self.listen)
             .finish()
     }
 }
 
-/// Serves `daemon` on `addr` (port 0 for a free one) in the background,
-/// for programs that embed it. Returns once it accepts connections.
-pub fn serve_background(daemon: Arc<Daemon>, addr: std::net::SocketAddr) -> Result<Background> {
-    check_listen(&addr).map_err(crate::Error::Daemon)?;
-    let listener = std::net::TcpListener::bind(addr)?;
-    let addr = listener.local_addr()?;
-    listener.set_nonblocking(true)?;
+/// Serves `daemon` in the background, for programs that embed it: port 0
+/// picks a free one. Returns once it accepts connections.
+pub fn serve_background(daemon: Arc<Daemon>, listen: Listen) -> Result<Background> {
+    check_listen(&listen.grpc).map_err(crate::Error::Daemon)?;
+    let bind = |a: std::net::SocketAddr| -> Result<std::net::TcpListener> {
+        let l = std::net::TcpListener::bind(a)?;
+        l.set_nonblocking(true)?;
+        Ok(l)
+    };
+    let grpc = bind(listen.grpc)?;
+    let http = match listen.http {
+        Some(a) => {
+            warn_if_remote(&a);
+            Some(bind(a)?)
+        }
+        None => None,
+    };
+    let bound = Listen {
+        grpc: grpc.local_addr()?,
+        http: http.as_ref().map(|l| l.local_addr()).transpose()?,
+    };
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let (ready_tx, ready) = mpsc::channel();
     let thread = std::thread::Builder::new()
-        .name("newspaperd-grpc".into())
+        .name("newspaperd-serve".into())
         .spawn(move || {
             let rt = match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -807,29 +1305,24 @@ pub fn serve_background(daemon: Arc<Daemon>, addr: std::net::SocketAddr) -> Resu
                 }
             };
             rt.block_on(async move {
-                let listener = match tokio::net::TcpListener::from_std(listener) {
-                    Ok(l) => l,
+                let listeners = (|| {
+                    let g = tokio::net::TcpListener::from_std(grpc)?;
+                    let h = http.map(tokio::net::TcpListener::from_std).transpose()?;
+                    std::io::Result::Ok((g, h))
+                })();
+                let (g, h) = match listeners {
+                    Ok(x) => x,
                     Err(e) => {
                         let _ = ready_tx.send(Err(e.to_string()));
                         return;
                     }
                 };
                 let _ = ready_tx.send(Ok(()));
-                daemon.start();
-                let res = tonic::transport::Server::builder()
-                    .add_service(pb::newspaperd_server::NewspaperdServer::new(Service(
-                        Arc::clone(&daemon),
-                    )))
-                    .serve_with_incoming_shutdown(
-                        tokio_stream::wrappers::TcpListenerStream::new(listener),
-                        async {
-                            let _ = stopped.await;
-                        },
-                    )
-                    .await;
-                daemon.stop();
-                if let Err(e) = res {
-                    log::error!("gRPC server: {e}");
+                let shutdown = async {
+                    let _ = stopped.await;
+                };
+                if let Err(e) = serve_listeners(daemon, g, h, shutdown).await {
+                    log::error!("serving: {e}");
                 }
             });
         })?;
@@ -838,7 +1331,7 @@ pub fn serve_background(daemon: Arc<Daemon>, addr: std::net::SocketAddr) -> Resu
         .map_err(|e| crate::Error::Daemon(e.to_string()))?
         .map_err(crate::Error::Daemon)?;
     Ok(Background {
-        addr,
+        listen: bound,
         stop: Some(stop),
         thread: Some(thread),
     })
@@ -868,6 +1361,215 @@ mod tests {
         let mut c = Config::default();
         c.profiles = Profiles::new();
         Daemon::new(settings, c).unwrap()
+    }
+
+    /// A news site on a free loopback port: a home page linking to the
+    /// articles of `links`, which can grow, each served from `page`.
+    fn site(links: Arc<Mutex<Vec<String>>>) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in l.incoming().flatten() {
+                let links = Arc::clone(&links);
+                std::thread::spawn(move || {
+                    use std::io::{BufRead, BufReader, Write};
+                    let mut r = BufReader::new(&stream);
+                    let mut line = String::new();
+                    if r.read_line(&mut line).is_err() {
+                        return;
+                    }
+                    let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).map_or(true, |n| n == 0) || h == "\r\n" {
+                            break;
+                        }
+                    }
+                    let links = links.lock().unwrap().clone();
+                    let (status, body) = if path == "/" {
+                        let items: String = links
+                            .iter()
+                            .map(|l| {
+                                format!(
+                                    "<li><a href=\"{l}\">{}</a></li>",
+                                    l.replace(['/', '-'], " ")
+                                )
+                            })
+                            .collect();
+                        (
+                            "200 OK",
+                            format!(
+                                "<html><head><title>Example News</title></head><body><ul>{items}</ul></body></html>"
+                            ),
+                        )
+                    } else if links.contains(&path) {
+                        let security = path.starts_with("/security/");
+                        let topic = if security {
+                            "A flaw tracked as CVE-2024-3094 lets attackers take over home routers"
+                        } else {
+                            "The home side won the final after a late goal in extra time"
+                        };
+                        let paras: String = (0..14)
+                            .map(|i| format!("<p>{topic}, reporters said on day {i} about {path}. Officials and experts described what happened, what comes next and why it matters for readers across the region this week.</p>"))
+                            .collect();
+                        (
+                            "200 OK",
+                            format!(
+                                "<html><head><title>{topic}</title><meta name=\"description\" content=\"{topic}\"></head>\
+                             <body><article><h1>{topic}</h1>{paras}</article></body></html>"
+                            ),
+                        )
+                    } else {
+                        ("404 Not Found", String::from("not found"))
+                    };
+                    let _ = write!(
+                        &stream,
+                        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn watch_rules_learn_what_to_crawl_first() {
+        let dir = std::env::temp_dir().join(format!("np-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let slug = |s: &str, i: usize| {
+            format!(
+                "/{s}/2024/05/0{}/story-number-{i}-of-the-week.html",
+                1 + i % 9
+            )
+        };
+        let links: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(
+            (0..4)
+                .flat_map(|i| [slug("security", i), slug("sport", i)])
+                .collect(),
+        ));
+        let base = site(Arc::clone(&links));
+        let settings = Settings {
+            db: dir.join("a.db"),
+            state: dir.join("sources.json"),
+            watch: crate::watch::Watch::new(Vec::<String>::new(), [r"\bCVE-\d{4}-\d+\b"]).unwrap(),
+            ..Default::default()
+        };
+        let mut c = Config::default();
+        c.profiles = Profiles::new();
+        c.allow_private_hosts = true;
+        c.fetch_images = false;
+        let d = Daemon::new(settings, c).unwrap();
+        let spec = d.add_source(&base, true, 0).unwrap();
+        let site = site_of(&spec.url);
+
+        let r = d.crawl(&spec).unwrap();
+        assert_eq!(r.new, 8, "{r:?}");
+        assert_eq!(r.hits.len(), 4);
+        assert!(
+            r.hits
+                .iter()
+                .all(|h| h.url.contains("/security/") && h.rules == [r"/\bCVE-\d{4}-\d+\b/"])
+        );
+        let n = crate::notify::Notifier {
+            enabled: true,
+            ..Default::default()
+        }
+        .notices(&spec.url, &site, r.new, &r.titles, &r.hits, "");
+        assert!(n.iter().any(|x| x.event == crate::notify::Event::Matches && x.title.contains("4 articles")));
+        let profile = d.profiles().get(&site).unwrap();
+        assert_eq!(
+            (profile.interest.seen.tries, profile.interest.seen.hits),
+            (8, 4)
+        );
+
+        // Eight new stories, room for two: the security ones go first.
+        links
+            .lock()
+            .unwrap()
+            .extend((4..8).flat_map(|i| [slug("sport", i), slug("security", i)]));
+        let spec = SourceState { limit: 2, ..spec };
+        let r = d.crawl(&spec).unwrap();
+        assert_eq!(r.new, 2);
+        assert_eq!(
+            r.hits.len(),
+            2,
+            "both downloads were security stories: {:?}",
+            r.titles
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn articles_sent_are_stored_and_their_sites_crawled() {
+        use crate::client::{Client, pb};
+        let dir = std::env::temp_dir().join(format!("np-add-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |s: &str, i: usize| {
+            format!("/{s}/2024/05/0{}/story-number-{i}-of-the-week.html", 1 + i)
+        };
+        let links = Arc::new(Mutex::new(vec![path("security", 1), path("sport", 2)]));
+        let base = site(Arc::clone(&links));
+        let mut c = Config::default();
+        c.profiles = Profiles::new();
+        c.allow_private_hosts = true;
+        c.fetch_images = false;
+        let settings = Settings {
+            db: dir.join("a.db"),
+            state: dir.join("sources.json"),
+            ..Default::default()
+        };
+        let d = Daemon::new(settings, c).unwrap();
+        let server = serve_background(
+            Arc::clone(&d),
+            Listen {
+                grpc: "127.0.0.1:0".parse().unwrap(),
+                http: Some("127.0.0.1:0".parse().unwrap()),
+            },
+        )
+        .unwrap();
+        let lead = |p: &str| pb::Lead {
+            url: format!("{base}{p}"),
+            provider: "test".into(),
+            ..Default::default()
+        };
+        let g = Client::connect(&server.url()).unwrap();
+        let r = g
+            .add_articles(
+                vec![
+                    lead(&path("security", 1)),
+                    lead("/nope"),
+                    pb::Lead {
+                        url: "mailto:x".into(),
+                        ..Default::default()
+                    },
+                ],
+                false,
+            )
+            .unwrap();
+        let st: Vec<&str> = r.articles.iter().map(|a| a.status.as_str()).collect();
+        assert_eq!(st, ["stored", "failed", "failed"], "{r:?}");
+        assert!(r.articles[0].id > 0);
+        assert_eq!(r.sources_added, [format!("{base}/")], "the site, once");
+        assert_eq!(d.status().sources.len(), 1);
+
+        // Over HTTP/JSON too; the first is known now, the site already added.
+        let h = Client::connect(&server.http_url().unwrap()).unwrap();
+        let r = h
+            .add_articles(
+                vec![lead(&path("security", 1)), lead(&path("sport", 2))],
+                false,
+            )
+            .unwrap();
+        let st: Vec<&str> = r.articles.iter().map(|a| a.status.as_str()).collect();
+        assert_eq!(st, ["known", "stored"]);
+        assert!(r.sources_added.is_empty());
+        assert_eq!(g.status().unwrap().articles, 2);
+        let too_many = vec![lead("/x"); MAX_ADD_ARTICLES + 1];
+        assert!(g.add_articles(too_many.clone(), true).is_err());
+        assert!(h.add_articles(too_many, true).is_err());
+        drop((g, h, server));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,32 +1,72 @@
-//! Client of newspaperd's gRPC interface (feature `daemon`).
+//! Client of newspaperd (feature `client`).
 //!
-//! [`Client`] blocks, for programs without an async runtime; it runs each
-//! call on a runtime of its own. Async programs can use [`AsyncClient`], the
-//! generated tonic client, with the messages of [`pb`].
+//! newspaperd serves the same calls, declared in `proto/newspaperd.proto`,
+//! two ways:
 //!
-//! newspaperd listens on loopback addresses only, so a client runs on the
-//! same machine.
+//! - **gRPC**, on a loopback address, for clients on the same machine:
+//!   `grpc://127.0.0.1:7171`;
+//! - **HTTP/JSON**, on a public address if it is given one, for remote
+//!   clients: `POST /v1/<Method>` with the request as JSON (the proto field
+//!   names), the reply as JSON, errors as `{"error": "..."}`:
+//!   `http://newsbox.lan:8080`.
+//!
+//! [`Client`] blocks and picks the transport from the URL. A program can
+//! talk to several servers: the client configuration lists them by name
+//! (`[[servers]]`, see [`crate::config_file::ConfigFile::servers`]);
+//! [`Client::for_server`] connects to one, and a [`Pool`] uses them all as
+//! one, each article once even when several servers store it (see
+//! [`dedupe_keys`]).
 //!
 //! ```no_run
 //! use newspaper::client::{ArticleQuery, Client};
 //!
-//! let mut c = Client::connect("127.0.0.1:7171")?;
-//! println!("{} articles", c.status()?.articles);
-//! for a in c.list_articles(&ArticleQuery { text: "storm".into(), ..Default::default() })? {
+//! let local = Client::connect("grpc://127.0.0.1:7171")?;
+//! let remote = Client::connect("http://newsbox.lan:8080")?;
+//! for c in [&local, &remote] {
+//!     println!("{}: {} articles", c.name(), c.status()?.articles);
+//! }
+//! for a in local.list_articles(&ArticleQuery { text: "storm".into(), ..Default::default() })? {
 //!     println!("{} {}", a.id, a.title);
 //! }
-//! let full = c.get_article(1)?.expect("stored");
-//! println!("{}", full.text);
 //! # Ok::<(), newspaper::Error>(())
 //! ```
 
-use tonic::transport::Channel;
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
 
-pub use crate::daemon::pb;
+use tonic::transport::{Channel, Endpoint};
+
+use crate::config_file::ServerEntry;
 use crate::{Error, Feedback, Result};
 
-/// The generated async client.
+/// The messages of the API, and the generated gRPC code.
+#[allow(clippy::all, missing_docs)]
+pub mod pb {
+    tonic::include_proto!("newspaperd.v1");
+}
+
+/// The generated async gRPC client.
 pub type AsyncClient = pb::newspaperd_client::NewspaperdClient<Channel>;
+
+/// Media type of the HTTP API's bodies.
+pub const JSON_CONTENT_TYPE: &str = "application/json";
+
+/// URL of a server on this machine with the default port.
+pub const DEFAULT_URL: &str = "grpc://127.0.0.1:7171";
+
+/// Name of the server used when the configuration lists none.
+pub const DEFAULT_NAME: &str = "local";
+
+/// How a client reaches its server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    /// gRPC, to a server on this machine.
+    Grpc,
+    /// HTTP with JSON bodies, to a remote server.
+    Http,
+}
 
 /// What [`Client::list_articles`] returns: all filters are optional.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -42,34 +82,35 @@ pub struct ArticleQuery {
     pub offset: u64,
 }
 
-/// `host:port` or a URL, as an `http://` URL.
-pub fn endpoint(addr: &str) -> String {
-    if addr.contains("://") {
-        addr.to_string()
-    } else {
-        format!("http://{addr}")
+/// True if `host` (a name or an address, maybe in brackets) is this machine.
+pub fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The transport and the URL to reach `addr` at: `grpc://...` is gRPC,
+/// `http(s)://...` HTTP/JSON, and a bare `host:port` gRPC on this machine,
+/// HTTP/JSON elsewhere.
+pub fn endpoint(addr: &str) -> (Transport, String) {
+    let addr = addr.trim().trim_end_matches('/');
+    if let Some(rest) = addr.strip_prefix("grpc://") {
+        return (Transport::Grpc, format!("grpc://{rest}"));
     }
-}
-
-/// The address in the configuration files (`listen` in `[daemon]`), or
-/// [`crate::daemon::DEFAULT_LISTEN`].
-pub fn default_address() -> String {
-    let file = crate::config_file::ConfigFile::load(None)
-        .map(|(f, _)| f)
-        .unwrap_or_default();
-    endpoint(
-        file.daemon
-            .listen
-            .as_deref()
-            .unwrap_or(crate::daemon::DEFAULT_LISTEN),
-    )
-}
-
-fn status_error(s: tonic::Status) -> Error {
-    Error::Daemon(match s.code() {
-        tonic::Code::Unavailable => format!("newspaperd is not reachable: {}", s.message()),
-        _ => s.message().to_string(),
-    })
+    if addr.starts_with("http://") || addr.starts_with("https://") {
+        return (Transport::Http, addr.to_string());
+    }
+    let host = match addr.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => addr.rsplit_once(':').map_or(addr, |(h, _)| h),
+    };
+    if is_loopback_host(host) {
+        (Transport::Grpc, format!("grpc://{addr}"))
+    } else {
+        (Transport::Http, format!("http://{addr}"))
+    }
 }
 
 /// A [`Feedback`] as a review message.
@@ -98,125 +139,313 @@ pub fn review_message(fb: &Feedback) -> pb::Review {
     }
 }
 
-/// A blocking client of newspaperd.
+enum Inner {
+    Grpc {
+        rt: Arc<tokio::runtime::Runtime>,
+        client: AsyncClient,
+    },
+    Http {
+        http: reqwest::blocking::Client,
+    },
+}
+
+/// A client of one newspaperd. It blocks: do not use it inside an async
+/// runtime.
 pub struct Client {
-    rt: tokio::runtime::Runtime,
-    inner: AsyncClient,
-    address: String,
+    inner: Inner,
+    url: String,
+    name: String,
 }
 
 impl std::fmt::Debug for Client {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Client")
-            .field("address", &self.address)
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field("transport", &self.transport())
             .finish()
     }
 }
 
+type GrpcReply<R> = std::result::Result<tonic::Response<R>, tonic::Status>;
+
 impl Client {
-    /// Connects to `addr`: `127.0.0.1:7171` or `http://127.0.0.1:7171`.
-    pub fn connect(addr: &str) -> Result<Self> {
-        let address = endpoint(addr);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| Error::Daemon(e.to_string()))?;
-        let inner = rt
-            .block_on(AsyncClient::connect(address.clone()))
-            .map_err(|e| Error::Daemon(format!("not reachable at {address} ({e})")))?;
-        Ok(Client { rt, inner, address })
+    /// A client of the server at `url` (see [`endpoint`]), without
+    /// contacting it.
+    pub fn new(url: &str) -> Result<Self> {
+        let (transport, url) = endpoint(url);
+        let inner = match transport {
+            Transport::Grpc => {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let target = url.replacen("grpc://", "http://", 1);
+                let ep = Endpoint::from_shared(target)
+                    .map_err(|e| Error::Daemon(format!("{url}: {e}")))?
+                    .connect_timeout(Duration::from_secs(5))
+                    .timeout(Duration::from_secs(120));
+                // The channel's task runs on this runtime, during calls.
+                let channel = rt.block_on(async { ep.connect_lazy() });
+                Inner::Grpc {
+                    rt: Arc::new(rt),
+                    client: AsyncClient::new(channel),
+                }
+            }
+            Transport::Http => {
+                let mut b = reqwest::blocking::Client::builder()
+                    .connect_timeout(Duration::from_secs(10))
+                    // Reviews re-parse the page on the server.
+                    .timeout(Duration::from_secs(120))
+                    .user_agent(concat!("newspaper/", env!("CARGO_PKG_VERSION")));
+                let host = url::Url::parse(&url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+                    .unwrap_or_default();
+                if is_loopback_host(&host) {
+                    // Never through a proxy of the environment.
+                    b = b.no_proxy();
+                }
+                Inner::Http { http: b.build()? }
+            }
+        };
+        Ok(Client {
+            inner,
+            name: url.clone(),
+            url,
+        })
     }
 
-    /// Connects to the address of the configuration files, or the default.
-    pub fn connect_default() -> Result<Self> {
-        Self::connect(&default_address())
+    /// A client of the server at `url`, checked to answer.
+    pub fn connect(url: &str) -> Result<Self> {
+        let c = Self::new(url)?;
+        c.status()?;
+        Ok(c)
     }
 
-    /// The URL connected to.
-    pub fn address(&self) -> &str {
-        &self.address
+    /// A client of a server of the configuration, named after it.
+    pub fn for_server(server: &ServerEntry) -> Result<Self> {
+        let mut c = Self::new(&server.url)?;
+        c.name = server.name.clone();
+        Ok(c)
     }
 
-    /// The async client this one wraps.
-    pub fn as_async(&mut self) -> &mut AsyncClient {
-        &mut self.inner
+    /// The server's URL.
+    pub fn url(&self) -> &str {
+        &self.url
     }
 
-    fn call<T, F>(&mut self, f: impl FnOnce(AsyncClient) -> F) -> Result<T>
+    /// The server's name in the configuration, or its URL.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn transport(&self) -> Transport {
+        match self.inner {
+            Inner::Grpc { .. } => Transport::Grpc,
+            Inner::Http { .. } => Transport::Http,
+        }
+    }
+
+    /// Calls `method`: by gRPC with `grpc`, or over HTTP/JSON. `None` when
+    /// the server says it is not found.
+    fn call_opt<Q, R, F>(
+        &self,
+        method: &str,
+        req: Q,
+        grpc: impl FnOnce(AsyncClient, Q) -> F,
+    ) -> Result<Option<R>>
     where
-        F: std::future::Future<Output = std::result::Result<tonic::Response<T>, tonic::Status>>,
+        Q: serde::Serialize,
+        R: serde::de::DeserializeOwned,
+        F: Future<Output = GrpcReply<R>>,
     {
-        // The tonic client is a cheap handle on a shared channel.
-        let c = self.inner.clone();
-        self.rt
-            .block_on(f(c))
-            .map(tonic::Response::into_inner)
-            .map_err(status_error)
+        match &self.inner {
+            Inner::Grpc { rt, client } => match rt.block_on(grpc(client.clone(), req)) {
+                Ok(r) => Ok(Some(r.into_inner())),
+                Err(s) if s.code() == tonic::Code::NotFound => Ok(None),
+                Err(s) => Err(Error::Daemon(match s.code() {
+                    tonic::Code::Unavailable => {
+                        format!(
+                            "{} not reachable at {}: is it running?",
+                            self.name, self.url
+                        )
+                    }
+                    _ => format!("{} {method}: {}", self.name, s.message()),
+                })),
+            },
+            Inner::Http { http } => {
+                let res = http
+                    .post(format!("{}/v1/{method}", self.url))
+                    .header(reqwest::header::CONTENT_TYPE, JSON_CONTENT_TYPE)
+                    .header(reqwest::header::ACCEPT, JSON_CONTENT_TYPE)
+                    .body(serde_json::to_vec(&req)?)
+                    .send()
+                    .map_err(|e| {
+                        let why = if e.is_connect() {
+                            "is it running, with a public address?".to_string()
+                        } else {
+                            e.to_string()
+                        };
+                        Error::Daemon(format!(
+                            "{} not reachable at {}: {why}",
+                            self.name, self.url
+                        ))
+                    })?;
+                let status = res.status();
+                if status == reqwest::StatusCode::NOT_FOUND {
+                    return Ok(None);
+                }
+                let body = res.bytes()?;
+                if !status.is_success() {
+                    let msg = serde_json::from_slice::<serde_json::Value>(&body)
+                        .ok()
+                        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
+                        .unwrap_or_else(|| String::from_utf8_lossy(&body).trim().to_string());
+                    let msg = if msg.is_empty() {
+                        status.to_string()
+                    } else {
+                        msg
+                    };
+                    return Err(Error::Daemon(format!("{} {method}: {msg}", self.name)));
+                }
+                serde_json::from_slice(&body)
+                    .map(Some)
+                    .map_err(|e| Error::Daemon(format!("{} {method}: bad reply: {e}", self.name)))
+            }
+        }
+    }
+
+    fn call<Q, R, F>(
+        &self,
+        method: &str,
+        req: Q,
+        grpc: impl FnOnce(AsyncClient, Q) -> F,
+    ) -> Result<R>
+    where
+        Q: serde::Serialize,
+        R: serde::de::DeserializeOwned,
+        F: Future<Output = GrpcReply<R>>,
+    {
+        self.call_opt(method, req, grpc)?
+            .ok_or_else(|| Error::Daemon(format!("{}: no method {method}", self.name)))
     }
 
     /// The daemon and its sources.
-    pub fn status(&mut self) -> Result<pb::StatusReply> {
-        self.call(|mut c| async move { c.status(pb::StatusRequest {}).await })
+    pub fn status(&self) -> Result<pb::StatusReply> {
+        self.call("Status", pb::StatusRequest {}, |mut c, q| async move {
+            c.status(q).await
+        })
     }
 
     /// Adds a news site to crawl, or changes its settings. `limit` 0 keeps
     /// the default.
-    pub fn add_source(
-        &mut self,
-        url: &str,
-        only_homepage: bool,
-        limit: u32,
-    ) -> Result<pb::SourceInfo> {
-        let r = pb::AddSourceRequest {
+    pub fn add_source(&self, url: &str, only_homepage: bool, limit: u32) -> Result<pb::SourceInfo> {
+        let q = pb::AddSourceRequest {
             url: url.into(),
             only_homepage,
             limit,
         };
-        self.call(|mut c| async move { c.add_source(r).await })
+        self.call(
+            "AddSource",
+            q,
+            |mut c, q| async move { c.add_source(q).await },
+        )
+    }
+
+    /// Sends articles found elsewhere to the server, which downloads and
+    /// stores them and, unless `no_sources`, crawls their sites from then
+    /// on. At most [`crate::daemon`]'s limit of 200 per call; see
+    /// [`Client::add_leads`] for more.
+    pub fn add_articles(
+        &self,
+        leads: Vec<pb::Lead>,
+        no_sources: bool,
+    ) -> Result<pb::AddArticlesReply> {
+        let q = pb::AddArticlesRequest {
+            articles: leads,
+            no_sources,
+        };
+        self.call("AddArticles", q, |mut c, q| async move {
+            c.add_articles(q).await
+        })
+    }
+
+    /// Sends the leads of search providers to the server, 50 at a time:
+    /// [`Client::add_articles`] for any number.
+    pub fn add_leads(
+        &self,
+        leads: &[crate::providers::Lead],
+        no_sources: bool,
+    ) -> Result<pb::AddArticlesReply> {
+        let mut all = pb::AddArticlesReply::default();
+        for chunk in leads.chunks(50) {
+            let msgs = chunk
+                .iter()
+                .map(|l| pb::Lead {
+                    url: l.url.clone(),
+                    site: l.site.clone(),
+                    title: l.title.clone(),
+                    publisher: l.publisher.clone(),
+                    published: l.published.clone(),
+                    provider: l.provider.clone(),
+                })
+                .collect();
+            let r = self.add_articles(msgs, no_sources)?;
+            all.articles.extend(r.articles);
+            all.sources_added.extend(r.sources_added);
+        }
+        Ok(all)
     }
 
     /// True if the source was there.
-    pub fn remove_source(&mut self, url: &str) -> Result<bool> {
-        let r = pb::RemoveSourceRequest { url: url.into() };
-        Ok(self
-            .call(|mut c| async move { c.remove_source(r).await })?
-            .removed)
+    pub fn remove_source(&self, url: &str) -> Result<bool> {
+        let q = pb::RemoveSourceRequest { url: url.into() };
+        let r: pb::RemoveSourceReply = self.call("RemoveSource", q, |mut c, q| async move {
+            c.remove_source(q).await
+        })?;
+        Ok(r.removed)
     }
 
     /// Crawls one source now, or all of them with `None`; the URLs queued.
-    pub fn crawl_now(&mut self, url: Option<&str>) -> Result<Vec<String>> {
-        let r = pb::CrawlNowRequest {
+    pub fn crawl_now(&self, url: Option<&str>) -> Result<Vec<String>> {
+        let q = pb::CrawlNowRequest {
             url: url.unwrap_or_default().into(),
         };
-        Ok(self
-            .call(|mut c| async move { c.crawl_now(r).await })?
-            .queued)
+        let r: pb::CrawlNowReply =
+            self.call(
+                "CrawlNow",
+                q,
+                |mut c, q| async move { c.crawl_now(q).await },
+            )?;
+        Ok(r.queued)
     }
 
     /// Stops scheduled crawls of one source, or of all with `None`.
-    pub fn pause(&mut self, url: Option<&str>) -> Result<pb::StatusReply> {
-        let r = pb::PauseRequest {
+    pub fn pause(&self, url: Option<&str>) -> Result<pb::StatusReply> {
+        let q = pb::PauseRequest {
             url: url.unwrap_or_default().into(),
         };
-        self.call(|mut c| async move { c.pause(r).await })
+        self.call("Pause", q, |mut c, q| async move { c.pause(q).await })
     }
 
-    pub fn resume(&mut self, url: Option<&str>) -> Result<pb::StatusReply> {
-        let r = pb::PauseRequest {
+    pub fn resume(&self, url: Option<&str>) -> Result<pb::StatusReply> {
+        let q = pb::PauseRequest {
             url: url.unwrap_or_default().into(),
         };
-        self.call(|mut c| async move { c.resume(r).await })
+        self.call("Resume", q, |mut c, q| async move { c.resume(q).await })
     }
 
     /// The daemon's metrics, as a report or in the Prometheus format.
-    pub fn metrics(&mut self, prometheus: bool) -> Result<String> {
-        let r = pb::MetricsRequest { prometheus };
-        Ok(self.call(|mut c| async move { c.metrics(r).await })?.text)
+    pub fn metrics(&self, prometheus: bool) -> Result<String> {
+        let q = pb::MetricsRequest { prometheus };
+        let r: pb::MetricsReply =
+            self.call("Metrics", q, |mut c, q| async move { c.metrics(q).await })?;
+        Ok(r.text)
     }
 
     /// Stored articles, newest first, without their text (`words` counts it).
-    pub fn list_articles(&mut self, q: &ArticleQuery) -> Result<Vec<pb::Article>> {
-        let r = pb::ListArticlesRequest {
+    pub fn list_articles(&self, q: &ArticleQuery) -> Result<Vec<pb::Article>> {
+        let q = pb::ListArticlesRequest {
             text: q.text.clone(),
             site: q.site.clone().unwrap_or_default(),
             kind: q.kind.clone().unwrap_or_default(),
@@ -224,59 +453,380 @@ impl Client {
             limit: q.limit,
             offset: q.offset,
         };
-        Ok(self
-            .call(|mut c| async move { c.list_articles(r).await })?
-            .articles)
+        let r: pb::ListArticlesReply = self.call("ListArticles", q, |mut c, q| async move {
+            c.list_articles(q).await
+        })?;
+        Ok(r.articles)
     }
 
     /// Articles to review, the least certain first, without their text.
-    pub fn review_queue(&mut self, offset: u64, limit: u64) -> Result<Vec<pb::Article>> {
-        let r = pb::ReviewQueueRequest { limit, offset };
-        Ok(self
-            .call(|mut c| async move { c.review_queue(r).await })?
-            .articles)
+    pub fn review_queue(&self, offset: u64, limit: u64) -> Result<Vec<pb::Article>> {
+        let q = pb::ReviewQueueRequest { limit, offset };
+        let r: pb::ListArticlesReply = self.call("ReviewQueue", q, |mut c, q| async move {
+            c.review_queue(q).await
+        })?;
+        Ok(r.articles)
     }
 
     /// A stored article with its text; `None` if there is none with this id.
-    pub fn get_article(&mut self, id: i64) -> Result<Option<pb::Article>> {
+    pub fn get_article(&self, id: i64) -> Result<Option<pb::Article>> {
         self.get(pb::GetArticleRequest {
             id,
             url: String::new(),
         })
     }
 
-    pub fn get_article_by_url(&mut self, url: &str) -> Result<Option<pb::Article>> {
+    pub fn get_article_by_url(&self, url: &str) -> Result<Option<pb::Article>> {
         self.get(pb::GetArticleRequest {
             id: 0,
             url: url.into(),
         })
     }
 
-    fn get(&mut self, r: pb::GetArticleRequest) -> Result<Option<pb::Article>> {
-        let c = self.inner.clone();
-        match self.rt.block_on(async move {
-            let mut c = c;
-            c.get_article(r).await
-        }) {
-            Ok(a) => Ok(Some(a.into_inner())),
-            Err(s) if s.code() == tonic::Code::NotFound => Ok(None),
-            Err(s) => Err(status_error(s)),
-        }
+    fn get(&self, q: pb::GetArticleRequest) -> Result<Option<pb::Article>> {
+        self.call_opt(
+            "GetArticle",
+            q,
+            |mut c, q| async move { c.get_article(q).await },
+        )
     }
 
     /// Reviews an article: the daemon stores the review, applies it to the
     /// article and learns from it.
-    pub fn submit_review(&mut self, fb: &Feedback) -> Result<pb::ReviewReply> {
-        let r = review_message(fb);
-        self.call(|mut c| async move { c.submit_review(r).await })
+    pub fn submit_review(&self, fb: &Feedback) -> Result<pb::ReviewReply> {
+        self.call("SubmitReview", review_message(fb), |mut c, q| async move {
+            c.submit_review(q).await
+        })
     }
 }
 
-#[cfg(test)]
-mod tests {
+/// Query parameters that only track where a reader came from.
+fn is_tracking_param(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("utm_")
+        || matches!(
+            n.as_str(),
+            "fbclid"
+                | "gclid"
+                | "dclid"
+                | "msclkid"
+                | "mc_cid"
+                | "mc_eid"
+                | "cmpid"
+                | "ocid"
+                | "ref"
+                | "ref_src"
+                | "smid"
+                | "taid"
+                | "src"
+                | "cid"
+                | "ito"
+        )
+}
+
+/// `url` with what does not change the page left out: the scheme, `www.`,
+/// a trailing slash, the fragment, tracking parameters and an AMP suffix.
+pub fn url_key(url: &str) -> String {
+    let base = crate::urls::normalize_url(url);
+    let (path, query) = base.split_once('?').unwrap_or((&base, ""));
+    let path = path
+        .trim_end_matches('/')
+        .trim_end_matches("/amp")
+        .trim_end_matches(".amp")
+        .trim_end_matches('/');
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|kv| !kv.is_empty())
+        .filter(|kv| !is_tracking_param(kv.split('=').next().unwrap_or("")))
+        .collect();
+    if kept.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{}", kept.join("&"))
+    }
+}
+
+/// Keys under which two servers' copies of an article are the same
+/// article: its URL ([`url_key`]), and its site and title when the title
+/// is long enough to tell articles apart.
+pub fn dedupe_keys(a: &pb::Article) -> Vec<String> {
+    let mut keys = vec![format!("u:{}", url_key(&a.url))];
+    let words: Vec<String> = a
+        .title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if words.len() >= 4 {
+        let site = if a.site.is_empty() {
+            crate::feedback::site_of(&a.url)
+        } else {
+            a.site.to_lowercase()
+        };
+        keys.push(format!("t:{site}:{}", words.join(" ")));
+    }
+    keys
+}
+
+/// An article found on the servers of a [`Pool`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub article: pb::Article,
+    /// The server it was read from, an index into [`Pool::clients`]; its
+    /// `id` is that server's.
+    pub server: usize,
+    /// Other servers that store it too.
+    pub also_on: Vec<usize>,
+}
+
+/// What a [`Merged`] list goes through.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Feed {
+    /// Stored articles, newest first; `limit` and `offset` are not used.
+    Articles(ArticleQuery),
+    /// Articles to review, the least certain first.
+    Review,
+}
+
+/// What [`Merged::next`] adds to the list.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Batch {
+    /// Articles not seen before, in order.
+    pub new: Vec<Found>,
+    /// Copies of articles already listed: (their position in the list,
+    /// the server with the copy).
+    pub also: Vec<(usize, usize)>,
+}
+
+/// Several servers used as one.
+#[derive(Debug)]
+pub struct Pool {
+    clients: Vec<Client>,
+}
+
+impl Pool {
+    /// A client of each server, without contacting them.
+    pub fn new(servers: &[ServerEntry]) -> Result<Self> {
+        let clients = servers
+            .iter()
+            .map(Client::for_server)
+            .collect::<Result<Vec<_>>>()?;
+        if clients.is_empty() {
+            return Err(Error::Daemon("no servers".into()));
+        }
+        Ok(Pool { clients })
+    }
+
+    pub fn clients(&self) -> &[Client] {
+        &self.clients
+    }
+
+    /// The client of server `i`.
+    pub fn client(&self, i: usize) -> &Client {
+        &self.clients[i]
+    }
+
+    pub fn len(&self) -> usize {
+        self.clients.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.clients.is_empty()
+    }
+
+    /// The status of every server, or why it did not answer.
+    pub fn status(&self) -> Vec<Result<pb::StatusReply>> {
+        self.clients.iter().map(Client::status).collect()
+    }
+
+    /// All servers' stored articles as one list, newest first, each once.
+    pub fn articles(&self, q: ArticleQuery) -> Merged {
+        Merged::new(self.len(), Feed::Articles(q))
+    }
+
+    /// All servers' review queues as one, the least certain first.
+    pub fn review_queue(&self) -> Merged {
+        Merged::new(self.len(), Feed::Review)
+    }
+
+    /// The first `limit` articles of all servers, each once.
+    pub fn list_articles(
+        &self,
+        q: &ArticleQuery,
+        limit: usize,
+    ) -> (Vec<Found>, Vec<(usize, String)>) {
+        let mut m = self.articles(q.clone());
+        let mut found = Vec::new();
+        while found.len() < limit && !m.exhausted() {
+            let b = m.next(self, limit - found.len());
+            let more = !b.new.is_empty();
+            found.extend(b.new);
+            for (i, s) in b.also {
+                if let Some(f) = found.get_mut(i) {
+                    f.also_on.push(s);
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        let errors = m.errors.clone();
+        (found, errors)
+    }
+}
+
+/// A list merged from the servers of a [`Pool`], read a batch at a time:
+/// each server's rows in its order, the servers' interleaved by date (or by
+/// certainty for the review queue), and each article once ([`dedupe_keys`]).
+#[derive(Debug)]
+pub struct Merged {
+    feed: Feed,
+    /// Rows asked of a server at a time.
+    pub page: u64,
+    queues: Vec<VecDeque<pb::Article>>,
+    fetched: Vec<u64>,
+    done: Vec<bool>,
+    keys: HashMap<String, usize>,
+    listed: usize,
+    /// Servers that did not answer, and why; their rows are left out.
+    pub errors: Vec<(usize, String)>,
+}
+
+impl Merged {
+    fn new(servers: usize, feed: Feed) -> Self {
+        Merged {
+            feed,
+            page: 50,
+            queues: vec![VecDeque::new(); servers],
+            fetched: vec![0; servers],
+            done: vec![false; servers],
+            keys: HashMap::new(),
+            listed: 0,
+            errors: Vec::new(),
+        }
+    }
+
+    /// True when every server's rows are listed.
+    pub fn exhausted(&self) -> bool {
+        self.done.iter().all(|d| *d) && self.queues.iter().all(VecDeque::is_empty)
+    }
+
+    /// An article of `server` left its list (a reviewed one leaves the
+    /// review queue), so its later rows start one earlier.
+    pub fn removed(&mut self, server: usize) {
+        if let Some(f) = self.fetched.get_mut(server) {
+            *f = f.saturating_sub(1);
+        }
+    }
+
+    fn fill(&mut self, pool: &Pool, s: usize) {
+        if self.done[s] || !self.queues[s].is_empty() {
+            return;
+        }
+        let c = pool.client(s);
+        let rows = match &self.feed {
+            Feed::Articles(q) => c.list_articles(&ArticleQuery {
+                limit: self.page,
+                offset: self.fetched[s],
+                ..q.clone()
+            }),
+            Feed::Review => c.review_queue(self.fetched[s], self.page),
+        };
+        match rows {
+            Ok(rows) => {
+                if (rows.len() as u64) < self.page {
+                    self.done[s] = true;
+                }
+                self.fetched[s] += rows.len() as u64;
+                self.queues[s].extend(rows);
+            }
+            Err(e) => {
+                self.done[s] = true;
+                self.errors.push((s, e.to_string()));
+            }
+        }
+    }
+
+    /// True if `a` comes before `b` in the list.
+    fn before(&self, a: &pb::Article, b: &pb::Article) -> bool {
+        match self.feed {
+            // ISO dates sort as text; unknown dates last, as servers do.
+            Feed::Articles(_) => match (a.publish_date.is_empty(), b.publish_date.is_empty()) {
+                (false, true) => true,
+                (true, false) => false,
+                _ => a.publish_date > b.publish_date,
+            },
+            Feed::Review => {
+                let doubt = |x: &pb::Article| x.article_score.map_or(1.0, |s| (s - 0.5).abs());
+                doubt(a) < doubt(b)
+            }
+        }
+    }
+
+    /// Up to `n` more articles, and copies of those already listed.
+    pub fn next(&mut self, pool: &Pool, n: usize) -> Batch {
+        let mut batch = Batch::default();
+        while batch.new.len() < n {
+            for s in 0..self.queues.len() {
+                self.fill(pool, s);
+            }
+            let mut best: Option<usize> = None;
+            for s in 0..self.queues.len() {
+                if let Some(head) = self.queues[s].front()
+                    && best.is_none_or(|b| self.before(head, &self.queues[b][0]))
+                {
+                    best = Some(s);
+                }
+            }
+            let Some(s) = best else { break };
+            let Some(a) = self.queues[s].pop_front() else {
+                break;
+            };
+            let keys = dedupe_keys(&a);
+            match keys.iter().find_map(|k| self.keys.get(k).copied()) {
+                Some(i) => {
+                    batch.also.push((i, s));
+                    for k in keys {
+                        self.keys.entry(k).or_insert(i);
+                    }
+                }
+                None => {
+                    let i = self.listed;
+                    self.listed += 1;
+                    for k in keys {
+                        self.keys.insert(k, i);
+                    }
+                    batch.new.push(Found {
+                        article: a,
+                        server: s,
+                        also_on: Vec::new(),
+                    });
+                }
+            }
+        }
+        batch
+    }
+}
+
+#[cfg(all(test, feature = "daemon"))]
+pub(crate) mod tests {
     use super::*;
+    use crate::daemon::{Daemon, Listen, serve_background};
     use crate::{Config, PageKind, Profiles};
     use std::sync::Arc;
+
+    #[test]
+    fn transports_by_url() {
+        assert_eq!(endpoint("127.0.0.1:7171").0, Transport::Grpc);
+        assert_eq!(endpoint("[::1]:7171").1, "grpc://[::1]:7171");
+        assert_eq!(endpoint("localhost:7171/").1, "grpc://localhost:7171");
+        assert_eq!(
+            endpoint("news.lan:8080"),
+            (Transport::Http, "http://news.lan:8080".into())
+        );
+        assert_eq!(endpoint("https://news.example").0, Transport::Http);
+        assert_eq!(endpoint("grpc://10.0.0.2:7171").0, Transport::Grpc);
+    }
 
     #[test]
     fn review_round_trips() {
@@ -297,26 +847,26 @@ mod tests {
             .insert("title".into(), vec![" \\| X$".into(), "^Y: ".into()]);
         let back = crate::daemon::review_feedback(review_message(&fb)).unwrap();
         assert_eq!(back, fb);
-
-        let bad = pb::Review {
-            url: "https://example.com/a".into(),
-            rating: 9,
-            ..Default::default()
-        };
-        assert!(crate::daemon::review_feedback(bad).is_err());
-        let bad = pb::Review {
-            url: "https://example.com/a".into(),
-            kind: "nope".into(),
-            ..Default::default()
-        };
-        assert!(crate::daemon::review_feedback(bad).is_err());
-        assert!(crate::daemon::review_feedback(pb::Review::default()).is_err());
+        for bad in [
+            pb::Review {
+                url: "https://example.com/a".into(),
+                rating: 9,
+                ..Default::default()
+            },
+            pb::Review {
+                url: "https://example.com/a".into(),
+                kind: "nope".into(),
+                ..Default::default()
+            },
+            pb::Review::default(),
+        ] {
+            assert!(crate::daemon::review_feedback(bad).is_err());
+        }
     }
 
-    #[test]
-    fn against_a_server() {
-        let dir = std::env::temp_dir().join(format!("np-client-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    /// A daemon storing a CNN and a Wired article, in `dir`.
+    pub(crate) fn daemon(dir: &std::path::Path) -> Arc<Daemon> {
+        std::fs::create_dir_all(dir).unwrap();
         let settings = crate::daemon::Settings {
             db: dir.join("a.db"),
             state: dir.join("sources.json"),
@@ -325,8 +875,7 @@ mod tests {
         let mut config = Config::default();
         config.profiles = Profiles::new();
         config.fetch_images = false;
-        let d = crate::daemon::Daemon::new(settings, config.clone()).unwrap();
-        // Two stored articles.
+        let d = Daemon::new(settings, config.clone()).unwrap();
         for (url, file) in [
             (
                 "https://edition.cnn.com/2013/11/27/travel/weather-thanksgiving/index.html",
@@ -347,12 +896,12 @@ mod tests {
             a.parse().unwrap();
             crate::db::Store::save(d.store.as_ref(), &a).unwrap();
         }
+        d
+    }
 
-        let server =
-            crate::daemon::serve_background(Arc::clone(&d), "127.0.0.1:0".parse().unwrap())
-                .unwrap();
-        let mut c = Client::connect(&server.addr.to_string()).unwrap();
-
+    /// The calls every transport must answer alike. `title` is the title
+    /// the Thanksgiving article gets from this run's review.
+    fn exercise(c: &Client, title: &str) {
         assert_eq!(c.status().unwrap().articles, 2);
         let list = c.list_articles(&ArticleQuery::default()).unwrap();
         assert_eq!(list.len(), 2);
@@ -376,9 +925,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(found.len(), 1);
-        assert_eq!(c.review_queue(0, 10).unwrap().len(), 2);
-        assert_eq!(c.review_queue(1, 10).unwrap().len(), 1);
-
         let full = c.get_article(found[0].id).unwrap().unwrap();
         assert!(full.text.contains("Thanksgiving"));
         assert_eq!(
@@ -389,34 +935,230 @@ mod tests {
 
         let mut fb = Feedback {
             url: full.url.clone(),
-            source: "human:grpc".into(),
+            source: format!("human:{:?}", c.transport()),
             ..Default::default()
         };
         fb.kind = Some(PageKind::Article);
         fb.is_article = Some(true);
-        fb.corrections
-            .insert("title".into(), "A better title".into());
+        fb.corrections.insert("title".into(), title.into());
         let r = c.submit_review(&fb).unwrap();
         assert!(r.revisions.iter().any(|f| f == "title"), "{r:?}");
-        assert!(r.wrong_fields.contains(&"title".to_string()));
         let a = r.article.unwrap();
-        assert_eq!(a.title, "A better title");
+        assert_eq!(a.title, title);
         assert_eq!(a.review_status, "reviewed");
         assert_eq!(c.review_queue(0, 10).unwrap().len(), 1);
+        assert_eq!(c.review_queue(1, 10).unwrap().len(), 0);
 
-        let err = c.submit_review(&Feedback {
-            url: full.url.clone(),
-            rating: Some(9),
+        let e = c
+            .submit_review(&Feedback {
+                url: full.url.clone(),
+                rating: Some(9),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(e.to_string().contains("rating 9"), "{e}");
+        assert!(c.metrics(true).unwrap().contains("# TYPE"));
+    }
+
+    #[test]
+    fn same_article_keys() {
+        let a = |url: &str, title: &str| pb::Article {
+            url: url.into(),
+            title: title.into(),
+            site: "example.com".into(),
             ..Default::default()
-        });
-        assert!(err.is_err());
+        };
+        let k = |x: &pb::Article| dedupe_keys(x)[0].clone();
+        let base = k(&a("https://www.example.com/news/story/", ""));
+        for same in [
+            "http://example.com/news/story",
+            "https://EXAMPLE.com/news/story?utm_source=x&fbclid=y#top",
+            "https://example.com/news/story/amp",
+            "https://example.com/news/story.amp",
+        ] {
+            assert_eq!(k(&a(same, "")), base, "{same}");
+        }
+        assert_ne!(k(&a("https://example.com/news/story?page=2", "")), base);
+        // Long titles match across URLs of a site; short ones do not.
+        let t = "Storm brings floods to the coast";
+        assert_eq!(
+            dedupe_keys(&a("https://example.com/a", t))[1],
+            dedupe_keys(&a("https://example.com/b?x", t))[1]
+        );
+        assert_eq!(
+            dedupe_keys(&a("https://example.com/a", "Live updates")).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_pool_lists_each_article_once() {
+        let dir = std::env::temp_dir().join(format!("np-pool-{}", std::process::id()));
+        let serve = |sub: &str| {
+            let d = daemon(&dir.join(sub));
+            serve_background(
+                d,
+                Listen {
+                    grpc: "127.0.0.1:0".parse().unwrap(),
+                    http: Some("127.0.0.1:0".parse().unwrap()),
+                },
+            )
+            .unwrap()
+        };
+        for sub in ["one", "two"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        // Both store the same two articles; the second is reached by
+        // HTTP/JSON, and a third server is down.
+        let (one, two) = (serve("one"), serve("two"));
+        let servers = vec![
+            ServerEntry {
+                name: "one".into(),
+                url: one.url(),
+            },
+            ServerEntry {
+                name: "two".into(),
+                url: two.http_url().unwrap(),
+            },
+            ServerEntry {
+                name: "down".into(),
+                url: "grpc://127.0.0.1:1".into(),
+            },
+        ];
+        let pool = Pool::new(&servers).unwrap();
+        let (found, errors) = pool.list_articles(&ArticleQuery::default(), 10);
+        assert_eq!(found.len(), 2, "{found:?}");
         assert!(
-            crate::daemon::serve_background(d, "0.0.0.0:0".parse().unwrap()).is_err(),
-            "loopback only"
+            found.iter().all(|f| f.server == 0 && f.also_on == vec![1]),
+            "{found:?}"
+        );
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].0, 2);
+        // Newest first, a row at a time.
+        let mut m = pool.articles(ArticleQuery::default());
+        m.page = 1;
+        let first = m.next(&pool, 1);
+        assert_eq!(first.new.len(), 1);
+        let rest = m.next(&pool, 5);
+        assert_eq!(rest.new.len(), 1);
+        assert!(first.new[0].article.publish_date >= rest.new[0].article.publish_date);
+        assert_eq!(first.also.len() + rest.also.len(), 2);
+        assert!(m.exhausted());
+        let q = pool.review_queue().next(&pool, 10);
+        assert_eq!(q.new.len(), 2);
+        drop(pool);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grpc_here_and_json_for_the_rest() {
+        let dir = std::env::temp_dir().join(format!("np-client-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = daemon(&dir);
+        let server = serve_background(
+            Arc::clone(&d),
+            Listen {
+                grpc: "127.0.0.1:0".parse().unwrap(),
+                http: Some("127.0.0.1:0".parse().unwrap()),
+            },
+        )
+        .unwrap();
+
+        let g = Client::connect(&server.url()).unwrap();
+        assert_eq!(g.transport(), Transport::Grpc);
+        exercise(&g, "Reviewed over gRPC");
+        let h = Client::connect(&server.http_url().unwrap()).unwrap();
+        assert_eq!(h.transport(), Transport::Http);
+        exercise(&h, "Reviewed over HTTP");
+        assert_eq!(
+            g.list_articles(&ArticleQuery {
+                text: "Thanksgiving".into(),
+                ..Default::default()
+            })
+            .unwrap()[0]
+                .title,
+            "Reviewed over HTTP",
+            "one daemon behind both"
         );
 
-        drop(c);
+        // What a script sends, and what the API refuses.
+        let http = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let base = server.http_url().unwrap();
+        let v: serde_json::Value = serde_json::from_str(
+            &http
+                .post(format!("{base}/v1/ListArticles"))
+                .header("content-type", JSON_CONTENT_TYPE)
+                .body(r#"{"text": "Thanksgiving", "limit": 5}"#)
+                .send()
+                .unwrap()
+                .text()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(v["articles"][0]["title"], "Reviewed over HTTP");
+        let status = |r: reqwest::blocking::RequestBuilder| r.send().unwrap().status().as_u16();
+        let api = format!("{base}/v1/Status");
+        assert_eq!(
+            status(
+                http.post(&api)
+                    .header("content-type", JSON_CONTENT_TYPE)
+                    .header("host", "evil.example")
+            ),
+            403,
+            "DNS rebinding, while it listens on loopback"
+        );
+        assert_eq!(
+            status(
+                http.post(&api)
+                    .header("content-type", "text/plain")
+                    .body("{}")
+            ),
+            415,
+            "what a cross-site form could send"
+        );
+        assert_eq!(status(http.get(format!("{base}/healthz"))), 200);
+        let down = Client::new("grpc://127.0.0.1:1").unwrap();
+        assert!(
+            down.status()
+                .unwrap_err()
+                .to_string()
+                .contains("not reachable")
+        );
         drop(server);
+
+        // Public: any Host, the name remote clients use for it.
+        let public = serve_background(
+            Arc::clone(&d),
+            Listen {
+                grpc: "127.0.0.1:0".parse().unwrap(),
+                http: Some("0.0.0.0:0".parse().unwrap()),
+            },
+        )
+        .unwrap();
+        let api = format!("{}/v1/Status", public.http_url().unwrap());
+        assert_eq!(
+            status(
+                http.post(&api)
+                    .header("content-type", JSON_CONTENT_TYPE)
+                    .header("host", "newsbox.lan")
+            ),
+            200
+        );
+        drop(public);
+        assert!(
+            serve_background(
+                d,
+                Listen {
+                    grpc: "0.0.0.0:0".parse().unwrap(),
+                    http: None
+                }
+            )
+            .is_err(),
+            "gRPC on loopback only"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

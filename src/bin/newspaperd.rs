@@ -1,5 +1,6 @@
-//! newspaperd: crawls news sites on a schedule and stores new articles.
-//! Control it with `newspaper daemon`.
+//! newspaperd: crawls news sites on a schedule, stores new articles, sends
+//! desktop notifications, and serves gRPC to clients on this machine and
+//! HTTP/JSON to remote ones.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -16,17 +17,22 @@ use newspaper::{Config, Profiles};
     about = "Crawl news sites on a schedule and store new articles"
 )]
 struct Args {
-    /// Read only this configuration file (default: /etc/newspaper/config.toml,
-    /// then ~/.config/newspaper/config.toml). The service uses
-    /// /etc/newspaper/newspaperd.toml.
-    #[arg(short, long, env = "NEWSPAPER_CONFIG", value_name = "FILE")]
+    /// Configuration file, written from a template if missing [default:
+    /// newspaperd.toml in the configuration directory: /etc/newspaper for
+    /// the system service, ~/.config/newspaper for a user].
+    #[arg(short, long, env = "NEWSPAPERD_CONFIG", value_name = "FILE")]
     config: Option<PathBuf>,
 
-    /// Address of the gRPC interface, a loopback address: it has no
-    /// authentication, so only clients on this machine may connect
-    /// [default: 127.0.0.1:7171].
+    /// Address of the gRPC API for clients on this machine, a loopback
+    /// address [default: 127.0.0.1:7171].
     #[arg(long, env = "NEWSPAPERD_LISTEN")]
     listen: Option<std::net::SocketAddr>,
+
+    /// Address of the HTTP/JSON API for remote clients, e.g. 0.0.0.0:8080
+    /// [default: none]. It has no authentication: anyone who reaches it can
+    /// use it.
+    #[arg(long, env = "NEWSPAPERD_PUBLIC")]
+    public: Option<std::net::SocketAddr>,
 
     /// SQLite database of articles [default: DATA_DIR/articles.db].
     #[arg(long, env = "NEWSPAPER_DB")]
@@ -95,10 +101,11 @@ fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
         clap_mangen::Man::new(Args::command()).render(&mut std::io::stdout())?;
         return Ok(());
     }
-    let (file, loaded) = ConfigFile::load(a.config.as_deref())?;
-    for f in &loaded {
-        log::info!("read {}", f.display());
+    let (file, path, created) = ConfigFile::load_daemon(a.config.as_deref())?;
+    if created {
+        log::info!("wrote {} from the template", path.display());
     }
+    log::info!("configuration {}", path.display());
     let fd = &file.daemon;
     let minutes = |m: u64| Duration::from_secs(m * 60);
 
@@ -116,6 +123,14 @@ fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
         minutes(a.max_interval.or(fd.max_interval).unwrap_or(1440)).max(s.min_interval);
     s.workers = a.workers.or(fd.workers).unwrap_or(2).max(1);
     s.limit = a.limit.or(fd.limit).unwrap_or(50);
+    s.notify = newspaper::notify::Notifier::from_config(&file.notifications);
+    s.watch = newspaper::watch::Watch::new(
+        file.watch.keywords.iter().flatten(),
+        file.watch.patterns.iter().flatten(),
+    )?;
+    if !s.watch.is_empty() {
+        log::info!("watching for {}", s.watch.rules().join(", "));
+    }
     let listen: std::net::SocketAddr = match a.listen {
         Some(l) => l,
         None => fd
@@ -126,6 +141,16 @@ fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| format!("bad listen address in the configuration: {e}"))?,
     };
     daemon::check_listen(&listen)?;
+    let public: Option<std::net::SocketAddr> = match a.public {
+        Some(p) => Some(p),
+        None => fd
+            .public
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| p.parse())
+            .transpose()
+            .map_err(|e| format!("bad public address in the configuration: {e}"))?,
+    };
 
     let mut c = Config::default();
     // A crawler that runs unattended keeps to robots.txt unless told not to.
@@ -163,8 +188,19 @@ fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
     rt.block_on(async move {
-        log::info!("listening on {listen}");
-        daemon::serve(d, listen, shutdown()).await
+        log::info!("gRPC API on grpc://{listen}");
+        if let Some(p) = public {
+            log::info!("HTTP/JSON API on http://{p}");
+        }
+        daemon::serve(
+            d,
+            daemon::Listen {
+                grpc: listen,
+                http: public,
+            },
+            shutdown(),
+        )
+        .await
     })?;
     log::info!("stopped");
     Ok(())

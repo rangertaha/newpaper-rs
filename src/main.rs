@@ -58,6 +58,12 @@ struct Global {
     #[arg(long, global = true, env = "NEWSPAPER_DB", value_name = "FILE")]
     db: Option<PathBuf>,
 
+    /// Server to use: a name of [[servers]] in the configuration, or a URL
+    /// [default: the first server of the configuration].
+    #[cfg(feature = "client")]
+    #[arg(long, global = true, env = "NEWSPAPER_SERVER", value_name = "NAME|URL")]
+    server: Option<String>,
+
     /// More logging (-v info, -vv debug).
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -188,10 +194,6 @@ enum Cmd {
     /// Read and review the articles of newspaperd in a full-screen terminal interface.
     #[cfg(feature = "tui")]
     Tui {
-        /// The daemon's gRPC address [default: `listen` in the [daemon]
-        /// section of the configuration, or http://127.0.0.1:7171].
-        #[arg(long, env = "NEWSPAPERD_ADDR")]
-        addr: Option<String>,
         /// Who reviews, stored with each review.
         #[arg(long, default_value = "human:tui")]
         source: String,
@@ -211,14 +213,50 @@ enum Cmd {
     /// Serve the Model Context Protocol on standard input and output, for AI agents.
     Mcp,
     /// Control newspaperd, the crawling daemon.
-    #[cfg(feature = "daemon")]
+    #[cfg(feature = "client")]
     Daemon {
-        /// The daemon's gRPC address [default: `listen` in the [daemon]
-        /// section of the configuration, or http://127.0.0.1:7171].
-        #[arg(long, env = "NEWSPAPERD_ADDR")]
-        addr: Option<String>,
         #[command(subcommand)]
         cmd: DaemonCmd,
+    },
+    /// The servers of the configuration, and whether they answer.
+    #[cfg(feature = "client")]
+    Servers {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Find news with the providers (Google News and plugins): articles,
+    /// or the sites they are on. --add sends the articles to a server,
+    /// which stores them and crawls their sites from then on.
+    Discover {
+        /// Words to search for; none for the top stories.
+        query: Vec<String>,
+        /// Use only this provider (repeatable); see `newspaper providers`.
+        #[arg(long = "provider", value_name = "NAME")]
+        providers: Vec<String>,
+        /// Language of the results, e.g. en [default: the provider's].
+        #[arg(long)]
+        language: Option<String>,
+        /// Country of the results, e.g. US [default: the provider's].
+        #[arg(long)]
+        country: Option<String>,
+        /// Most results per provider.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// List the sites found instead of the articles.
+        #[arg(long)]
+        sites: bool,
+        /// Send the articles to the server (--server): it stores them and
+        /// adds their sites as sources to crawl.
+        #[cfg(feature = "client")]
+        #[arg(long)]
+        add: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The providers of the configuration.
+    Providers {
+        #[arg(long)]
+        json: bool,
     },
     /// Configuration files and where data is kept.
     #[command(subcommand)]
@@ -308,16 +346,20 @@ enum ConfigCmd {
     Show,
     /// Write a commented configuration file to fill in.
     Init {
-        /// Where to write it (default: ~/.config/newspaper/config.toml).
+        /// Where to write it (default: ~/.config/newspaper/config.toml, or
+        /// newspaperd.toml with --daemon).
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Replace an existing file.
         #[arg(long)]
         force: bool,
+        /// Write newspaperd's template instead of the client's.
+        #[arg(long)]
+        daemon: bool,
     },
 }
 
-#[cfg(feature = "daemon")]
+#[cfg(feature = "client")]
 #[derive(Subcommand, Debug)]
 enum DaemonCmd {
     /// The daemon and its sources.
@@ -435,7 +477,14 @@ fn run(cli: Cli) -> Res<()> {
         return Ok(());
     }
     let g = &cli.global;
-    let (file_cfg, loaded) = newspaper::config_file::ConfigFile::load(g.config.as_deref())?;
+    let (file_cfg, loaded, created) =
+        newspaper::config_file::ConfigFile::load_client(g.config.as_deref())?;
+    if let Some(p) = created {
+        eprintln!(
+            "newspaper: wrote {} (first run); edit it to add servers",
+            p.display()
+        );
+    }
     for f in &loaded {
         log::info!("read {}", f.display());
     }
@@ -457,12 +506,23 @@ fn run(cli: Cli) -> Res<()> {
             print_stored(&newspaper::db::Store::review_queue(&s, limit)?, format)
         }
         #[cfg(feature = "tui")]
-        Some(Cmd::Tui { addr, source }) => {
-            let addr = addr.unwrap_or_else(daemon_addr);
-            let client = newspaper::client::Client::connect(&addr).map_err(|e| {
-                format!("{e}\nStart it with `systemctl start newspaperd` or `newspaperd`, or give --addr.")
-            })?;
-            tui::run(client, source)
+        Some(Cmd::Tui { source }) => {
+            // All servers as one list, unless --server names one.
+            let mut servers = file().servers();
+            let start = match g.server.as_deref() {
+                None => None,
+                Some(w) => {
+                    let chosen = file().server(Some(w))?;
+                    Some(match servers.iter().position(|s| *s == chosen) {
+                        Some(i) => i,
+                        None => {
+                            servers.insert(0, chosen);
+                            0
+                        }
+                    })
+                }
+            };
+            tui::run(servers, start, source)
         }
         Some(Cmd::Feedback(a)) => feedback(&a, g, &profiles),
         Some(Cmd::Stats { site, prometheus }) => {
@@ -474,8 +534,32 @@ fn run(cli: Cli) -> Res<()> {
             Ok(())
         }
         Some(Cmd::Mcp) => mcp(g, &profiles),
-        #[cfg(feature = "daemon")]
-        Some(Cmd::Daemon { addr, cmd }) => daemon_cmd(&addr.unwrap_or_else(daemon_addr), cmd),
+        #[cfg(feature = "client")]
+        Some(Cmd::Daemon { cmd }) => daemon_cmd(&client(g)?, cmd),
+        #[cfg(feature = "client")]
+        Some(Cmd::Servers { json }) => servers_cmd(json),
+        Some(Cmd::Discover {
+            query,
+            providers,
+            language,
+            country,
+            limit,
+            sites,
+            #[cfg(feature = "client")]
+            add,
+            json,
+        }) => {
+            #[cfg(not(feature = "client"))]
+            let add = false;
+            let search = newspaper::providers::Search {
+                query: query.join(" "),
+                language: language.unwrap_or_default(),
+                country: country.unwrap_or_default(),
+                limit,
+            };
+            discover(g, &profiles, &search, &providers, sites, add, json)
+        }
+        Some(Cmd::Providers { json }) => providers_cmd(g, &profiles, json),
         Some(Cmd::Config(c)) => config_cmd(c, g, &loaded),
         Some(Cmd::Languages) => {
             for (code, name) in newspaper::languages() {
@@ -1050,7 +1134,18 @@ fn db_cmd(c: DbCmd, g: &Global) -> Res<()> {
 fn mcp(g: &Global, profiles: &Profiles) -> Res<()> {
     #[allow(unused_mut)]
     let mut server = newspaper::mcp::Server::new(config(&ParseOpts::default(), profiles)?);
-    #[cfg(feature = "db")]
+    server.providers = configured_providers(g, profiles)?;
+    // Stored articles come from the servers: all of them, or the one
+    // --server names.
+    #[cfg(feature = "client")]
+    {
+        let servers = match g.server.as_deref() {
+            Some(w) => vec![file().server(Some(w))?],
+            None => file().servers(),
+        };
+        server.pool = Some(newspaper::client::Pool::new(&servers)?);
+    }
+    #[cfg(all(feature = "db", not(feature = "client")))]
     {
         server.store = Some(Box::new(store(g)?));
     }
@@ -1059,20 +1154,152 @@ fn mcp(g: &Global, profiles: &Profiles) -> Res<()> {
     Ok(())
 }
 
-/// newspaperd's address in the configuration files, or the default.
-#[cfg(feature = "daemon")]
-fn daemon_addr() -> String {
-    newspaper::client::endpoint(
-        file()
-            .daemon
-            .listen
-            .as_deref()
-            .unwrap_or(newspaper::daemon::DEFAULT_LISTEN),
-    )
+/// A client of the server `--server` names, or of the default one.
+#[cfg(feature = "client")]
+fn client(g: &Global) -> Res<newspaper::client::Client> {
+    let s = file().server(g.server.as_deref())?;
+    Ok(newspaper::client::Client::for_server(&s)?)
 }
 
-#[cfg(feature = "daemon")]
-fn daemon_cmd(addr: &str, cmd: DaemonCmd) -> Res<()> {
+#[cfg(feature = "client")]
+fn servers_cmd(json: bool) -> Res<()> {
+    let mut out = Vec::new();
+    for s in file().servers() {
+        let r = newspaper::client::Client::for_server(&s).and_then(|c| c.status());
+        if json {
+            out.push(match &r {
+                Ok(st) => serde_json::json!({"name": s.name, "url": s.url, "up": true,
+                    "version": st.version, "articles": st.articles, "sources": st.sources.len(),
+                    "paused": st.paused}),
+                Err(e) => serde_json::json!({"name": s.name, "url": s.url, "up": false,
+                    "error": e.to_string()}),
+            });
+        } else {
+            match &r {
+                Ok(st) => println!(
+                    "{:<12} {:<32} up    {} articles, {} sources{}",
+                    s.name,
+                    s.url,
+                    st.articles,
+                    st.sources.len(),
+                    if st.paused { ", paused" } else { "" }
+                ),
+                Err(e) => println!("{:<12} {:<32} down  {e}", s.name, s.url),
+            }
+        }
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    }
+    Ok(())
+}
+
+fn configured_providers(
+    g: &Global,
+    profiles: &Profiles,
+) -> Res<Vec<newspaper::providers::Configured>> {
+    let _ = g;
+    let config = config(&ParseOpts::default(), profiles)?;
+    Ok(newspaper::providers::providers(&config, &file().providers)?)
+}
+
+fn providers_cmd(g: &Global, profiles: &Profiles, json: bool) -> Res<()> {
+    use newspaper::providers::Provider;
+    let all = configured_providers(g, profiles)?;
+    if json {
+        let v: Vec<serde_json::Value> = all
+            .iter()
+            .map(|p| {
+                serde_json::json!({"name": p.name(), "enabled": p.enabled(),
+                    "built_in": p.entry.command.is_none(), "command": p.entry.command,
+                    "language": p.entry.language, "country": p.entry.country, "limit": p.entry.limit,
+                    "options": p.entry.options.keys().collect::<Vec<_>>()})
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        return Ok(());
+    }
+    for p in &all {
+        let what = match &p.entry.command {
+            None => "built in".to_string(),
+            Some(c) => c.clone(),
+        };
+        let off = if p.enabled() { "" } else { "  (off)" };
+        println!("{:<12} {what}{off}", p.name());
+    }
+    Ok(())
+}
+
+fn discover(
+    g: &Global,
+    profiles: &Profiles,
+    search: &newspaper::providers::Search,
+    use_: &[String],
+    by_site: bool,
+    add: bool,
+    json: bool,
+) -> Res<()> {
+    use newspaper::providers;
+    let all = configured_providers(g, profiles)?;
+    let (leads, errors) = providers::search(&all, use_, search)?;
+    for (name, e) in &errors {
+        eprintln!("newspaper: {name}: {e}");
+    }
+    if leads.is_empty() && !errors.is_empty() {
+        return Err("no provider answered".into());
+    }
+    #[cfg_attr(not(feature = "client"), allow(unused_mut))]
+    let mut leads = leads;
+    #[cfg_attr(not(feature = "client"), allow(unused_mut))]
+    let mut added: Option<serde_json::Value> = None;
+    #[cfg(feature = "client")]
+    if add {
+        let c = client(g)?;
+        let unresolved = providers::resolve(&all, &mut leads);
+        if unresolved > 0 {
+            eprintln!("newspaper: {unresolved} links could not be resolved to the articles");
+        }
+        let r = c.add_leads(&leads, false)?;
+        let count = |st: &str| r.articles.iter().filter(|a| a.status == st).count();
+        if !json {
+            eprintln!(
+                "newspaper: {}: {} stored, {} known, {} failed; {} new sources",
+                c.name(),
+                count("stored"),
+                count("known"),
+                count("failed"),
+                r.sources_added.len()
+            );
+        }
+        added = Some(serde_json::to_value(&r)?);
+    }
+    let sites = providers::sites(&leads);
+    let _ = add;
+    if json {
+        let mut v = if by_site || add {
+            serde_json::to_value(&sites)?
+        } else {
+            serde_json::to_value(&leads)?
+        };
+        if let Some(a) = added {
+            v = serde_json::json!({"found": v, "added": a});
+        }
+        println!("{}", serde_json::to_string_pretty(&v)?);
+    } else if by_site || add {
+        for s in &sites {
+            println!("{:>3}  {:<40} {}", s.articles, s.site, s.publisher);
+        }
+    } else {
+        for l in &leads {
+            let date = l.published.get(5..16).unwrap_or(&l.published);
+            println!("{date:<11}  {:<24.24}  {}", l.publisher, l.title);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "client")]
+fn daemon_cmd(c: &newspaper::client::Client, cmd: DaemonCmd) -> Res<()> {
     use newspaper::client::pb;
 
     fn when(t: i64) -> String {
@@ -1126,7 +1353,6 @@ fn daemon_cmd(addr: &str, cmd: DaemonCmd) -> Res<()> {
         }
     }
 
-    let mut c = newspaper::client::Client::connect(addr)?;
     match cmd {
         DaemonCmd::Status { json } => {
             let s = c.status()?;
@@ -1195,6 +1421,10 @@ fn config_cmd(c: ConfigCmd, g: &Global, loaded: &[PathBuf]) -> Res<()> {
                 };
                 println!("config    {}  ({state})", f.display());
             }
+            println!(
+                "service   {}  (newspaperd's own file)",
+                paths::daemon_config().display()
+            );
             println!("data      {}", paths::data_dir().display());
             println!("cache     {}", paths::cache_dir().display());
             #[cfg(feature = "db")]
@@ -1211,15 +1441,27 @@ fn config_cmd(c: ConfigCmd, g: &Global, loaded: &[PathBuf]) -> Res<()> {
             );
         }
         ConfigCmd::Show => print!("{}", file().to_toml()),
-        ConfigCmd::Init { output, force } => {
-            let path = output.unwrap_or_else(paths::user_config);
+        ConfigCmd::Init {
+            output,
+            force,
+            daemon,
+        } => {
+            let (default, template) = if daemon {
+                (
+                    paths::daemon_config(),
+                    newspaper::config_file::DAEMON_TEMPLATE,
+                )
+            } else {
+                (paths::user_config(), newspaper::config_file::TEMPLATE)
+            };
+            let path = output.unwrap_or(default);
             if path.exists() && !force {
                 return Err(format!("{} exists; use --force to replace it", path.display()).into());
             }
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            std::fs::write(&path, newspaper::config_file::TEMPLATE)?;
+            std::fs::write(&path, template)?;
             eprintln!("wrote {}", path.display());
         }
     }

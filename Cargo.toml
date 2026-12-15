@@ -31,11 +31,14 @@ default = ["db", "daemon", "tui"]
 # SQLite storage of articles through sea-orm (`newspaper::db`, `newspaper db`).
 db = ["dep:sea-orm", "dep:tokio"]
 # `newspaper tui`: read and review the articles of newspaperd in the terminal.
-tui = ["daemon", "dep:ratatui"]
-# The newspaperd crawling daemon and its gRPC control interface
-# (`newspaper::daemon`, `newspaper daemon`).
+tui = ["client", "dep:ratatui"]
+# Client of newspaperd (`newspaper::client`): gRPC to servers on this
+# machine, HTTP/JSON to remote ones.
+client = ["dep:tonic", "dep:tonic-prost", "dep:prost", "dep:protox", "dep:tonic-prost-build", "dep:tokio", "tokio/rt"]
+# The newspaperd crawling daemon: gRPC on a loopback address, and HTTP/JSON
+# on a public one (`newspaper::daemon`).
 daemon = [
-    "db", "dep:tonic", "dep:tonic-prost", "dep:prost", "dep:protox", "dep:tonic-prost-build", "dep:tokio-stream",
+    "db", "client", "dep:axum", "dep:tokio-stream",
     "tokio/macros", "tokio/rt-multi-thread", "tokio/signal", "tokio/time", "tokio/sync", "tokio/net",
 ]
 
@@ -69,6 +72,7 @@ sha2 = "0.10"
 texting_robots = "0.2"
 thiserror = "2"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "display"] }
+axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio"] }
 tonic = { version = "0.14", optional = true }
 tonic-prost = { version = "0.14", optional = true }
 prost = { version = "0.14", optional = true }
@@ -114,7 +118,8 @@ assets = [
     ["LICENSE", "usr/share/doc/newspaper/LICENSE", "644"],
     ["NOTICE", "usr/share/doc/newspaper/NOTICE", "644"],
     ["GOOSE-LICENSE.txt", "usr/share/doc/newspaper/GOOSE-LICENSE.txt", "644"],
-    ["packaging/newspaperd.toml", "etc/newspaper/newspaperd.toml", "644"],
+    ["resources/newspaperd.toml", "etc/newspaper/newspaperd.toml", "644"],
+    ["packaging/newspaperd-user.service", "usr/lib/systemd/user/newspaperd.service", "644"],
     ["resources/config.toml", "usr/share/doc/newspaper/config.example.toml", "644"],
     ["target/dist/newspaper.1", "usr/share/man/man1/newspaper.1", "644"],
     ["target/dist/newspaperd.1", "usr/share/man/man1/newspaperd.1", "644"],
@@ -134,7 +139,8 @@ assets = [
     { source = "NOTICE", dest = "/usr/share/licenses/newspaper/NOTICE", mode = "644" },
     { source = "GOOSE-LICENSE.txt", dest = "/usr/share/licenses/newspaper/GOOSE-LICENSE.txt", mode = "644" },
     { source = "packaging/newspaperd.service", dest = "/usr/lib/systemd/system/newspaperd.service", mode = "644" },
-    { source = "packaging/newspaperd.toml", dest = "/etc/newspaper/newspaperd.toml", mode = "644", config = "noreplace" },
+    { source = "resources/newspaperd.toml", dest = "/etc/newspaper/newspaperd.toml", mode = "644", config = "noreplace" },
+    { source = "packaging/newspaperd-user.service", dest = "/usr/lib/systemd/user/newspaperd.service", mode = "644" },
     { source = "resources/config.toml", dest = "/usr/share/doc/newspaper/config.example.toml", mode = "644", doc = true },
     { source = "target/dist/newspaper.1", dest = "/usr/share/man/man1/newspaper.1", mode = "644", doc = true },
     { source = "target/dist/newspaperd.1", dest = "/usr/share/man/man1/newspaperd.1", mode = "644", doc = true },

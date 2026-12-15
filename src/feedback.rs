@@ -13,7 +13,12 @@
 //!   won;
 //! * site traversal: category and section pages are visited best first,
 //!   the productive ones a level deeper, and barren ones not at all;
-//! * scheduling: the daemon crawls productive sites more often.
+//! * scheduling: the daemon crawls productive sites more often;
+//! * interest: with watch rules ([`crate::watch::Watch`]), a model of which
+//!   links lead to matching articles, trained online on each article
+//!   checked, puts likely matches first among the links a crawl downloads;
+//!   sections that gave matches are visited first and a level deeper, and
+//!   sites with recent matches are crawled sooner.
 //!
 //! People and AI agents train it further with [`Feedback`]: whether a page
 //! is an article, the right title, authors, date or text, or CSS selectors
@@ -101,6 +106,91 @@ pub struct SiteProfile {
     /// Cleaning rules suggested for the site.
     #[serde(default)]
     pub cleaning: CleaningRules,
+    /// Which links lead to articles matching the watch rules.
+    #[serde(default, skip_serializing_if = "Interest::is_empty")]
+    pub interest: Interest,
+    /// Articles matching the watch rules per category page or feed URL.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub interest_sources: BTreeMap<String, Yield>,
+    /// Articles matching the watch rules in each of the last crawls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crawl_matches: Vec<u64>,
+}
+
+/// Learning rate of [`Interest`].
+const INTEREST_RATE: f64 = 0.2;
+/// Weight decay per update, which forgets old evidence slowly.
+const INTEREST_DECAY: f64 = 1e-3;
+/// Most features an [`Interest`] keeps; the weakest go first.
+const MAX_INTEREST_FEATURES: usize = 2000;
+
+/// A logistic model of whether a link leads to an article that matches the
+/// watch rules, trained online by gradient steps on the log loss. Its
+/// features are known before downloading: the words of the URL's path, the
+/// URL's shape and the page the link was found on.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Interest {
+    pub weights: BTreeMap<String, f64>,
+    pub bias: f64,
+    /// Articles trained on, and those that matched.
+    pub seen: Yield,
+}
+
+/// The features of a link for [`Interest`].
+pub fn interest_features(url: &str, source: &str) -> Vec<String> {
+    const SKIP: &[&str] = &["html", "htm", "php", "aspx", "index", "amp", "www"];
+    let path = crate::urls::split(url, true).path;
+    let mut f: Vec<String> = path
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|w| w.chars().count() >= 3 && !w.chars().all(|c| c.is_ascii_digit()))
+        .filter(|w| !SKIP.contains(&w.as_str()))
+        .map(|w| format!("w:{w}"))
+        .collect();
+    f.sort_unstable();
+    f.dedup();
+    f.push(format!("p:{}", url_pattern(url)));
+    if !source.is_empty() {
+        f.push(format!("s:{source}"));
+    }
+    f
+}
+
+impl Interest {
+    fn is_empty(&self) -> bool {
+        self.seen.tries == 0
+    }
+
+    /// The chance that a link with features `f` leads to a match.
+    pub fn score(&self, f: &[String]) -> f64 {
+        let z = self.bias + f.iter().filter_map(|x| self.weights.get(x)).sum::<f64>();
+        1.0 / (1.0 + (-z).exp())
+    }
+
+    /// One gradient step towards `matched` for a link with features `f`.
+    pub fn train(&mut self, f: &[String], matched: bool) {
+        let y = if matched { 1.0 } else { 0.0 };
+        // d(log loss)/dz = p - y, and dz/dw = 1 for each feature present.
+        let g = y - self.score(f);
+        for x in f {
+            let w = self.weights.entry(x.clone()).or_insert(0.0);
+            *w = *w * (1.0 - INTEREST_DECAY) + INTEREST_RATE * g;
+        }
+        self.bias += INTEREST_RATE * g;
+        self.seen.record(matched);
+        if self.weights.len() > MAX_INTEREST_FEATURES {
+            let mut v: Vec<(String, f64)> = std::mem::take(&mut self.weights).into_iter().collect();
+            v.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
+            v.truncate(MAX_INTEREST_FEATURES * 3 / 4);
+            self.weights = v.into_iter().collect();
+        }
+    }
+
+    /// True once there is something to go by: a match among a few tries.
+    pub fn trained(&self) -> bool {
+        self.seen.hits > 0 && self.seen.tries >= 5
+    }
 }
 
 /// Site cleaning rules suggested by people and agents.
@@ -431,13 +521,30 @@ impl Profiles {
     /// Discovery URLs of `site` ordered best first; those with enough
     /// tries and almost no valid articles are left out.
     pub fn rank_sources(&self, site: &str, sources: Vec<String>) -> Vec<String> {
-        let Some(table) = self.read(site, |p| p.discovery.clone()) else {
+        let Some((table, interest)) =
+            self.read(site, |p| (p.discovery.clone(), p.interest_sources.clone()))
+        else {
             return sources;
+        };
+        // Sections that gave articles matching the watch rules come first,
+        // and are kept however few valid articles they give.
+        let matched = |s: &str| {
+            interest
+                .get(s)
+                .map_or(0.0, |y| y.hits as f64 / y.tries.max(1) as f64)
         };
         let mut scored: Vec<(f64, String)> = sources
             .into_iter()
-            .filter(|s| table.get(s).is_none_or(|y| y.tries < 20 || y.rate() > 0.05))
-            .map(|s| (table.get(&s).map_or(0.5, Yield::rate), s))
+            .filter(|s| {
+                table.get(s).is_none_or(|y| y.tries < 20 || y.rate() > 0.05)
+                    || interest.get(s).is_some_and(|y| y.hits > 0)
+            })
+            .map(|s| {
+                (
+                    table.get(&s).map_or(0.5, Yield::rate) + 2.0 * matched(&s),
+                    s,
+                )
+            })
             .collect();
         scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         scored.into_iter().map(|(_, s)| s).collect()
@@ -508,11 +615,19 @@ impl Profiles {
     /// articles were valid at least half of the time over 10 tries.
     pub fn productive_sources(&self, site: &str) -> Vec<String> {
         self.read(site, |p| {
-            p.discovery
+            let mut v: Vec<String> = p
+                .discovery
                 .iter()
                 .filter(|(_, y)| y.tries >= 10 && y.rate() >= 0.5)
                 .map(|(s, _)| s.clone())
-                .collect()
+                .collect();
+            // And those that gave matches of the watch rules.
+            for (s, y) in &p.interest_sources {
+                if y.hits >= 2 && !v.contains(s) {
+                    v.push(s.clone());
+                }
+            }
+            v
         })
         .unwrap_or_default()
     }
@@ -606,6 +721,62 @@ impl Profiles {
         });
     }
 
+    // ----- interest: what matches the watch rules -----
+
+    /// Learns from an article checked against the watch rules: whether the
+    /// link `url`, found on `source`, led to a match.
+    pub fn learn_interest(&self, site: &str, url: &str, source: &str, matched: bool) {
+        let f = interest_features(url, source);
+        self.update(site, |p| {
+            p.interest.train(&f, matched);
+            if !source.is_empty() {
+                p.interest_sources
+                    .entry(source.to_string())
+                    .or_default()
+                    .record(matched);
+            }
+        });
+    }
+
+    /// The chance that the link `url`, found on `source`, leads to an
+    /// article matching the watch rules; `None` before anything matched.
+    pub fn interest(&self, site: &str, url: &str, source: &str) -> Option<f64> {
+        let f = interest_features(url, source);
+        self.read(site, |p| p.interest.trained().then(|| p.interest.score(&f)))
+            .flatten()
+    }
+
+    /// Puts the articles likeliest to match the watch rules first, the
+    /// order kept among equals and when nothing matched yet.
+    pub fn order_by_interest(&self, site: &str, articles: &mut Vec<crate::Article>) {
+        let Some(model) = self.read(site, |p| p.interest.clone()) else {
+            return;
+        };
+        if !model.trained() {
+            return;
+        }
+        let mut keyed: Vec<(f64, usize, crate::Article)> = std::mem::take(articles)
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let from = a.discovered_from.as_deref().unwrap_or_default();
+                (model.score(&interest_features(&a.url, from)), i, a)
+            })
+            .collect();
+        keyed.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        *articles = keyed.into_iter().map(|(_, _, a)| a).collect();
+    }
+
+    /// Records how many articles of a crawl matched the watch rules.
+    pub fn record_crawl_matches(&self, site: &str, matches: u64) {
+        self.update(site, |p| {
+            p.crawl_matches.push(matches);
+            if p.crawl_matches.len() > MAX_CRAWL_HISTORY {
+                p.crawl_matches.remove(0);
+            }
+        });
+    }
+
     /// The wait before the next crawl of a site: shorter when recent
     /// crawls found many new articles, longer after empty ones, between
     /// `min` and `max` and `base` without history.
@@ -616,14 +787,22 @@ impl Profiles {
         min: Duration,
         max: Duration,
     ) -> Duration {
-        let recent = self
+        let (recent, matches) = self
             .read(site, |p| {
                 let n = p.crawl_yields.len().min(5);
-                p.crawl_yields[p.crawl_yields.len() - n..].to_vec()
+                let m = p.crawl_matches.len().min(5);
+                (
+                    p.crawl_yields[p.crawl_yields.len() - n..].to_vec(),
+                    p.crawl_matches[p.crawl_matches.len() - m..]
+                        .iter()
+                        .sum::<u64>(),
+                )
             })
             .unwrap_or_default();
+        // Recent matches of the watch rules: twice as often.
+        let sooner = if matches > 0 { 0.5 } else { 1.0 };
         if recent.is_empty() {
-            return base.clamp(min, max);
+            return base.mul_f64(sooner).clamp(min, max);
         }
         let mean = recent.iter().sum::<u64>() as f64 / recent.len() as f64;
         let empty_streak = recent.iter().rev().take_while(|&&n| n == 0).count() as i32;
@@ -633,7 +812,7 @@ impl Profiles {
         } else {
             2f64.powi(empty_streak.max(1)).min(16.0)
         };
-        base.mul_f64(factor).clamp(min, max)
+        base.mul_f64(factor * sooner).clamp(min, max)
     }
 }
 
@@ -659,6 +838,111 @@ mod tests {
         assert!((t.as_secs_f64() - 4.0).abs() < 0.01);
         assert!(p.wants_browser_user_agent("a.com"));
         assert!(!Profiles::disabled().wants_browser_user_agent("a.com"));
+    }
+
+    #[test]
+    fn interest_learns_what_matches() {
+        let p = Profiles::new();
+        let site = "news.example";
+        let sec = "https://news.example/security/";
+        let sport = "https://news.example/sport/";
+        assert!(
+            p.interest(site, "https://news.example/security/x", sec)
+                .is_none()
+        );
+        // Security stories match the watch rules; sport ones do not.
+        for i in 0..30 {
+            p.learn_interest(
+                site,
+                &format!("https://news.example/security/flaw-{i}"),
+                sec,
+                true,
+            );
+            p.learn_interest(
+                site,
+                &format!("https://news.example/sport/match-{i}"),
+                sport,
+                false,
+            );
+            p.learn_interest(
+                site,
+                &format!("https://news.example/sport/goal-{i}"),
+                sport,
+                false,
+            );
+        }
+        let hit = p
+            .interest(site, "https://news.example/security/new-flaw", sec)
+            .unwrap();
+        let miss = p
+            .interest(site, "https://news.example/sport/final", sport)
+            .unwrap();
+        assert!(hit > 0.8 && miss < 0.2, "{hit} {miss}");
+        // Words of the URL count wherever the link was found.
+        let elsewhere = p
+            .interest(site, "https://news.example/world/flaw-in-routers", "")
+            .unwrap();
+        assert!(elsewhere > miss, "{elsewhere} {miss}");
+
+        // Downloads: likely matches first, the rest in their order.
+        let mut arts: Vec<crate::Article> = [
+            ("https://news.example/sport/a", sport),
+            ("https://news.example/sport/b", sport),
+            ("https://news.example/security/c", sec),
+        ]
+        .iter()
+        .map(|(u, s)| {
+            let mut a = crate::Article::new(u).unwrap();
+            a.discovered_from = Some(s.to_string());
+            a
+        })
+        .collect();
+        p.order_by_interest(site, &mut arts);
+        let urls: Vec<&str> = arts.iter().map(|a| a.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://news.example/security/c",
+                "https://news.example/sport/a",
+                "https://news.example/sport/b"
+            ]
+        );
+
+        // Traversal: the matching section first and a level deeper, even
+        // though sport gives as many valid articles.
+        for _ in 0..20 {
+            p.record_link(site, sport, "https://news.example/sport/x", true);
+            p.record_link(site, sec, "https://news.example/security/x", true);
+        }
+        assert_eq!(
+            p.rank_sources(site, vec![sport.into(), sec.into()]),
+            [sec, sport]
+        );
+        assert!(p.productive_sources(site).contains(&sec.to_string()));
+
+        // Scheduling: recent matches, twice as often.
+        let (base, min, max) = (
+            Duration::from_secs(3600),
+            Duration::from_secs(60),
+            Duration::from_secs(86400),
+        );
+        p.record_crawl(site, 10);
+        let before = p.next_interval(site, base, min, max);
+        p.record_crawl_matches(site, 2);
+        assert_eq!(p.next_interval(site, base, min, max), before / 2);
+        // Saved and loaded with the profile.
+        let back: SiteProfile =
+            serde_json::from_str(&serde_json::to_string(&p.get(site).unwrap()).unwrap()).unwrap();
+        assert_eq!(back.interest, p.get(site).unwrap().interest);
+    }
+
+    #[test]
+    fn interest_forgets_the_weakest_features() {
+        let mut m = Interest::default();
+        for i in 0..(MAX_INTEREST_FEATURES + 10) {
+            m.train(&[format!("w:f{i}")], i % 2 == 0);
+        }
+        assert!(m.weights.len() <= MAX_INTEREST_FEATURES);
     }
 
     #[test]

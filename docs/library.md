@@ -119,15 +119,17 @@ config.fetcher = Some(Arc::new(Logged(HttpFetcher)));
 
 ## The service client
 
-`newspaper::client::Client` connects to a running newspaperd (feature
-`daemon`). It blocks; async programs can use `client::AsyncClient`, the
-generated tonic client, with the messages of `client::pb`.
+`newspaper::client::Client` talks to a newspaperd (feature `client`): by
+gRPC to a server on this machine (`grpc://127.0.0.1:7171`), by HTTP/JSON
+to a remote one (`http://newsbox.lan:8080`). It blocks; async programs can
+use `client::AsyncClient`, the generated tonic client, with the messages
+of `client::pb`.
 
 ```rust
 use newspaper::client::{ArticleQuery, Client};
 use newspaper::{Feedback, PageKind};
 
-let mut c = Client::connect_default()?;          // [daemon] listen, or 127.0.0.1:7171
+let c = Client::connect("grpc://127.0.0.1:7171")?;
 c.add_source("https://www.example.com", false, 20)?;
 c.crawl_now(None)?;
 
@@ -145,8 +147,51 @@ let r = c.submit_review(&fb)?;                    // stored, applied, learned fr
 println!("changed {:?}, wrong {:?}", r.revisions, r.wrong_fields);
 ```
 
+A `client::Pool` uses several servers as one. Its lists are merged, newest
+first, and each article shows once even when several servers store it
+(`client::dedupe_keys`: the URL without tracking parameters, or the site
+and a long enough title):
+
+```rust
+use newspaper::client::{ArticleQuery, Pool};
+
+let (file, _) = newspaper::config_file::ConfigFile::load(None)?;
+let pool = Pool::new(&file.servers())?;
+let (found, down) = pool.list_articles(&ArticleQuery::default(), 50);
+for f in found {
+    println!("{} on {} (+{})", f.article.title, pool.client(f.server).name(), f.also_on.len());
+}
+```
+
 `daemon::serve_background` runs a daemon on a thread of its own in your
 program, and stops it when dropped.
+
+## Search providers
+
+`newspaper::providers` finds news with search services: `GNews` (Google
+News) and `CommandProvider` plugins, behind the `Provider` trait. Send what
+they find to a server with `Client::add_leads`: it stores the articles and
+crawls their sites.
+
+```rust
+use newspaper::providers::{self, GNews, Provider, Search};
+
+let g = GNews::new(newspaper::Config::default());
+let mut leads = g.search(&Search { query: "rate cut".into(), limit: 20, ..Default::default() })?;
+for s in providers::sites(&leads) {
+    println!("{} {} ({} articles)", s.site, s.publisher, s.articles);
+}
+g.resolve(&mut leads);                         // Google News links to the articles' own
+client.add_leads(&leads, false)?;
+```
+
+## Watch rules
+
+```rust
+let watch = newspaper::watch::Watch::new(["climate"], [r"\bCVE-\d{4}-\d+\b"])?;
+let rules: Vec<String> = watch.matches(&article);
+profiles.learn_interest(&site, &article.url, "", !rules.is_empty());
+```
 
 ## Storage
 
