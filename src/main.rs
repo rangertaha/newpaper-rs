@@ -1,0 +1,1097 @@
+//! The `newspaper` command line tool.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, Read, Write};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use newspaper::article::ARTICLE_JSON_FIELDS;
+use newspaper::{Article, Config, Feedback, PageKind, Profiles, Source};
+use serde_json::Value;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "newspaper",
+    version,
+    about = "Download news articles and extract their title, authors, date, text, images, keywords and summary",
+    args_conflicts_with_subcommands = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Cmd>,
+
+    #[command(flatten)]
+    article: ArticleArgs,
+
+    #[command(flatten)]
+    global: Global,
+
+    /// Print a man page and exit.
+    #[arg(long, hide = true)]
+    man: bool,
+
+    /// Print shell completions and exit.
+    #[arg(long, hide = true, value_name = "SHELL")]
+    completions: Option<clap_complete::Shell>,
+}
+
+#[derive(Args, Debug, Clone)]
+struct Global {
+    /// File of the learned site profiles and article classifier.
+    #[arg(long, global = true, env = "NEWSPAPER_PROFILES", value_name = "FILE")]
+    profiles: Option<PathBuf>,
+
+    /// Do not learn from this run or use what was learned.
+    #[arg(long, global = true)]
+    no_learn: bool,
+
+    /// SQLite database of articles.
+    #[cfg(feature = "db")]
+    #[arg(long, global = true, env = "NEWSPAPER_DB", value_name = "FILE")]
+    db: Option<PathBuf>,
+
+    /// More logging (-v info, -vv debug).
+    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
+    verbose: u8,
+}
+
+#[derive(Args, Debug, Clone, Default)]
+struct ArticleArgs {
+    /// Article URL. Can be given more than once.
+    #[arg(short = 'u', long = "url", value_name = "URL")]
+    urls: Vec<String>,
+
+    /// File with one article URL per line.
+    #[arg(long = "urls-from-file", visible_alias = "uf", value_name = "FILE")]
+    urls_from_file: Option<PathBuf>,
+
+    /// Read article URLs from standard input, one per line.
+    #[arg(long = "urls-from-stdin", visible_alias = "us")]
+    urls_from_stdin: bool,
+
+    /// Parse this HTML file instead of downloading (use with one --url).
+    #[arg(long = "html-from-file", visible_alias = "hf", value_name = "FILE")]
+    html_from_file: Option<PathBuf>,
+
+    #[command(flatten)]
+    opts: ParseOpts,
+
+    /// Output format.
+    #[arg(long = "output-format", visible_alias = "of", value_enum, default_value_t = Format::Json)]
+    output_format: Format,
+
+    /// Write the output to this file instead of standard output.
+    #[arg(short = 'o', long = "output-file", value_name = "FILE")]
+    output_file: Option<PathBuf>,
+
+    /// Store the parsed articles in the database.
+    #[cfg(feature = "db")]
+    #[arg(long)]
+    save: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+struct ParseOpts {
+    /// Language code (en, de, zh...). Detected from the page when not given.
+    #[arg(short = 'l', long)]
+    language: Option<String>,
+
+    /// XPath-like selector of a "read more" link to follow (kept for compatibility).
+    #[arg(long = "read-more-link")]
+    read_more_link: Option<String>,
+
+    /// User-Agent header.
+    #[arg(long = "browser-user-agent", visible_alias = "ua")]
+    user_agent: Option<String>,
+
+    /// Proxy URL, e.g. http://host:3128.
+    #[arg(long)]
+    proxy: Option<String>,
+
+    /// Seconds to wait for a response.
+    #[arg(long = "request-timeout", default_value_t = 7)]
+    request_timeout: u64,
+
+    /// Cookies: `name=value; name2=value2`.
+    #[arg(long)]
+    cookies: Option<String>,
+
+    /// Do not verify TLS certificates.
+    #[arg(long = "skip-ssl-verify")]
+    skip_ssl_verify: bool,
+
+    /// Most keywords to extract.
+    #[arg(long = "max-nr-keywords", default_value_t = 10)]
+    max_keywords: usize,
+
+    /// Do not download images to find the top image.
+    #[arg(long = "skip-fetch-images")]
+    skip_fetch_images: bool,
+
+    /// Follow `<meta http-equiv="refresh">` redirects.
+    #[arg(long = "follow-meta-refresh")]
+    follow_meta_refresh: bool,
+
+    /// Skip keywords and summary.
+    #[arg(long = "skip-nlp")]
+    skip_nlp: bool,
+
+    /// Ignore robots.txt.
+    #[arg(long = "ignore-robots")]
+    ignore_robots: bool,
+}
+
+impl Default for ParseOpts {
+    fn default() -> Self {
+        OptsOnly::parse_from(["newspaper"]).opts
+    }
+}
+
+#[derive(Parser, Debug)]
+struct OptsOnly {
+    #[command(flatten)]
+    opts: ParseOpts,
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy, Default, PartialEq)]
+enum Format {
+    #[default]
+    Json,
+    Csv,
+    Text,
+}
+
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// Crawl a news site's home page, categories and feeds for articles.
+    Source(SourceArgs),
+    /// Look up stored articles.
+    #[cfg(feature = "db")]
+    #[command(subcommand)]
+    Db(DbCmd),
+    /// Articles waiting for review, the least certain first.
+    #[cfg(feature = "db")]
+    Review {
+        #[arg(short = 'n', long, default_value_t = 10)]
+        limit: u64,
+        #[arg(long, value_enum, default_value_t = Format::Json)]
+        format: Format,
+    },
+    /// Tell the engine whether a page is an article and correct its fields.
+    Feedback(FeedbackArgs),
+    /// Show what was learned and the metrics of this process.
+    Stats {
+        /// Only this site.
+        site: Option<String>,
+        /// Prometheus text format.
+        #[arg(long)]
+        prometheus: bool,
+    },
+    /// Forget what was learned (about one site, or everything).
+    Forget { site: Option<String> },
+    /// Serve the Model Context Protocol on standard input and output, for AI agents.
+    Mcp,
+    /// Control newspaperd, the crawling daemon.
+    #[cfg(feature = "daemon")]
+    Daemon {
+        /// The daemon's gRPC address.
+        #[arg(long, env = "NEWSPAPERD_ADDR", default_value = "http://127.0.0.1:7171")]
+        addr: String,
+        #[command(subcommand)]
+        cmd: DaemonCmd,
+    },
+    /// List the supported languages.
+    Languages,
+    /// Home pages of popular news sites.
+    Popular,
+    /// Trending search terms.
+    Hot,
+}
+
+#[derive(Args, Debug)]
+struct SourceArgs {
+    /// The site's home page.
+    url: String,
+    /// Only look at the home page, not categories and feeds.
+    #[arg(long)]
+    only_homepage: bool,
+    /// Only keep articles under the URL's path.
+    #[arg(long)]
+    only_in_path: bool,
+    /// Only list the URLs found, do not download the articles.
+    #[arg(long)]
+    dry_run: bool,
+    /// Most articles to download.
+    #[arg(short = 'n', long, default_value_t = 50)]
+    limit: usize,
+    /// Do not skip articles seen in earlier runs.
+    #[arg(long)]
+    no_memo: bool,
+    #[command(flatten)]
+    opts: ParseOpts,
+    #[arg(long = "output-format", visible_alias = "of", value_enum, default_value_t = Format::Json)]
+    output_format: Format,
+    #[arg(short = 'o', long = "output-file")]
+    output_file: Option<PathBuf>,
+    /// Store the articles in the database.
+    #[cfg(feature = "db")]
+    #[arg(long)]
+    save: bool,
+}
+
+#[derive(Args, Debug)]
+struct FeedbackArgs {
+    /// The page's URL.
+    url: Option<String>,
+    /// It is a news article.
+    #[arg(long, conflicts_with = "not_article")]
+    article: bool,
+    /// It is not a news article.
+    #[arg(long)]
+    not_article: bool,
+    /// What the page is: article, listing, video, gallery, paywall, error, advertisement, other.
+    #[arg(long)]
+    kind: Option<String>,
+    /// Right value of a field: `title=...`, `authors=A, B`, `publish_date=...`, `text=@file`.
+    #[arg(short = 'c', long = "correct", value_name = "FIELD=VALUE")]
+    corrections: Vec<String>,
+    /// CSS selector of a field on this site: `title=h1.headline`.
+    #[arg(short = 's', long = "selector", value_name = "FIELD=CSS")]
+    selectors: Vec<String>,
+    /// Elements to remove on this whole site (CSS selector).
+    #[arg(long = "remove", value_name = "CSS")]
+    remove_selectors: Vec<String>,
+    /// Text to strip from a field on this whole site: `title= \| Example News$` (regex).
+    #[arg(long = "strip", value_name = "FIELD=REGEX")]
+    strip_patterns: Vec<String>,
+    /// Quality of the extraction, 1 to 5.
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=5))]
+    rating: Option<u8>,
+    #[arg(long, default_value = "")]
+    note: String,
+    /// Who gives it.
+    #[arg(long, default_value = "human:cli")]
+    source: String,
+    /// Read the whole feedback as JSON from this file (`-` for standard input).
+    #[arg(long, value_name = "FILE")]
+    json: Option<String>,
+}
+
+#[cfg(feature = "daemon")]
+#[derive(Subcommand, Debug)]
+enum DaemonCmd {
+    /// The daemon and its sources.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a site to crawl.
+    Add {
+        url: String,
+        #[arg(long)]
+        only_homepage: bool,
+        /// Most articles per crawl (0: the daemon's default).
+        #[arg(short = 'n', long, default_value_t = 0)]
+        limit: u32,
+    },
+    /// Stop crawling a site.
+    Remove { url: String },
+    /// Crawl a site (or all sites) now.
+    Crawl { url: Option<String> },
+    /// Pause scheduled crawls of a site, or of all sites.
+    Pause { url: Option<String> },
+    /// Resume scheduled crawls of a site, or of all sites.
+    Resume { url: Option<String> },
+    /// The daemon's metrics.
+    Metrics {
+        #[arg(long)]
+        prometheus: bool,
+    },
+}
+
+#[cfg(feature = "db")]
+#[derive(Subcommand, Debug)]
+enum DbCmd {
+    /// Newest articles.
+    List {
+        #[arg(long)]
+        site: Option<String>,
+        #[arg(long)]
+        kind: Option<String>,
+        /// pending, reviewed or rejected.
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: u64,
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
+    /// Articles containing all the words.
+    Search {
+        words: Vec<String>,
+        #[arg(long)]
+        site: Option<String>,
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: u64,
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
+    /// One article, by id or URL.
+    Get {
+        id_or_url: String,
+        #[arg(long, value_enum, default_value_t = Format::Json)]
+        format: Format,
+    },
+    /// Changes made to an article by reviews.
+    Revisions { id_or_url: String },
+    /// Delete an article.
+    Delete { id_or_url: String },
+    /// Recent crawls.
+    Crawls {
+        #[arg(long)]
+        site: Option<String>,
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: u64,
+    },
+    /// Counts.
+    Stats,
+}
+
+fn main() {
+    // Exit quietly when the reader of our output goes away (`| head`).
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+    let cli = Cli::parse();
+    let level = match cli.global.verbose {
+        0 => "warn",
+        1 => "info",
+        _ => "debug",
+    };
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(level)).init();
+    if let Err(e) = run(cli) {
+        eprintln!("newspaper: {e}");
+        std::process::exit(1);
+    }
+}
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn run(cli: Cli) -> Res<()> {
+    if cli.man {
+        clap_mangen::Man::new(Cli::command()).render(&mut std::io::stdout())?;
+        return Ok(());
+    }
+    if let Some(shell) = cli.completions {
+        clap_complete::generate(
+            shell,
+            &mut Cli::command(),
+            "newspaper",
+            &mut std::io::stdout(),
+        );
+        return Ok(());
+    }
+    let g = &cli.global;
+    let profiles = open_profiles(g)?;
+    let result = match cli.command {
+        None => articles(&cli.article, g, &profiles),
+        Some(Cmd::Source(a)) => source(&a, g, &profiles),
+        #[cfg(feature = "db")]
+        Some(Cmd::Db(c)) => db_cmd(c, g),
+        #[cfg(feature = "db")]
+        Some(Cmd::Review { limit, format }) => {
+            let s = store(g)?;
+            print_stored(&newspaper::db::Store::review_queue(&s, limit)?, format)
+        }
+        Some(Cmd::Feedback(a)) => feedback(&a, g, &profiles),
+        Some(Cmd::Stats { site, prometheus }) => {
+            stats(site.as_deref(), prometheus, &profiles);
+            Ok(())
+        }
+        Some(Cmd::Forget { site }) => {
+            profiles.clear(site.as_deref());
+            Ok(())
+        }
+        Some(Cmd::Mcp) => mcp(g, &profiles),
+        #[cfg(feature = "daemon")]
+        Some(Cmd::Daemon { addr, cmd }) => daemon_cmd(&addr, cmd),
+        Some(Cmd::Languages) => {
+            for (code, name) in newspaper::languages() {
+                println!("{code}\t{name}");
+            }
+            Ok(())
+        }
+        Some(Cmd::Popular) => {
+            for u in newspaper::popular_urls() {
+                println!("{u}");
+            }
+            Ok(())
+        }
+        Some(Cmd::Hot) => {
+            for t in newspaper::hot()? {
+                println!("{t}");
+            }
+            Ok(())
+        }
+    };
+    if let Err(e) = profiles.save() {
+        log::warn!("cannot save the profiles: {e}");
+    }
+    result
+}
+
+fn data_dir() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("newspaper")
+}
+
+fn open_profiles(g: &Global) -> Res<Profiles> {
+    if g.no_learn {
+        return Ok(Profiles::disabled());
+    }
+    let path = g
+        .profiles
+        .clone()
+        .unwrap_or_else(|| data_dir().join("profiles.json"));
+    Ok(Profiles::open(path)?)
+}
+
+#[cfg(feature = "db")]
+fn store(g: &Global) -> Res<newspaper::db::SqliteStore> {
+    let path = g.db.clone().unwrap_or_else(newspaper::db::default_path);
+    Ok(newspaper::db::SqliteStore::open(path)?)
+}
+
+fn config(o: &ParseOpts, profiles: &Profiles) -> Res<Config> {
+    let mut c = Config::default();
+    if let Some(l) = &o.language {
+        c.set_language(l)?;
+    }
+    if let Some(ua) = &o.user_agent {
+        c.set_user_agent(ua);
+    }
+    c.proxy = o.proxy.clone();
+    c.request_timeout = Duration::from_secs(o.request_timeout);
+    c.verify_ssl = !o.skip_ssl_verify;
+    c.max_keywords = o.max_keywords;
+    c.fetch_images = !o.skip_fetch_images;
+    c.follow_meta_refresh = o.follow_meta_refresh;
+    c.honor_robots_txt = !o.ignore_robots;
+    if let Some(cookies) = &o.cookies {
+        c.cookies = cookies
+            .split(';')
+            .filter_map(|kv| kv.split_once('='))
+            .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+            .collect();
+    }
+    c.profiles = profiles.clone();
+    Ok(c)
+}
+
+fn read_lines(r: impl BufRead) -> Res<Vec<String>> {
+    let mut out = Vec::new();
+    for l in r.lines() {
+        let l = l?;
+        let l = l.trim();
+        if !l.is_empty() && !l.starts_with('#') {
+            out.push(l.to_string());
+        }
+    }
+    Ok(out)
+}
+
+fn articles(a: &ArticleArgs, g: &Global, profiles: &Profiles) -> Res<()> {
+    let mut urls = a.urls.clone();
+    if let Some(f) = &a.urls_from_file {
+        urls.extend(read_lines(std::io::BufReader::new(std::fs::File::open(
+            f,
+        )?))?);
+    }
+    if a.urls_from_stdin {
+        urls.extend(read_lines(std::io::stdin().lock())?);
+    }
+    let html = match &a.html_from_file {
+        Some(f) => {
+            if urls.len() > 1 {
+                return Err("--html-from-file takes a single --url".into());
+            }
+            if urls.is_empty() {
+                urls.push("http://localhost/article.html".into());
+            }
+            Some(std::fs::read_to_string(f)?)
+        }
+        None => None,
+    };
+    if urls.is_empty() {
+        Cli::command().print_help()?;
+        return Err(
+            "give an article with --url, --urls-from-file, --urls-from-stdin or --html-from-file"
+                .into(),
+        );
+    }
+    let c = config(&a.opts, profiles)?;
+    use rayon::prelude::*;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(c.number_threads.max(1))
+        .build()?;
+    let results: Vec<Result<Article, String>> = pool.install(|| {
+        urls.par_iter()
+            .map(|u| {
+                parse_one(u, c.clone(), html.as_deref(), &a.opts).map_err(|e| format!("{u}: {e}"))
+            })
+            .collect()
+    });
+    let mut ok = Vec::new();
+    let mut failed = 0;
+    for r in results {
+        match r {
+            Ok(x) => ok.push(x),
+            Err(e) => {
+                failed += 1;
+                eprintln!("newspaper: {e}");
+            }
+        }
+    }
+    #[cfg(feature = "db")]
+    if a.save {
+        save_all(&ok, g)?;
+    }
+    let _ = g;
+    write_articles(
+        &ok,
+        a.output_format,
+        a.output_file.as_ref(),
+        urls.len() == 1,
+    )?;
+    if ok.is_empty() && failed > 0 {
+        return Err("no article could be extracted".into());
+    }
+    Ok(())
+}
+
+fn parse_one(
+    url: &str,
+    c: Config,
+    html: Option<&str>,
+    o: &ParseOpts,
+) -> newspaper::Result<Article> {
+    let mut a = Article::with_config(url, c)?;
+    if let Some(r) = &o.read_more_link {
+        a.read_more_link = r.clone();
+    }
+    match html {
+        Some(h) => {
+            a.download_html(h);
+        }
+        None => {
+            a.download();
+        }
+    }
+    a.parse()?;
+    if !o.skip_nlp {
+        a.nlp()?;
+    }
+    Ok(a)
+}
+
+#[cfg(feature = "db")]
+fn save_all(arts: &[Article], g: &Global) -> Res<()> {
+    use newspaper::db::Store;
+    let s = store(g)?;
+    for a in arts {
+        let id = s.save(a)?;
+        log::info!("saved {} as {id}", a.url);
+    }
+    Ok(())
+}
+
+fn csv_value(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().map(csv_value).collect::<Vec<_>>().join(", "),
+        v => v.to_string(),
+    }
+}
+
+fn output(file: Option<&PathBuf>) -> Res<Box<dyn Write>> {
+    Ok(match file {
+        Some(p) => Box::new(std::io::BufWriter::new(std::fs::File::create(p)?)),
+        None => Box::new(std::io::stdout().lock()),
+    })
+}
+
+fn write_articles(arts: &[Article], f: Format, file: Option<&PathBuf>, single: bool) -> Res<()> {
+    let mut w = output(file)?;
+    match f {
+        Format::Json => {
+            let vals = arts
+                .iter()
+                .map(|a| a.to_value())
+                .collect::<newspaper::Result<Vec<_>>>()?;
+            if single && vals.len() == 1 {
+                serde_json::to_writer_pretty(&mut w, &vals[0])?;
+            } else {
+                serde_json::to_writer_pretty(&mut w, &vals)?;
+            }
+            writeln!(w)?;
+        }
+        Format::Csv => {
+            let mut c = csv::Writer::from_writer(w);
+            c.write_record(ARTICLE_JSON_FIELDS)?;
+            for a in arts {
+                let v = a.to_value()?;
+                c.write_record(ARTICLE_JSON_FIELDS.iter().map(|k| csv_value(&v[*k])))?;
+            }
+            c.flush()?;
+        }
+        Format::Text => {
+            for (i, a) in arts.iter().enumerate() {
+                if i > 0 {
+                    writeln!(w, "\n{}\n", "-".repeat(72))?;
+                }
+                writeln!(w, "{}", a.title)?;
+                if !a.authors.is_empty() {
+                    writeln!(w, "By {}", a.authors.join(", "))?;
+                }
+                if let Some(d) = a.publish_date {
+                    writeln!(w, "{}", d.to_iso())?;
+                }
+                writeln!(w, "{}\n", a.url)?;
+                writeln!(w, "{}", a.text)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn source(a: &SourceArgs, g: &Global, profiles: &Profiles) -> Res<()> {
+    let mut c = config(&a.opts, profiles)?;
+    c.memorize_articles = !a.no_memo;
+    let mut s = Source::new(&a.url, c)?;
+    s.build(None, a.only_homepage, a.only_in_path)?;
+    eprintln!(
+        "{}: {} categories, {} feeds, {} articles",
+        s.url,
+        s.category_urls().len(),
+        s.feed_urls().len(),
+        s.size()
+    );
+    if a.dry_run {
+        let mut w = output(a.output_file.as_ref())?;
+        for u in s.article_urls() {
+            writeln!(w, "{u}")?;
+        }
+        return Ok(());
+    }
+    s.articles.truncate(a.limit);
+    s.download_articles();
+    s.parse_articles();
+    let mut arts: Vec<Article> = std::mem::take(&mut s.articles)
+        .into_iter()
+        .filter(|x| x.is_parsed)
+        .collect();
+    if !a.opts.skip_nlp {
+        for x in &mut arts {
+            let _ = x.nlp();
+        }
+    }
+    #[cfg(feature = "db")]
+    if a.save {
+        save_all(&arts, g)?;
+    }
+    let _ = g;
+    write_articles(&arts, a.output_format, a.output_file.as_ref(), false)
+}
+
+fn split_kv(s: &str) -> Res<(String, String)> {
+    let (k, v) = s
+        .split_once('=')
+        .ok_or_else(|| format!("expected FIELD=VALUE, got {s:?}"))?;
+    let v = match v.strip_prefix('@') {
+        Some(path) => std::fs::read_to_string(path)?,
+        None => v.to_string(),
+    };
+    Ok((k.trim().to_string(), v))
+}
+
+fn parse_kind(s: &str) -> Res<PageKind> {
+    Ok(serde_json::from_value(Value::String(s.to_lowercase()))
+        .map_err(|_| format!("unknown kind {s:?}"))?)
+}
+
+fn feedback(a: &FeedbackArgs, g: &Global, profiles: &Profiles) -> Res<()> {
+    let mut fb: Feedback = match &a.json {
+        Some(p) => {
+            let mut s = String::new();
+            if p == "-" {
+                std::io::stdin().read_to_string(&mut s)?;
+            } else {
+                s = std::fs::read_to_string(p)?;
+            }
+            serde_json::from_str(&s)?
+        }
+        None => Feedback::default(),
+    };
+    if let Some(u) = &a.url {
+        fb.url = u.clone();
+    }
+    if fb.url.is_empty() {
+        return Err("give the page's URL".into());
+    }
+    if fb.source.is_empty() || a.json.is_none() {
+        fb.source = a.source.clone();
+    }
+    if a.article {
+        fb.is_article = Some(true);
+    }
+    if a.not_article {
+        fb.is_article = Some(false);
+    }
+    if let Some(k) = &a.kind {
+        let k = parse_kind(k)?;
+        fb.kind = Some(k);
+        fb.is_article.get_or_insert(k == PageKind::Article);
+    }
+    for c in &a.corrections {
+        let (k, v) = split_kv(c)?;
+        fb.corrections.insert(k, v);
+    }
+    for c in &a.selectors {
+        let (k, v) = split_kv(c)?;
+        fb.selectors.insert(k, v);
+    }
+    fb.cleaning
+        .remove_selectors
+        .extend(a.remove_selectors.iter().cloned());
+    for c in &a.strip_patterns {
+        let (k, v) = split_kv(c)?;
+        fb.cleaning.strip_patterns.entry(k).or_default().push(v);
+    }
+    if a.rating.is_some() {
+        fb.rating = a.rating;
+    }
+    if !a.note.is_empty() {
+        fb.note = a.note.clone();
+    }
+    let c = config(&ParseOpts::default(), profiles)?;
+    let report: Value = {
+        #[cfg(feature = "db")]
+        {
+            let s = store(g)?;
+            serde_json::to_value(newspaper::db::submit(&s, &c, &fb)?)?
+        }
+        #[cfg(not(feature = "db"))]
+        {
+            let _ = g;
+            let mut art = Article::with_config(&fb.url, c)?;
+            art.download();
+            art.parse()?;
+            serde_json::to_value(art.learn(&fb)?)?
+        }
+    };
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}
+
+fn stats(site: Option<&str>, prometheus: bool, profiles: &Profiles) {
+    if prometheus {
+        print!("{}", newspaper::metrics::prometheus());
+        return;
+    }
+    let all: BTreeMap<String, newspaper::SiteProfile> = match site {
+        Some(s) => {
+            let u = if s.contains("://") {
+                s.to_string()
+            } else {
+                format!("http://{s}/")
+            };
+            let key = newspaper::feedback::site_of(&u);
+            profiles
+                .get(&key)
+                .map(|p| [(key, p)].into())
+                .unwrap_or_default()
+        }
+        None => profiles.all(),
+    };
+    let out = serde_json::json!({
+        "profiles": profiles.path().map(|p| p.display().to_string()),
+        "sites": all,
+        "classifier": profiles.model(),
+    });
+    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+}
+
+#[cfg(feature = "db")]
+fn find(s: &newspaper::db::SqliteStore, id_or_url: &str) -> Res<newspaper::db::StoredArticle> {
+    use newspaper::db::Store;
+    let found = match id_or_url.parse::<i64>() {
+        Ok(id) => s.get(id)?,
+        Err(_) => s.get_by_url(id_or_url)?,
+    };
+    found.ok_or_else(|| format!("no stored article {id_or_url}").into())
+}
+
+#[cfg(feature = "db")]
+fn print_stored(rows: &[newspaper::db::StoredArticle], f: Format) -> Res<()> {
+    use newspaper::db::StoredArticleView;
+    let views: Vec<StoredArticleView> = rows.iter().map(Into::into).collect();
+    let mut w = std::io::stdout().lock();
+    match f {
+        Format::Json => {
+            serde_json::to_writer_pretty(&mut w, &views)?;
+            writeln!(w)?;
+        }
+        Format::Csv => {
+            let mut c = csv::Writer::from_writer(w);
+            for v in &views {
+                c.serialize((
+                    v.id,
+                    &v.url,
+                    &v.title,
+                    v.publish_date.as_deref().unwrap_or(""),
+                    &v.kind,
+                    &v.review_status,
+                    v.article_score,
+                ))?;
+            }
+            c.flush()?;
+        }
+        Format::Text => {
+            for v in &views {
+                let score = v
+                    .article_score
+                    .map(|s| format!("{s:.2}"))
+                    .unwrap_or_else(|| "-".into());
+                let date = v
+                    .publish_date
+                    .as_deref()
+                    .map(|d| &d[..d.len().min(10)])
+                    .unwrap_or("          ");
+                writeln!(
+                    w,
+                    "{:>6}  {date}  {score}  {:<9} {}  {}",
+                    v.id, v.review_status, v.title, v.url
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "db")]
+fn db_cmd(c: DbCmd, g: &Global) -> Res<()> {
+    use newspaper::db::{Query, Store, StoredArticleView};
+    let s = store(g)?;
+    match c {
+        DbCmd::List {
+            site,
+            kind,
+            status,
+            limit,
+            offset,
+            format,
+        } => {
+            let q = Query {
+                site,
+                kind,
+                review_status: status,
+                limit: Some(limit),
+                offset: Some(offset),
+                ..Default::default()
+            };
+            print_stored(&s.search(&q)?, format)
+        }
+        DbCmd::Search {
+            words,
+            site,
+            limit,
+            format,
+        } => {
+            let q = Query {
+                text: words.join(" "),
+                site,
+                limit: Some(limit),
+                ..Default::default()
+            };
+            print_stored(&s.search(&q)?, format)
+        }
+        DbCmd::Get { id_or_url, format } => {
+            let m = find(&s, &id_or_url)?;
+            match format {
+                Format::Json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&StoredArticleView::from(&m))?
+                ),
+                f => print_stored(&[m], f)?,
+            }
+            Ok(())
+        }
+        DbCmd::Revisions { id_or_url } => {
+            let m = find(&s, &id_or_url)?;
+            for r in s.revisions(m.id)? {
+                println!(
+                    "{}  {}  {}: {:?} -> {:?}",
+                    r.created_at.to_rfc3339(),
+                    r.source,
+                    r.field,
+                    r.old_value,
+                    r.new_value
+                );
+            }
+            Ok(())
+        }
+        DbCmd::Delete { id_or_url } => {
+            let m = find(&s, &id_or_url)?;
+            s.delete(m.id)?;
+            eprintln!("deleted {} ({})", m.id, m.url);
+            Ok(())
+        }
+        DbCmd::Crawls { site, limit } => {
+            for r in s.crawl_runs(site.as_deref(), limit)? {
+                println!(
+                    "{}  {}  found {}  new {}  errors {}",
+                    r.started_at.to_rfc3339(),
+                    r.site,
+                    r.found,
+                    r.new_articles,
+                    r.errors
+                );
+            }
+            Ok(())
+        }
+        DbCmd::Stats => {
+            println!("{}", serde_json::to_string_pretty(&s.stats()?)?);
+            Ok(())
+        }
+    }
+}
+
+fn mcp(g: &Global, profiles: &Profiles) -> Res<()> {
+    #[allow(unused_mut)]
+    let mut server = newspaper::mcp::Server::new(config(&ParseOpts::default(), profiles)?);
+    #[cfg(feature = "db")]
+    {
+        server.store = Some(Box::new(store(g)?));
+    }
+    let _ = g;
+    server.serve(std::io::stdin().lock(), std::io::stdout().lock())?;
+    Ok(())
+}
+
+#[cfg(feature = "daemon")]
+fn daemon_cmd(addr: &str, cmd: DaemonCmd) -> Res<()> {
+    use newspaper::daemon::pb;
+    use pb::newspaperd_client::NewspaperdClient;
+
+    fn when(t: i64) -> String {
+        if t <= 0 {
+            return "-".into();
+        }
+        chrono::DateTime::from_timestamp(t, 0)
+            .map(|d| {
+                d.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    }
+    fn print_status(s: &pb::StatusReply) {
+        println!(
+            "newspaperd {}  up since {}  {}  {} articles in {}",
+            s.version,
+            when(s.started),
+            if s.paused { "PAUSED" } else { "running" },
+            s.articles,
+            s.db
+        );
+        for x in &s.sources {
+            let state = if x.crawling {
+                "crawling"
+            } else if x.paused {
+                "paused"
+            } else {
+                "scheduled"
+            };
+            println!(
+                "  {:<9} {}  last {}  next {}  crawls {}  found {}  new {}{}",
+                state,
+                x.url,
+                when(x.last_crawl),
+                if x.next_crawl <= 0 {
+                    "now".into()
+                } else {
+                    when(x.next_crawl)
+                },
+                x.crawls,
+                x.last_found,
+                x.last_new,
+                if x.last_error.is_empty() {
+                    String::new()
+                } else {
+                    format!("  error: {}", x.last_error)
+                }
+            );
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async {
+        let mut c = NewspaperdClient::connect(addr.to_string())
+            .await
+            .map_err(|e| format!("cannot reach newspaperd at {addr}: {e}"))?;
+        match cmd {
+            DaemonCmd::Status { json } => {
+                let s = c.status(pb::StatusRequest {}).await?.into_inner();
+                if json {
+                    let v = serde_json::json!({
+                        "version": s.version, "started": s.started, "paused": s.paused, "db": s.db, "articles": s.articles,
+                        "sources": s.sources.iter().map(|x| serde_json::json!({
+                            "url": x.url, "site": x.site, "paused": x.paused, "crawling": x.crawling,
+                            "only_homepage": x.only_homepage, "limit": x.limit, "last_crawl": x.last_crawl,
+                            "next_crawl": x.next_crawl, "last_found": x.last_found, "last_new": x.last_new,
+                            "crawls": x.crawls, "last_error": x.last_error})).collect::<Vec<_>>(),
+                    });
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                } else {
+                    print_status(&s);
+                }
+            }
+            DaemonCmd::Add { url, only_homepage, limit } => {
+                let s = c.add_source(pb::AddSourceRequest { url, only_homepage, limit }).await?.into_inner();
+                println!("added {}", s.url);
+            }
+            DaemonCmd::Remove { url } => {
+                let r = c.remove_source(pb::RemoveSourceRequest { url: url.clone() }).await?.into_inner();
+                if !r.removed {
+                    return Err(format!("no source {url}").into());
+                }
+                println!("removed {url}");
+            }
+            DaemonCmd::Crawl { url } => {
+                let r = c.crawl_now(pb::CrawlNowRequest { url: url.unwrap_or_default() }).await?.into_inner();
+                if r.queued.is_empty() {
+                    return Err("no such source".into());
+                }
+                for u in r.queued {
+                    println!("queued {u}");
+                }
+            }
+            DaemonCmd::Pause { url } => print_status(&c.pause(pb::PauseRequest { url: url.unwrap_or_default() }).await?.into_inner()),
+            DaemonCmd::Resume { url } => print_status(&c.resume(pb::PauseRequest { url: url.unwrap_or_default() }).await?.into_inner()),
+            DaemonCmd::Metrics { prometheus } => {
+                print!("{}", c.metrics(pb::MetricsRequest { prometheus }).await?.into_inner().text);
+            }
+        }
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
+}

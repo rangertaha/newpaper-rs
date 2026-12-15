@@ -1,0 +1,64 @@
+// Control interface of newspaperd, the crawling daemon.
+syntax = "proto3";
+
+package newspaperd.v1;
+
+service Newspaperd {
+  // State of the daemon and its sources.
+  rpc Status(StatusRequest) returns (StatusReply);
+  // Add a news site to crawl, or change its settings.
+  rpc AddSource(AddSourceRequest) returns (SourceInfo);
+  rpc RemoveSource(RemoveSourceRequest) returns (RemoveSourceReply);
+  // Crawl now: one source, or all of them when url is empty.
+  rpc CrawlNow(CrawlNowRequest) returns (CrawlNowReply);
+  // Stop or restart scheduled crawls (all sources, or one).
+  rpc Pause(PauseRequest) returns (StatusReply);
+  rpc Resume(PauseRequest) returns (StatusReply);
+  // Metrics of the daemon, as a report or in the Prometheus format.
+  rpc Metrics(MetricsRequest) returns (MetricsReply);
+}
+
+message StatusRequest {}
+
+message SourceInfo {
+  string url = 1;
+  string site = 2;
+  bool paused = 3;
+  bool only_homepage = 4;
+  uint32 limit = 5;
+  // Unix seconds; 0 when never.
+  int64 last_crawl = 6;
+  int64 next_crawl = 7;
+  uint64 last_found = 8;
+  uint64 last_new = 9;
+  uint64 crawls = 10;
+  string last_error = 11;
+  bool crawling = 12;
+}
+
+message StatusReply {
+  string version = 1;
+  int64 started = 2;
+  bool paused = 3;
+  string db = 4;
+  uint64 articles = 5;
+  repeated SourceInfo sources = 6;
+}
+
+message AddSourceRequest {
+  string url = 1;
+  bool only_homepage = 2;
+  // Most articles to download per crawl; 0 for the default.
+  uint32 limit = 3;
+}
+
+message RemoveSourceRequest { string url = 1; }
+message RemoveSourceReply { bool removed = 1; }
+
+message CrawlNowRequest { string url = 1; }
+message CrawlNowReply { repeated string queued = 1; }
+
+message PauseRequest { string url = 1; }
+
+message MetricsRequest { bool prometheus = 1; }
+message MetricsReply { string text = 1; }

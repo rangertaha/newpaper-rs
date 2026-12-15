@@ -1,0 +1,799 @@
+//! Per-site profiles learned from the metrics of earlier work, read back by
+//! every stage of the pipeline:
+//!
+//! * fetching: timeouts follow each host's latency, and a host that keeps
+//!   refusing the default User-Agent gets a browser one;
+//! * discovery: category pages and feeds are ranked by the valid new
+//!   articles they gave, and barren ones are skipped;
+//! * URL filtering: URL shapes (first path segment) that kept giving pages
+//!   that are not articles are skipped;
+//! * body extraction: the element that held the text on earlier pages of a
+//!   site gets a score boost;
+//! * top image: image downloads are skipped where the meta image always
+//!   won;
+//! * site traversal: category and section pages are visited best first,
+//!   the productive ones a level deeper, and barren ones not at all;
+//! * scheduling: the daemon crawls productive sites more often.
+//!
+//! People and AI agents train it further with [`Feedback`]: whether a page
+//! is an article, the right title, authors, date or text, or CSS selectors
+//! for them. Selectors are used before the heuristics on later pages of the
+//! site; corrections are scored against what was extracted (per field
+//! accuracy) and, through [`crate::Article::learn`], turned into selectors.
+//!
+//! [`Profiles`] is a shared handle; clones see the same data. Save it to a
+//! JSON file with [`Profiles::save`] to keep what was learned.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::classifier::{Assessment, Features, Model};
+use crate::urls;
+
+/// Successes out of tries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Yield {
+    pub tries: u64,
+    pub hits: u64,
+}
+
+impl Yield {
+    pub fn record(&mut self, hit: bool) {
+        self.tries += 1;
+        if hit {
+            self.hits += 1;
+        }
+    }
+
+    /// Hit rate with a weak prior of one hit in two tries, so a source
+    /// seen once is neither trusted nor written off.
+    pub fn rate(&self) -> f64 {
+        (self.hits as f64 + 1.0) / (self.tries as f64 + 2.0)
+    }
+}
+
+/// What has been learned about one site (registered domain).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SiteProfile {
+    /// Fetches made.
+    pub fetches: u64,
+    /// Exponentially weighted mean latency in seconds.
+    pub latency_ewma: f64,
+    /// Fetches that failed to connect or timed out.
+    pub fetch_errors: u64,
+    /// Responses with 403 or 429.
+    pub refusals: u64,
+    /// Use a browser User-Agent for this site.
+    pub browser_user_agent: bool,
+    /// Valid new articles per category page or feed URL.
+    pub discovery: BTreeMap<String, Yield>,
+    /// Valid articles per URL shape.
+    pub url_patterns: BTreeMap<String, Yield>,
+    /// Times each element signature held the text of a valid article.
+    pub body_signatures: BTreeMap<String, u64>,
+    /// Whether the meta image ended up as the top image.
+    pub meta_image_wins: Yield,
+    /// Articles parsed and how many were valid.
+    pub articles: Yield,
+    /// Mean length of valid article texts, in characters.
+    pub mean_text_len: f64,
+    /// Valid new articles found by each of the last crawls.
+    pub crawl_yields: Vec<u64>,
+    /// CSS selectors per field (`title`, `body`, `authors`,
+    /// `publish_date`, `top_image`), given or learned from feedback.
+    #[serde(default)]
+    pub selectors: BTreeMap<String, String>,
+    /// Whether extracted fields matched corrections, per field.
+    #[serde(default)]
+    pub field_accuracy: BTreeMap<String, Yield>,
+    /// Feedback received.
+    #[serde(default)]
+    pub feedback_count: u64,
+    /// Mean of the 1-5 ratings received.
+    #[serde(default)]
+    pub mean_rating: f64,
+    #[serde(default)]
+    ratings: u64,
+    /// Cleaning rules suggested for the site.
+    #[serde(default)]
+    pub cleaning: CleaningRules,
+}
+
+/// Site cleaning rules suggested by people and agents.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CleaningRules {
+    /// CSS selectors of elements removed before extraction.
+    #[serde(default)]
+    pub remove_selectors: Vec<String>,
+    /// Field (`title`, `description`, `text`, `authors`) -> regexes whose
+    /// matches are removed from it after extraction.
+    #[serde(default)]
+    pub strip_patterns: BTreeMap<String, Vec<String>>,
+}
+
+impl CleaningRules {
+    pub fn is_empty(&self) -> bool {
+        self.remove_selectors.is_empty() && self.strip_patterns.values().all(Vec::is_empty)
+    }
+
+    fn merge(&mut self, other: &CleaningRules) {
+        for s in &other.remove_selectors {
+            let s = s.trim();
+            if !s.is_empty()
+                && crate::selector::Selector::parse(s).is_ok()
+                && !self.remove_selectors.iter().any(|x| x == s)
+            {
+                self.remove_selectors.push(s.to_string());
+            }
+        }
+        for (field, pats) in &other.strip_patterns {
+            let field = if field == "body" {
+                "text"
+            } else {
+                field.as_str()
+            };
+            let list = self.strip_patterns.entry(field.to_string()).or_default();
+            for p in pats {
+                if !p.is_empty() && regex::Regex::new(p).is_ok() && !list.contains(p) {
+                    list.push(p.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Feedback on one article from a person or an AI agent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Feedback {
+    pub url: String,
+    /// Who gave it, e.g. `human:alice` or `agent:claude`.
+    #[serde(default)]
+    pub source: String,
+    /// Whether the page is a news article.
+    #[serde(default)]
+    pub is_article: Option<bool>,
+    /// CSS selectors for fields of this site's articles.
+    #[serde(default)]
+    pub selectors: BTreeMap<String, String>,
+    /// The right values of fields: `title`, `text`, `authors` (comma
+    /// separated), `publish_date`, `top_image`.
+    #[serde(default)]
+    pub corrections: BTreeMap<String, String>,
+    /// Overall quality of the extraction, 1 to 5.
+    #[serde(default)]
+    pub rating: Option<u8>,
+    /// What the page is, when it is not an article (`listing`, `video`...).
+    #[serde(default)]
+    pub kind: Option<crate::classifier::PageKind>,
+    /// Cleaning rules suggested for the whole site.
+    #[serde(default)]
+    pub cleaning: CleaningRules,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Fields that take selectors and corrections.
+pub const FEEDBACK_FIELDS: &[&str] = &[
+    "title",
+    "description",
+    "body",
+    "text",
+    "authors",
+    "publish_date",
+    "top_image",
+];
+
+/// The shape of a URL for [`SiteProfile::url_patterns`]: its first path
+/// segment, with `#` for numbers and a mark for a date in the path.
+pub fn url_pattern(url: &str) -> String {
+    let path = urls::get_path(url);
+    let first = path.split('/').find(|s| !s.is_empty()).unwrap_or("");
+    let first: String = if !first.is_empty() && first.chars().all(|c| c.is_ascii_digit()) {
+        "#".to_string()
+    } else {
+        first.to_lowercase()
+    };
+    let dated = if urls::DATE_RE.is_match(url) {
+        "+date"
+    } else {
+        ""
+    };
+    format!("/{first}{dated}")
+}
+
+/// The site key of a URL: registered domain and suffix.
+pub fn site_of(url: &str) -> String {
+    let t = urls::tld_extract(url);
+    if t.suffix.is_empty() {
+        t.domain
+    } else {
+        format!("{}.{}", t.domain, t.suffix)
+    }
+}
+
+/// The outcome of parsing one article, fed back by [`crate::Article`].
+#[derive(Debug, Clone, Default)]
+pub struct ArticleOutcome {
+    pub url: String,
+    pub valid: bool,
+    pub text_len: usize,
+    pub body_signature: Option<String>,
+    /// `Some(true)` if the top image is the meta image, `None` if images
+    /// were not checked.
+    pub meta_image_won: Option<bool>,
+}
+
+const MAX_CRAWL_HISTORY: usize = 20;
+const MIN_SAMPLES: u64 = 5;
+
+/// Shared, thread-safe set of [`SiteProfile`]s.
+#[derive(Debug, Clone, Default)]
+pub struct Profiles {
+    inner: Arc<RwLock<BTreeMap<String, SiteProfile>>>,
+    model: Arc<RwLock<Model>>,
+    path: Option<Arc<PathBuf>>,
+    disabled: bool,
+}
+
+/// The file format of [`Profiles::save`].
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Saved {
+    #[serde(default)]
+    sites: BTreeMap<String, SiteProfile>,
+    #[serde(default)]
+    model: Model,
+}
+
+impl Profiles {
+    /// Empty profiles kept in memory.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Profiles that learn and suggest nothing.
+    pub fn disabled() -> Self {
+        Profiles {
+            disabled: true,
+            ..Default::default()
+        }
+    }
+
+    /// Profiles read from `path` if it exists, saved there by
+    /// [`Profiles::save`].
+    pub fn open(path: impl AsRef<Path>) -> std::io::Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        let saved: Saved = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
+            Err(e) => return Err(e),
+        };
+        Ok(Profiles {
+            inner: Arc::new(RwLock::new(saved.sites)),
+            model: Arc::new(RwLock::new(saved.model)),
+            path: Some(Arc::new(path)),
+            disabled: false,
+        })
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        !self.disabled
+    }
+
+    /// Writes the profiles to the file they were opened from, if any.
+    pub fn save(&self) -> std::io::Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let saved = Saved {
+            sites: self.all(),
+            model: self.model(),
+        };
+        let json = serde_json::to_vec_pretty(&saved)?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(tmp, path.as_path())
+    }
+
+    /// The file the profiles are saved to.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref().map(PathBuf::as_path)
+    }
+
+    /// A copy of the article classifier.
+    pub fn model(&self) -> Model {
+        self.model.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Scores a page with the article classifier.
+    pub fn assess(&self, f: &Features) -> Assessment {
+        self.model
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .assess(f)
+    }
+
+    /// Trains the article classifier on a reviewed page.
+    pub fn train(&self, f: &Features, is_article: bool) {
+        if self.disabled {
+            return;
+        }
+        self.model
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .train(f, is_article);
+    }
+
+    /// Article rate of the URL's shape on its site, 0.5 when unknown.
+    pub fn pattern_rate(&self, url: &str) -> f64 {
+        let pattern = url_pattern(url);
+        self.read(&site_of(url), |p| {
+            p.url_patterns.get(&pattern).map(Yield::rate)
+        })
+        .flatten()
+        .unwrap_or(0.5)
+    }
+
+    /// A copy of every profile.
+    pub fn all(&self) -> BTreeMap<String, SiteProfile> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// A copy of one site's profile.
+    pub fn get(&self, site: &str) -> Option<SiteProfile> {
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(site)
+            .cloned()
+    }
+
+    fn update(&self, site: &str, f: impl FnOnce(&mut SiteProfile)) {
+        if self.disabled || site.is_empty() {
+            return;
+        }
+        let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        f(g.entry(site.to_string()).or_default());
+    }
+
+    fn read<R>(&self, site: &str, f: impl FnOnce(&SiteProfile) -> R) -> Option<R> {
+        if self.disabled {
+            return None;
+        }
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        g.get(site).map(f)
+    }
+
+    // ----- fetching -----
+
+    /// Records one fetch; `status` is `None` when it failed.
+    pub fn record_fetch(&self, site: &str, elapsed: Duration, status: Option<u16>) {
+        self.update(site, |p| {
+            p.fetches += 1;
+            let secs = elapsed.as_secs_f64();
+            p.latency_ewma = if p.fetches == 1 {
+                secs
+            } else {
+                0.8 * p.latency_ewma + 0.2 * secs
+            };
+            match status {
+                None => p.fetch_errors += 1,
+                Some(403) | Some(429) => {
+                    p.refusals += 1;
+                    if p.refusals >= 3 && p.refusals * 2 > p.fetches {
+                        p.browser_user_agent = true;
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+
+    /// A timeout fitted to the site's latency: four times its mean plus
+    /// two seconds, between 3 seconds and twice `default`.
+    pub fn fetch_timeout(&self, site: &str, default: Duration) -> Option<Duration> {
+        self.read(site, |p| {
+            (p.fetches >= MIN_SAMPLES).then(|| {
+                let secs =
+                    (p.latency_ewma * 4.0 + 2.0).clamp(3.0, (default.as_secs_f64() * 2.0).max(3.0));
+                Duration::from_secs_f64(secs)
+            })
+        })
+        .flatten()
+    }
+
+    /// True if the site refuses the default User-Agent.
+    pub fn wants_browser_user_agent(&self, site: &str) -> bool {
+        self.read(site, |p| p.browser_user_agent).unwrap_or(false)
+    }
+
+    // ----- discovery and URL filtering -----
+
+    /// Records whether a link from `source` (a category or feed URL) gave a
+    /// valid new article.
+    pub fn record_link(&self, site: &str, source: &str, article_url: &str, valid: bool) {
+        let pattern = url_pattern(article_url);
+        self.update(site, |p| {
+            p.discovery
+                .entry(source.to_string())
+                .or_default()
+                .record(valid);
+            p.url_patterns.entry(pattern).or_default().record(valid);
+        });
+    }
+
+    /// Discovery URLs of `site` ordered best first; those with enough
+    /// tries and almost no valid articles are left out.
+    pub fn rank_sources(&self, site: &str, sources: Vec<String>) -> Vec<String> {
+        let Some(table) = self.read(site, |p| p.discovery.clone()) else {
+            return sources;
+        };
+        let mut scored: Vec<(f64, String)> = sources
+            .into_iter()
+            .filter(|s| table.get(s).is_none_or(|y| y.tries < 20 || y.rate() > 0.05))
+            .map(|s| (table.get(&s).map_or(0.5, Yield::rate), s))
+            .collect();
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        scored.into_iter().map(|(_, s)| s).collect()
+    }
+
+    /// False for URLs whose shape kept giving pages that are not articles.
+    pub fn url_worth_fetching(&self, url: &str) -> bool {
+        let pattern = url_pattern(url);
+        self.read(&site_of(url), |p| {
+            p.url_patterns
+                .get(&pattern)
+                .is_none_or(|y| y.tries < 10 || y.rate() > 0.05)
+        })
+        .unwrap_or(true)
+    }
+
+    // ----- extraction -----
+
+    /// Element signatures that held the text of at least two valid
+    /// articles of the site, most frequent first.
+    pub fn body_hints(&self, site: &str) -> Vec<String> {
+        self.read(site, |p| {
+            let mut v: Vec<(&String, &u64)> =
+                p.body_signatures.iter().filter(|(_, n)| **n >= 2).collect();
+            v.sort_by(|a, b| b.1.cmp(a.1));
+            v.into_iter().take(3).map(|(s, _)| s.clone()).collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// True if the meta image was the top image of nearly every article of
+    /// the site, so downloading images to compare sizes can be skipped.
+    pub fn skip_image_fetch(&self, site: &str) -> bool {
+        self.read(site, |p| {
+            p.meta_image_wins.tries >= MIN_SAMPLES * 2 && p.meta_image_wins.rate() >= 0.9
+        })
+        .unwrap_or(false)
+    }
+
+    /// Feeds back the result of parsing one article.
+    pub fn record_article(&self, o: &ArticleOutcome) {
+        self.update(&site_of(&o.url), |p| {
+            p.articles.record(o.valid);
+            if o.valid {
+                let n = p.articles.hits as f64;
+                p.mean_text_len += (o.text_len as f64 - p.mean_text_len) / n;
+                if let Some(sig) = &o.body_signature {
+                    *p.body_signatures.entry(sig.clone()).or_default() += 1;
+                }
+            }
+            if let Some(won) = o.meta_image_won {
+                p.meta_image_wins.record(won);
+            }
+        });
+    }
+
+    // ----- traversal -----
+
+    /// Orders category pages for a crawl: best yield first, barren ones
+    /// out, at most `limit`. Without history the order is kept.
+    pub fn plan_traversal(&self, site: &str, categories: Vec<String>, limit: usize) -> Vec<String> {
+        let mut v = self.rank_sources(site, categories);
+        v.truncate(limit);
+        v
+    }
+
+    /// Category pages worth a second level of traversal: those whose
+    /// articles were valid at least half of the time over 10 tries.
+    pub fn productive_sources(&self, site: &str) -> Vec<String> {
+        self.read(site, |p| {
+            p.discovery
+                .iter()
+                .filter(|(_, y)| y.tries >= 10 && y.rate() >= 0.5)
+                .map(|(s, _)| s.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    // ----- feedback from people and agents -----
+
+    /// The selector for a field of the site's articles, if one was given or
+    /// learned.
+    pub fn selector(&self, site: &str, field: &str) -> Option<String> {
+        self.read(site, |p| p.selectors.get(field).cloned())
+            .flatten()
+    }
+
+    /// Stores a selector for a field of the site's articles.
+    pub fn set_selector(&self, site: &str, field: &str, selector: &str) {
+        let field = if field == "text" { "body" } else { field };
+        self.update(site, |p| {
+            p.selectors.insert(field.to_string(), selector.to_string());
+        });
+    }
+
+    /// Records whether an extracted field matched a correction.
+    pub fn record_accuracy(&self, site: &str, field: &str, correct: bool) {
+        self.update(site, |p| {
+            p.field_accuracy
+                .entry(field.to_string())
+                .or_default()
+                .record(correct);
+        });
+    }
+
+    /// Applies feedback: the article label goes into the URL shape and
+    /// discovery tables (with the weight of ten observations, as it is
+    /// certain), selectors are stored, and the rating is averaged.
+    pub fn apply_feedback(&self, fb: &Feedback) {
+        let site = site_of(&fb.url);
+        let pattern = url_pattern(&fb.url);
+        self.update(&site, |p| {
+            p.feedback_count += 1;
+            if let Some(is_article) = fb.is_article {
+                let y = p.url_patterns.entry(pattern).or_default();
+                for _ in 0..10 {
+                    y.record(is_article);
+                }
+            }
+            for (field, sel) in &fb.selectors {
+                let field = if field == "text" {
+                    "body"
+                } else {
+                    field.as_str()
+                };
+                if !sel.trim().is_empty() {
+                    p.selectors
+                        .insert(field.to_string(), sel.trim().to_string());
+                }
+            }
+            p.cleaning.merge(&fb.cleaning);
+            if let Some(r) = fb.rating {
+                let r = r.clamp(1, 5) as f64;
+                p.ratings += 1;
+                p.mean_rating += (r - p.mean_rating) / p.ratings as f64;
+            }
+        });
+    }
+
+    /// The cleaning rules of a site.
+    pub fn cleaning(&self, site: &str) -> CleaningRules {
+        self.read(site, |p| p.cleaning.clone()).unwrap_or_default()
+    }
+
+    /// Removes every profile, or one site's.
+    pub fn clear(&self, site: Option<&str>) {
+        let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        match site {
+            Some(s) => {
+                g.remove(s);
+            }
+            None => g.clear(),
+        }
+    }
+
+    // ----- scheduling -----
+
+    /// Records how many valid new articles a crawl of the site found.
+    pub fn record_crawl(&self, site: &str, new_articles: u64) {
+        self.update(site, |p| {
+            p.crawl_yields.push(new_articles);
+            if p.crawl_yields.len() > MAX_CRAWL_HISTORY {
+                p.crawl_yields.remove(0);
+            }
+        });
+    }
+
+    /// The wait before the next crawl of a site: shorter when recent
+    /// crawls found many new articles, longer after empty ones, between
+    /// `min` and `max` and `base` without history.
+    pub fn next_interval(
+        &self,
+        site: &str,
+        base: Duration,
+        min: Duration,
+        max: Duration,
+    ) -> Duration {
+        let recent = self
+            .read(site, |p| {
+                let n = p.crawl_yields.len().min(5);
+                p.crawl_yields[p.crawl_yields.len() - n..].to_vec()
+            })
+            .unwrap_or_default();
+        if recent.is_empty() {
+            return base.clamp(min, max);
+        }
+        let mean = recent.iter().sum::<u64>() as f64 / recent.len() as f64;
+        let empty_streak = recent.iter().rev().take_while(|&&n| n == 0).count() as i32;
+        let factor = if mean >= 1.0 {
+            // About ten new articles per crawl keeps the base interval.
+            (10.0 / mean).clamp(0.25, 1.0)
+        } else {
+            2f64.powi(empty_streak.max(1)).min(16.0)
+        };
+        base.mul_f64(factor).clamp(min, max)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patterns() {
+        assert_eq!(url_pattern("http://a.com/News/x.html"), "/news");
+        assert_eq!(url_pattern("http://a.com/2013/12/17/x"), "/#+date");
+        assert_eq!(site_of("http://www.bbc.co.uk/x"), "bbc.co.uk");
+    }
+
+    #[test]
+    fn fetch_feedback() {
+        let p = Profiles::new();
+        assert!(p.fetch_timeout("a.com", Duration::from_secs(7)).is_none());
+        for _ in 0..5 {
+            p.record_fetch("a.com", Duration::from_millis(500), Some(403));
+        }
+        let t = p.fetch_timeout("a.com", Duration::from_secs(7)).unwrap();
+        assert!((t.as_secs_f64() - 4.0).abs() < 0.01);
+        assert!(p.wants_browser_user_agent("a.com"));
+        assert!(!Profiles::disabled().wants_browser_user_agent("a.com"));
+    }
+
+    #[test]
+    fn discovery_feedback() {
+        let p = Profiles::new();
+        for i in 0..30 {
+            p.record_link(
+                "a.com",
+                "http://a.com/world",
+                &format!("http://a.com/news/{i}"),
+                true,
+            );
+            p.record_link(
+                "a.com",
+                "http://a.com/shop",
+                &format!("http://a.com/shop/{i}"),
+                false,
+            );
+        }
+        let ranked = p.rank_sources(
+            "a.com",
+            vec![
+                "http://a.com/new".into(),
+                "http://a.com/shop".into(),
+                "http://a.com/world".into(),
+            ],
+        );
+        assert_eq!(ranked, vec!["http://a.com/world", "http://a.com/new"]);
+        assert!(!p.url_worth_fetching("http://a.com/shop/99"));
+        assert!(p.url_worth_fetching("http://a.com/news/99"));
+    }
+
+    #[test]
+    fn extraction_feedback() {
+        let p = Profiles::new();
+        for _ in 0..10 {
+            p.record_article(&ArticleOutcome {
+                url: "http://a.com/x".into(),
+                valid: true,
+                text_len: 1000,
+                body_signature: Some("div#story".into()),
+                meta_image_won: Some(true),
+            });
+        }
+        assert_eq!(p.body_hints("a.com"), vec!["div#story"]);
+        assert!(p.skip_image_fetch("a.com"));
+        assert_eq!(p.get("a.com").unwrap().mean_text_len, 1000.0);
+    }
+
+    #[test]
+    fn scheduling_feedback() {
+        let p = Profiles::new();
+        let (b, lo, hi) = (
+            Duration::from_secs(1800),
+            Duration::from_secs(300),
+            Duration::from_secs(6 * 3600),
+        );
+        assert_eq!(p.next_interval("a.com", b, lo, hi), b);
+        p.record_crawl("a.com", 40);
+        assert_eq!(
+            p.next_interval("a.com", b, lo, hi),
+            Duration::from_secs(450)
+        );
+        for _ in 0..5 {
+            p.record_crawl("b.com", 0);
+        }
+        assert_eq!(p.next_interval("b.com", b, lo, hi), hi);
+    }
+
+    #[test]
+    fn human_feedback() {
+        let p = Profiles::new();
+        let mut fb = Feedback {
+            url: "http://a.com/video/1".into(),
+            source: "human:test".into(),
+            is_article: Some(false),
+            rating: Some(2),
+            ..Default::default()
+        };
+        fb.selectors.insert("text".into(), "div.story".into());
+        fb.cleaning.remove_selectors.push("div.share".into());
+        fb.cleaning.remove_selectors.push("p[".into());
+        fb.cleaning
+            .strip_patterns
+            .insert("title".into(), vec![r"\s*-\s*A News$".into(), "(".into()]);
+        for _ in 0..2 {
+            p.apply_feedback(&fb);
+        }
+        assert!(!p.url_worth_fetching("http://a.com/video/2"));
+        assert_eq!(p.selector("a.com", "body").as_deref(), Some("div.story"));
+        let prof = p.get("a.com").unwrap();
+        assert_eq!(prof.feedback_count, 2);
+        assert_eq!(prof.mean_rating, 2.0);
+        let rules = p.cleaning("a.com");
+        assert_eq!(rules.remove_selectors, vec!["div.share"]);
+        assert_eq!(rules.strip_patterns["title"].len(), 1);
+        assert!(!rules.is_empty());
+        p.record_accuracy("a.com", "title", true);
+        assert_eq!(p.get("a.com").unwrap().field_accuracy["title"].hits, 1);
+        p.clear(Some("a.com"));
+        assert!(p.get("a.com").is_none());
+    }
+
+    #[test]
+    fn traversal() {
+        let p = Profiles::new();
+        for i in 0..12 {
+            p.record_link(
+                "a.com",
+                "http://a.com/world",
+                &format!("http://a.com/news/{i}"),
+                true,
+            );
+        }
+        assert_eq!(p.productive_sources("a.com"), vec!["http://a.com/world"]);
+        let plan = p.plan_traversal(
+            "a.com",
+            vec!["http://a.com/x".into(), "http://a.com/world".into()],
+            1,
+        );
+        assert_eq!(plan, vec!["http://a.com/world"]);
+    }
+
+    #[test]
+    fn persists() {
+        let dir = std::env::temp_dir().join(format!("np-prof-{}", std::process::id()));
+        let path = dir.join("p.json");
+        let p = Profiles::open(&path).unwrap();
+        p.record_crawl("a.com", 3);
+        p.train(&Features::default(), false);
+        p.save().unwrap();
+        let q = Profiles::open(&path).unwrap();
+        assert_eq!(q.get("a.com").unwrap().crawl_yields, vec![3]);
+        assert_eq!(q.model().trained, 1);
+        assert_eq!(q.path(), Some(path.as_path()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

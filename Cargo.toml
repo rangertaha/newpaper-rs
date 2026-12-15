@@ -1,0 +1,137 @@
+[package]
+name = "newspaper"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT"
+description = "News article discovery and extraction: title, authors, publish date, text, images, videos, keywords and summary from news sites. A Rust port of newspaper4k."
+authors = ["Rangertaha"]
+readme = "README.md"
+repository = "https://github.com/rangertaha/newpaper-rs"
+documentation = "https://docs.rs/newspaper"
+keywords = ["newspaper", "article", "extraction", "scraping", "nlp"]
+categories = ["command-line-utilities", "text-processing", "web-programming"]
+exclude = ["tests/data/", "scripts/", ".github/", "docs/", "examples/", "packaging/"]
+
+[lib]
+name = "newspaper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "newspaper"
+path = "src/main.rs"
+
+[[bin]]
+name = "newspaperd"
+path = "src/bin/newspaperd.rs"
+required-features = ["daemon"]
+
+[features]
+default = ["db", "daemon"]
+# SQLite storage of articles through sea-orm (`newspaper::db`, `newspaper db`).
+db = ["dep:sea-orm", "dep:tokio"]
+# The newspaperd crawling daemon and its gRPC control interface
+# (`newspaper::daemon`, `newspaper daemon`).
+daemon = [
+    "db", "dep:tonic", "dep:tonic-prost", "dep:prost", "dep:protox", "dep:tonic-prost-build",
+    "tokio/macros", "tokio/rt-multi-thread", "tokio/signal", "tokio/time", "tokio/sync", "tokio/net",
+]
+
+[dependencies]
+flate2 = "1"
+chardetng = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4"
+clap_mangen = "0.3"
+csv = "1"
+encoding_rs = "0.8"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+fancy-regex = "0.16"
+html-escape = "0.2"
+imagesize = "0.14"
+indexmap = "2"
+log = "0.4"
+psl = "2"
+rand = "0.9"
+rayon = "1"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "gzip", "brotli", "deflate"] }
+scraper = "0.24"
+sea-orm = { version = "2", optional = true, default-features = false, features = ["sqlx-sqlite", "runtime-tokio", "macros", "with-chrono", "with-json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.10"
+sha2 = "0.10"
+texting_robots = "0.2"
+thiserror = "2"
+tonic = { version = "0.14", optional = true }
+tonic-prost = { version = "0.14", optional = true }
+prost = { version = "0.14", optional = true }
+tokio = { version = "1", optional = true, features = ["rt"] }
+url = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+protox = { version = "0.10", optional = true }
+tonic-prost-build = { version = "0.14", optional = true }
+
+[dev-dependencies]
+assert_cmd = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[package.metadata.deb]
+maintainer = "Rangertaha"
+copyright = "2026 Rangertaha"
+license-file = ["LICENSE", "0"]
+section = "text"
+priority = "optional"
+depends = ""
+extended-description = """\
+Downloads news articles and extracts the title, authors, publish date, body \
+text, top image, images, videos, meta data, keywords and a summary. It can \
+crawl a news site's home page, categories and RSS feeds for article links, \
+store articles in SQLite, and serve AI agents over MCP. The newspaperd \
+service crawls sites on a schedule. A Rust port of newspaper4k."""
+maintainer-scripts = "packaging/"
+systemd-units = { unit-name = "newspaperd", enable = false, start = false }
+conf-files = ["/etc/default/newspaperd"]
+assets = [
+    ["target/release/newspaper", "usr/bin/", "755"],
+    ["target/release/newspaperd", "usr/bin/", "755"],
+    ["README.md", "usr/share/doc/newspaper/README.md", "644"],
+    ["LICENSE", "usr/share/doc/newspaper/LICENSE", "644"],
+    ["NOTICE", "usr/share/doc/newspaper/NOTICE", "644"],
+    ["GOOSE-LICENSE.txt", "usr/share/doc/newspaper/GOOSE-LICENSE.txt", "644"],
+    ["packaging/newspaperd.default", "etc/default/newspaperd", "644"],
+    ["target/dist/newspaper.1", "usr/share/man/man1/newspaper.1", "644"],
+    ["target/dist/newspaperd.1", "usr/share/man/man1/newspaperd.1", "644"],
+    ["target/dist/newspaper.bash", "usr/share/bash-completion/completions/newspaper", "644"],
+    ["target/dist/_newspaper", "usr/share/zsh/vendor-completions/_newspaper", "644"],
+    ["target/dist/newspaper.fish", "usr/share/fish/vendor_completions.d/newspaper.fish", "644"],
+]
+
+[package.metadata.generate-rpm]
+post_install_script = "systemctl daemon-reload >/dev/null 2>&1 || :"
+post_uninstall_script = "systemctl daemon-reload >/dev/null 2>&1 || :"
+assets = [
+    { source = "target/release/newspaper", dest = "/usr/bin/newspaper", mode = "755" },
+    { source = "target/release/newspaperd", dest = "/usr/bin/newspaperd", mode = "755" },
+    { source = "README.md", dest = "/usr/share/doc/newspaper/README.md", mode = "644", doc = true },
+    { source = "LICENSE", dest = "/usr/share/licenses/newspaper/LICENSE", mode = "644" },
+    { source = "NOTICE", dest = "/usr/share/licenses/newspaper/NOTICE", mode = "644" },
+    { source = "GOOSE-LICENSE.txt", dest = "/usr/share/licenses/newspaper/GOOSE-LICENSE.txt", mode = "644" },
+    { source = "packaging/newspaperd.service", dest = "/usr/lib/systemd/system/newspaperd.service", mode = "644" },
+    { source = "packaging/newspaperd.default", dest = "/etc/default/newspaperd", mode = "644", config = "noreplace" },
+    { source = "target/dist/newspaper.1", dest = "/usr/share/man/man1/newspaper.1", mode = "644", doc = true },
+    { source = "target/dist/newspaperd.1", dest = "/usr/share/man/man1/newspaperd.1", mode = "644", doc = true },
+    { source = "target/dist/newspaper.bash", dest = "/usr/share/bash-completion/completions/newspaper", mode = "644" },
+    { source = "target/dist/_newspaper", dest = "/usr/share/zsh/site-functions/_newspaper", mode = "644" },
+    { source = "target/dist/newspaper.fish", dest = "/usr/share/fish/vendor_completions.d/newspaper.fish", mode = "644" },
+]

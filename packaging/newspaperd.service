@@ -1,0 +1,36 @@
+[Unit]
+Description=newspaperd: crawl news sites and store new articles
+Documentation=man:newspaperd(1) https://github.com/rangertaha/newpaper-rs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=newspaper
+Environment=NEWSPAPER_DB=/var/lib/newspaper/articles.db
+Environment=NEWSPAPER_PROFILES=/var/lib/newspaper/profiles.json
+Environment=NEWSPAPERD_STATE=/var/lib/newspaper/sources.json
+Environment=NEWSPAPERD_LISTEN=127.0.0.1:7171
+Environment=RUST_LOG=info
+EnvironmentFile=-/etc/default/newspaperd
+ExecStart=/usr/bin/newspaperd $NEWSPAPERD_ARGS
+Restart=on-failure
+RestartSec=10s
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

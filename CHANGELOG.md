@@ -1,0 +1,32 @@
+# Changelog
+
+All notable changes to this project are kept here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-15
+
+### Added
+
+- Article download and extraction ported from newspaper4k: title, authors,
+  publish date, body text, top image, images, videos, meta data, tags,
+  keywords and summary, in 40+ languages.
+- News site crawling: home page, categories, RSS feeds and article links,
+  with robots.txt and duplicate detection.
+- A trained two-stage block model for the body text, used when it finds
+  much more text than the heuristic.
+- Per-site profiles learned from every run (fetching, site traversal, URL
+  filtering, body location, images, crawl intervals) and an article
+  classifier.
+- Reviews from people and AI agents: article or not, field corrections,
+  selectors and cleaning rules, which train the engine.
+- SQLite storage of articles with search, a review queue and revisions.
+- The `newspaper` command line tool, compatible with newspaper4k's, with
+  `source`, `db`, `review`, `feedback`, `stats`, `mcp` and `daemon`.
+- An MCP server for AI agents (`newspaper mcp`).
+- `newspaperd`, a crawling service with a gRPC control interface and a
+  systemd unit.
+- Metrics of every stage, as a report or in the Prometheus format.
+- .deb and .rpm packages and release tarballs for x86_64 and aarch64.

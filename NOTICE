@@ -1,0 +1,39 @@
+newspaper is a Rust port of newspaper4k
+(https://github.com/AndyTheFactory/newspaper4k), itself a continuation of
+newspaper (https://github.com/codelucas/newspaper). Its extraction
+algorithms, stopword lists, popular source list, user agent list and test
+pages come from that project:
+
+  Copyright (c) 2013 Lucas Ou-Yang
+  Copyright (c) 2023 Andrei Paraschiv
+
+released under the MIT License:
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of this software and associated documentation files (the
+  "Software"), to deal in the Software without restriction, including
+  without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to permit
+  persons to whom the Software is furnished to do so, subject to the
+  following conditions:
+
+  The above copyright notice and this permission notice shall be included
+  in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+  NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+  DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+  OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+  USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+The body text scoring in newspaper descends from Goose
+(https://github.com/GravityLabs/goose), under the Apache License 2.0; see
+GOOSE-LICENSE.txt.
+
+The shipped block model (resources/model/blocks.json) was trained on the
+ScrapingHub article extraction benchmark
+(https://github.com/scrapinghub/article-extraction-benchmark) and the
+newspaper4k article extraction dataset
+(https://github.com/AndyTheFactory/article-extraction-dataset).

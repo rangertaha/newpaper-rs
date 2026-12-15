@@ -1,0 +1,223 @@
+//! Authors, from JSON-LD and from byline elements and meta tags.
+
+use std::sync::LazyLock;
+
+use indexmap::IndexMap;
+use regex::Regex;
+use serde_json::Value;
+
+use crate::dom::{Document, NodeId};
+use crate::parsers;
+
+const AUTHOR_ATTRS: &[&str] = &["name", "rel", "itemprop", "class", "id", "property"];
+const AUTHOR_VALS: &[&str] = &[
+    "author",
+    "byline",
+    "dc.creator",
+    "byl",
+    "article:author",
+    "article:author_name",
+    "story-byline",
+    "article-author",
+    "parsely-author",
+    "sailthru.author",
+    "citation_author",
+];
+const AUTHOR_STOP_WORDS: &[&str] = &[
+    "By",
+    "Reuters",
+    "IANS",
+    "AP",
+    "AFP",
+    "PTI",
+    "IANS",
+    "ANI",
+    "DPA",
+    "Senior Reporter",
+    "Reporter",
+    "Writer",
+    "Opinion Writer",
+];
+
+static STOPWORDS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    let alts: Vec<String> = AUTHOR_STOP_WORDS.iter().map(|w| regex::escape(w)).collect();
+    Regex::new(&format!(r"(?i)\b({})\b", alts.join("|"))).unwrap()
+});
+static TAGS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^<]+?>").unwrap());
+static WS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new("[\n\t\r\u{a0}]").unwrap());
+static BY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)\b(by|from)[:\s](.*)").unwrap());
+static SPLIT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[·,|]|\sand\s|\set\s|\sund\s|/").unwrap());
+static WORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").unwrap());
+
+/// Names in a byline such as "By Jane Doe and John Smith, Reuters".
+fn parse_byline(s: &str) -> Vec<String> {
+    let s = TAGS_RE.replace_all(s, "");
+    let s = WS_RE.replace_all(&s, " ");
+    let s = match BY_RE.captures(&s) {
+        Some(c) => c[2].to_string(),
+        None => s.to_string(),
+    };
+    SPLIT_RE
+        .split(s.trim())
+        .filter(|t| !t.chars().any(|c| c.is_ascii_digit()))
+        .map(|t| t.trim().to_string())
+        .filter(|t| {
+            let n = WORD_RE.find_iter(t).count();
+            n > 1 && n < 5
+        })
+        .collect()
+}
+
+fn names_from_ld(v: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    match v {
+        Value::Object(o) => match o.get("name") {
+            Some(Value::String(s)) => out.push(s.clone()),
+            Some(Value::Array(a)) => {
+                out.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string)))
+            }
+            _ => {}
+        },
+        Value::Array(a) => {
+            for item in a {
+                match item {
+                    Value::Object(o) => match o.get("name") {
+                        Some(Value::String(s)) => out.push(s.clone()),
+                        Some(Value::Object(n)) => {
+                            if let Some(s) = n.get("name").and_then(Value::as_str) {
+                                out.push(s.to_string());
+                            }
+                        }
+                        _ => {}
+                    },
+                    Value::String(s) => out.push(s.clone()),
+                    _ => {}
+                }
+            }
+        }
+        Value::String(s) => out.push(s.clone()),
+        _ => {}
+    }
+    out
+}
+
+/// Text of an element without its scripts, styles and `<time>` tags.
+fn element_text(doc: &Document, node: NodeId) -> String {
+    if matches!(doc.tag(node), "script" | "style" | "time") {
+        return String::new();
+    }
+    let (mut copy, n) = doc.extract(node);
+    for tag in ["script", "style", "time"] {
+        for el in copy.find_all(n, tag) {
+            copy.remove_with_tail(el);
+        }
+    }
+    copy.text(n)
+}
+
+/// The authors of the article in `doc`, without duplicates.
+pub fn extract(doc: &Document) -> Vec<String> {
+    let mut authors: Vec<String> = Vec::new();
+    for obj in parsers::get_ld_json_objects(doc, doc.root()) {
+        if let Some(graph) = obj.get("@graph") {
+            for item in graph.as_array().into_iter().flatten() {
+                if !item.is_object() {
+                    continue;
+                }
+                if item.get("@type").and_then(Value::as_str) == Some("Person") {
+                    authors.push(
+                        item.get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    );
+                }
+                if let Some(a) = item.get("author") {
+                    authors.extend(names_from_ld(a));
+                }
+            }
+        } else if let Some(a) = obj.get("author") {
+            authors.extend(names_from_ld(a));
+        }
+    }
+    let mut authors: Vec<String> = authors
+        .into_iter()
+        .filter(|a| !a.is_empty())
+        .map(|a| WS_RE.replace_all(&a, " ").to_string())
+        .collect();
+
+    let mut matches: Vec<(NodeId, String)> = Vec::new();
+    for attr in AUTHOR_ATTRS {
+        for val in AUTHOR_VALS {
+            for n in parsers::by_attribs(doc, doc.root(), &[(attr, val)]) {
+                matches.push((n, doc.path(n)));
+            }
+        }
+    }
+    // Keep the outermost of nested matches.
+    matches.sort_by(|a, b| b.1.cmp(&a.1));
+    let mut reduced: Vec<(NodeId, String)> = Vec::new();
+    for m in matches {
+        if reduced.last().is_none_or(|r| !r.1.starts_with(&m.1)) {
+            reduced.push(m);
+        }
+    }
+    reduced.sort_by(|a, b| a.1.cmp(&b.1));
+    for (node, _) in reduced {
+        let content = if doc.tag(node) == "meta" {
+            doc.attr(node, "content").unwrap_or("").to_string()
+        } else {
+            element_text(doc, node)
+        };
+        if !content.is_empty() {
+            authors.extend(parse_byline(&content));
+        }
+    }
+
+    let mut unique: IndexMap<String, String> = IndexMap::new();
+    for a in authors {
+        let a = STOPWORDS_RE.replace_all(&a, "");
+        let a = a.trim_matches(|c| " .,-/".contains(c)).trim().to_string();
+        if !a.is_empty() {
+            // The last spelling wins, at the position of the first.
+            unique.insert(a.to_lowercase(), a);
+        }
+    }
+    unique.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bylines() {
+        assert_eq!(
+            parse_byline("By Jane Doe and John Smith, Reuters"),
+            vec!["Jane Doe", "John Smith"]
+        );
+        assert!(parse_byline("Updated 10:30 AM").is_empty());
+    }
+
+    #[test]
+    fn from_ld_json_and_meta() {
+        let doc = Document::parse(
+            r#"<head><script type="application/ld+json">{"author":[{"name":"Ann Lee"},"Bob Ray"]}</script>
+            <meta name="author" content="Carl Dee"></head>
+            <body><span class="byline">By Dana Fox and ann lee</span></body>"#,
+        );
+        assert_eq!(
+            extract(&doc),
+            vec!["ann lee", "Bob Ray", "Dana Fox", "Carl Dee"]
+        );
+    }
+
+    #[test]
+    fn null_ld_entries() {
+        let doc = Document::parse(
+            r#"<script type="application/ld+json">{"@graph":[null,{"@type":"Person","name":"Eve Moe"}]}</script>"#,
+        );
+        assert_eq!(extract(&doc), vec!["Eve Moe"]);
+    }
+}

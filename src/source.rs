@@ -1,0 +1,747 @@
+//! A news site: its home page, category pages, feeds and articles.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::LazyLock;
+use std::time::{Duration, SystemTime};
+
+use rayon::prelude::*;
+use regex::Regex;
+use sha1::{Digest, Sha1};
+use sha2::Sha256;
+
+use crate::article::Article;
+use crate::config::Config;
+use crate::dom::Document;
+use crate::error::{Error, Result};
+use crate::extractors::{self, categories, metadata};
+use crate::feedback::site_of;
+use crate::metrics;
+use crate::network::{self, FetchResponse};
+use crate::urls;
+
+/// Most category pages visited per build.
+pub const MAX_CATEGORIES: usize = 100;
+/// Extra category pages found below productive ones.
+const MAX_DEEPER_CATEGORIES: usize = 20;
+const CATEGORY_CACHE_SECONDS: u64 = 86_400;
+
+/// A category (section) page of a site.
+#[derive(Debug, Clone)]
+pub struct Category {
+    pub url: String,
+    pub html: Option<String>,
+    pub doc: Option<Document>,
+}
+
+impl Category {
+    pub fn new(url: &str) -> Self {
+        Category {
+            url: url.to_string(),
+            html: None,
+            doc: None,
+        }
+    }
+}
+
+/// An RSS or Atom feed of a site.
+#[derive(Debug, Clone)]
+pub struct Feed {
+    pub url: String,
+    pub rss: Option<String>,
+    pub title: Option<String>,
+}
+
+/// Where newspaper keeps its caches: the memo of seen article URLs and
+/// category lists.
+pub fn data_dir() -> PathBuf {
+    std::env::temp_dir().join(".newspaper_scraper")
+}
+
+fn domain_to_filename(domain: &str) -> String {
+    let f = domain.replace('/', "-");
+    format!("{}.txt", f.trim_end_matches('-'))
+}
+
+/// A news site.
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub config: Config,
+    pub url: String,
+    pub domain: String,
+    pub scheme: String,
+    pub categories: Vec<Category>,
+    pub feeds: Vec<Feed>,
+    pub articles: Vec<Article>,
+    pub html: String,
+    pub doc: Option<Document>,
+    pub brand: String,
+    pub description: String,
+    pub favicon: String,
+    /// CSS selector of "read more" links on the articles.
+    pub read_more_link: String,
+    pub is_parsed: bool,
+    pub is_downloaded: bool,
+    robots: Option<std::sync::Arc<texting_robots::Robot>>,
+}
+
+impl Source {
+    /// A site at `url` (http or https).
+    pub fn new(url: &str, config: Config) -> Result<Self> {
+        if !url.contains("://") || !url.starts_with("http") {
+            return Err(Error::Url(url.to_string()));
+        }
+        let url = urls::prepare_url(url, None);
+        Ok(Source {
+            domain: urls::get_domain(&url),
+            scheme: urls::get_scheme(&url),
+            brand: urls::tld_extract(&url).domain,
+            url,
+            config,
+            categories: Vec::new(),
+            feeds: Vec::new(),
+            articles: Vec::new(),
+            html: String::new(),
+            doc: None,
+            description: String::new(),
+            favicon: String::new(),
+            read_more_link: String::new(),
+            is_parsed: false,
+            is_downloaded: false,
+            robots: None,
+        })
+    }
+
+    /// The site key for profiles and metrics.
+    pub fn site(&self) -> String {
+        site_of(&self.url)
+    }
+
+    /// Downloads the home page, categories and feeds, and lists the
+    /// articles (without downloading them). `input_html` is used as the
+    /// home page when given. With `only_homepage`, only links on the home
+    /// page are used; with `only_in_path`, only articles below the
+    /// source's path are kept.
+    pub fn build(
+        &mut self,
+        input_html: Option<&str>,
+        only_homepage: bool,
+        only_in_path: bool,
+    ) -> Result<()> {
+        let _t = metrics::Timer::new("source.build");
+        self.init_robots();
+        match input_html {
+            Some(h) => self.html = h.to_string(),
+            None => self.download()?,
+        }
+        self.parse();
+        if only_homepage {
+            self.categories = vec![Category {
+                url: self.url.clone(),
+                html: Some(self.html.clone()),
+                doc: self.doc.clone(),
+            }];
+        } else {
+            self.set_categories();
+            self.download_categories();
+            self.traverse_deeper();
+        }
+        self.parse_categories();
+        if !only_homepage {
+            self.set_feeds();
+            self.download_feeds();
+        }
+        self.generate_articles(5000, only_in_path);
+        metrics::add("source.articles_found", self.articles.len() as u64);
+        Ok(())
+    }
+
+    fn init_robots(&mut self) {
+        if !self.config.honor_robots_txt || self.robots.is_some() {
+            return;
+        }
+        let url = format!("{}://{}/robots.txt", self.scheme, self.domain);
+        match network::fetch(&network::FetchRequest::get(&url), &self.config) {
+            Ok(r) if r.status < 400 => {
+                let agent = self.config.user_agent().unwrap_or("newspaper").to_string();
+                match texting_robots::Robot::new(&agent, &r.body) {
+                    Ok(robot) => self.robots = Some(std::sync::Arc::new(robot)),
+                    Err(e) => log::warn!("bad robots.txt at {url}: {e}"),
+                }
+            }
+            Ok(r) => log::warn!("no robots.txt at {url} (status {})", r.status),
+            Err(e) => log::warn!("failed to fetch robots.txt from {url}: {e}"),
+        }
+    }
+
+    /// True unless robots.txt forbids `url`.
+    pub fn allowed(&self, url: &str) -> bool {
+        match &self.robots {
+            Some(r) => {
+                let ok = r.allowed(url);
+                if !ok {
+                    metrics::incr("source.robots_blocked");
+                    log::warn!("blocked by robots.txt: {url}");
+                }
+                ok
+            }
+            None => true,
+        }
+    }
+
+    /// Downloads `urls` that robots.txt allows; others give `None`.
+    fn fetch_all(&self, urls: &[String]) -> Vec<Option<FetchResponse>> {
+        let allowed: Vec<bool> = urls.iter().map(|u| self.allowed(u)).collect();
+        let to_get: Vec<String> = urls
+            .iter()
+            .zip(&allowed)
+            .filter(|(_, a)| **a)
+            .map(|(u, _)| u.clone())
+            .collect();
+        let mut got = network::multithread_request(&to_get, &self.config).into_iter();
+        allowed
+            .into_iter()
+            .map(|a| if a { got.next().flatten() } else { None })
+            .collect()
+    }
+
+    pub fn download(&mut self) -> Result<()> {
+        if !self.allowed(&self.url) {
+            return Err(Error::Robots(self.url.clone()));
+        }
+        self.html = network::get_html(&self.url, &self.config)?;
+        self.is_downloaded = true;
+        Ok(())
+    }
+
+    /// Parses the home page and reads its description and favicon.
+    pub fn parse(&mut self) {
+        let doc = Document::parse(&self.html);
+        self.description = metadata::meta_field(&doc, &["description", "og:description"]);
+        let m = metadata::extract(&self.url, &doc);
+        if self.description.is_empty() {
+            self.description = m.description;
+        }
+        self.favicon = doc
+            .descendants(doc.root())
+            .find(|&n| {
+                doc.tag(n) == "link" && doc.attr(n, "rel").is_some_and(|r| r.contains("icon"))
+            })
+            .and_then(|n| doc.attr(n, "href"))
+            .map(|h| urls::urljoin_if_valid(&self.url, h))
+            .unwrap_or_default();
+        self.doc = Some(doc);
+        self.is_parsed = true;
+    }
+
+    fn category_cache_file(&self) -> PathBuf {
+        let mut h = Sha1::new();
+        h.update(self.domain.as_bytes());
+        let name: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        data_dir().join("category_cache").join(name)
+    }
+
+    fn category_urls_cached(&self) -> Vec<String> {
+        let file = self.category_cache_file();
+        if !self.config.disable_category_cache
+            && let Ok(meta) = std::fs::metadata(&file)
+            && let Ok(modified) = meta.modified()
+            && SystemTime::now()
+                .duration_since(modified)
+                .unwrap_or(Duration::MAX)
+                < Duration::from_secs(CATEGORY_CACHE_SECONDS)
+            && let Ok(b) = std::fs::read(&file)
+            && let Ok(v) = serde_json::from_slice::<Vec<String>>(&b)
+        {
+            metrics::incr("source.category_cache_hit");
+            return v;
+        }
+        let v = match &self.doc {
+            Some(doc) => categories::extract(&self.url, doc),
+            None => Vec::new(),
+        };
+        if !self.config.disable_category_cache {
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&file, serde_json::to_vec(&v).unwrap_or_default());
+        }
+        v
+    }
+
+    /// Finds the category pages, ordered and limited by what the site
+    /// profile learned about their yield.
+    pub fn set_categories(&mut self) {
+        let urls: Vec<String> = self
+            .category_urls_cached()
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let planned = self
+            .config
+            .profiles
+            .plan_traversal(&self.site(), urls, MAX_CATEGORIES);
+        self.categories = planned.iter().map(|u| Category::new(u)).collect();
+    }
+
+    pub fn download_categories(&mut self) {
+        let urls = self.category_urls();
+        let responses = self.fetch_all(&urls);
+        for (resp, cat) in responses.into_iter().zip(self.categories.iter_mut()) {
+            if let Some(r) = resp {
+                cat.html = network::response_html(&r, &self.config);
+            }
+        }
+        self.categories
+            .retain(|c| c.html.as_deref().is_some_and(|h| !h.is_empty()));
+    }
+
+    /// Follows category links found on the category pages that gave many
+    /// valid articles before.
+    fn traverse_deeper(&mut self) {
+        let productive: BTreeSet<String> = self
+            .config
+            .profiles
+            .productive_sources(&self.site())
+            .into_iter()
+            .collect();
+        if productive.is_empty() {
+            return;
+        }
+        let known: BTreeSet<String> = self.categories.iter().map(|c| c.url.clone()).collect();
+        let mut deeper = BTreeSet::new();
+        for c in &self.categories {
+            if !productive.contains(&c.url) {
+                continue;
+            }
+            if let Some(h) = &c.html {
+                let doc = Document::parse(h);
+                for u in categories::extract(&c.url, &doc) {
+                    if !known.contains(&u) && urls::get_domain(&u) == self.domain {
+                        deeper.insert(u);
+                    }
+                }
+            }
+        }
+        let deeper: Vec<String> = self.config.profiles.plan_traversal(
+            &self.site(),
+            deeper.into_iter().collect(),
+            MAX_DEEPER_CATEGORIES,
+        );
+        if deeper.is_empty() {
+            return;
+        }
+        metrics::add("source.deeper_categories", deeper.len() as u64);
+        for (resp, u) in self.fetch_all(&deeper).into_iter().zip(&deeper) {
+            if let Some(h) = resp.and_then(|r| network::response_html(&r, &self.config))
+                && !h.is_empty()
+            {
+                self.categories.push(Category {
+                    url: u.clone(),
+                    html: Some(h),
+                    doc: None,
+                });
+            }
+        }
+    }
+
+    pub fn parse_categories(&mut self) {
+        for c in &mut self.categories {
+            if c.doc.is_none()
+                && let Some(h) = &c.html
+            {
+                c.doc = Some(Document::parse(h));
+            }
+        }
+        self.categories.retain(|c| c.doc.is_some());
+    }
+
+    /// Finds feed URLs on the home and category pages and at common feed
+    /// paths (`/feed`, `/rss`...).
+    pub fn set_feeds(&mut self) {
+        let suffixes = ["/feed", "/feeds", "/rss"];
+        let mut candidates: Vec<String> = suffixes
+            .iter()
+            .map(|s| urls::urljoin(&self.url, s))
+            .collect();
+        let split = urls::split(&self.url, true);
+        if matches!(split.netloc.as_str(), "medium.com" | "www.medium.com")
+            && split.path.starts_with("/@")
+        {
+            let user = split.path.split('/').nth(1).unwrap_or("");
+            candidates.push(format!("{}://{}/feed/{user}", split.scheme, split.netloc));
+        }
+        for c in &self.categories {
+            let last = c.url.split('/').rfind(|x| !x.is_empty()).unwrap_or("");
+            if last.contains('.') && c.url != self.url {
+                continue;
+            }
+            for s in suffixes {
+                candidates.push(format!("{}{s}", c.url.trim_end_matches('/')));
+            }
+        }
+        let candidates: Vec<String> = candidates
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut docs: Vec<Document> = Vec::new();
+        for r in self.fetch_all(&candidates).into_iter().flatten() {
+            if r.status <= 299 {
+                docs.push(Document::parse(&r.text()));
+            }
+        }
+        let mut refs: Vec<&Document> = self
+            .categories
+            .iter()
+            .filter_map(|c| c.doc.as_ref())
+            .collect();
+        refs.extend(docs.iter());
+        if let Some(d) = &self.doc {
+            refs.push(d);
+        }
+        self.feeds = extractors::feed_urls(&self.url, &refs)
+            .into_iter()
+            .map(|url| Feed {
+                url,
+                rss: None,
+                title: None,
+            })
+            .collect();
+    }
+
+    pub fn download_feeds(&mut self) {
+        let urls = self.feed_urls();
+        for (resp, feed) in self.fetch_all(&urls).into_iter().zip(self.feeds.iter_mut()) {
+            if let Some(r) = resp {
+                feed.rss = network::response_html(&r, &self.config);
+            }
+        }
+        self.feeds
+            .retain(|f| f.rss.as_deref().is_some_and(|r| !r.is_empty()));
+        for f in &mut self.feeds {
+            let doc = Document::parse(f.rss.as_deref().unwrap_or(""));
+            f.title = doc
+                .find_all(doc.root(), "title")
+                .into_iter()
+                .map(|t| doc.text(t))
+                .find(|t| !t.is_empty())
+                .or_else(|| Some(self.brand.clone()));
+        }
+    }
+
+    fn memorize(&self, articles: Vec<Article>) -> Vec<Article> {
+        if articles.is_empty() || !self.config.memorize_articles {
+            return articles;
+        }
+        let file = data_dir()
+            .join("memoized")
+            .join(domain_to_filename(&self.domain));
+        let mut seen: Vec<String> = std::fs::read_to_string(&file)
+            .map(|s| {
+                s.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let known: BTreeSet<String> = seen.iter().cloned().collect();
+        let mut fresh = Vec::new();
+        let mut added = BTreeSet::new();
+        for a in articles {
+            if !known.contains(&a.url) && added.insert(a.url.clone()) {
+                seen.push(a.url.clone());
+                fresh.push(a);
+            }
+        }
+        seen.truncate(self.config.max_file_memo);
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&file, seen.join("\n") + "\n");
+        fresh
+    }
+
+    /// Forgets the article URLs seen by earlier builds of this site.
+    pub fn clean_memo_cache(&self) {
+        let file = data_dir()
+            .join("memoized")
+            .join(domain_to_filename(&self.domain));
+        let _ = std::fs::remove_file(file);
+    }
+
+    fn new_article(&self, url: &str, from: &str, title: &str) -> Option<Article> {
+        let mut a =
+            Article::with_source(url, from, title, &self.read_more_link, self.config.clone())
+                .ok()?;
+        a.discovered_from = Some(from.to_string());
+        Some(a)
+    }
+
+    fn worth(&self, url: &str) -> bool {
+        if !urls::valid_url(url) {
+            return false;
+        }
+        if !self.config.profiles.url_worth_fetching(url) {
+            metrics::incr("source.url_skipped_by_profile");
+            return false;
+        }
+        true
+    }
+
+    /// Articles linked from the feeds.
+    pub fn feeds_to_articles(&self) -> Vec<Article> {
+        static TAGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^<]+?>").unwrap());
+        static URL: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+                r"https?://(?:[a-zA-Z]|[0-9]|[$-_@.&+]|[!*\(\),]|(?:%[0-9a-fA-F][0-9a-fA-F]))+",
+            )
+            .unwrap()
+        });
+        let mut out = Vec::new();
+        for f in &self.feeds {
+            let text = TAGS.replace_all(f.rss.as_deref().unwrap_or(""), " ");
+            let list: Vec<Article> = URL
+                .find_iter(&text)
+                .map(|m| m.as_str().trim().to_string())
+                .filter(|u| self.worth(u))
+                .filter_map(|u| self.new_article(&u, &f.url, ""))
+                .collect();
+            out.extend(self.memorize(list));
+        }
+        out
+    }
+
+    /// Articles linked from the category pages, with the link text as
+    /// provisional title.
+    pub fn categories_to_articles(&self) -> Vec<Article> {
+        let mut out = Vec::new();
+        for c in &self.categories {
+            let Some(doc) = &c.doc else { continue };
+            let list: Vec<Article> = doc
+                .find_all(doc.root(), "a")
+                .into_iter()
+                .filter_map(|a| {
+                    let href = doc.attr(a, "href")?;
+                    let url = if urls::is_abs_url(href) {
+                        href.to_string()
+                    } else {
+                        urls::urljoin_if_valid(&self.url, href)
+                    };
+                    Some((url, doc.leading_text(a).unwrap_or("").trim().to_string()))
+                })
+                .filter(|(u, _)| self.worth(u))
+                .filter_map(|(u, t)| self.new_article(&u, &c.url, &t))
+                .collect();
+            out.extend(self.memorize(list));
+        }
+        out
+    }
+
+    /// Lists the articles of the categories and feeds, without duplicates.
+    pub fn generate_articles(&mut self, limit: usize, only_in_path: bool) {
+        let mut all = self.feeds_to_articles();
+        all.extend(self.categories_to_articles());
+        let mut seen_url = BTreeSet::new();
+        let mut seen_norm = BTreeSet::new();
+        let mut articles: Vec<Article> = all
+            .into_iter()
+            .filter(|a| seen_url.insert(a.url.clone()))
+            .filter(|a| seen_norm.insert(urls::normalize_url(&a.url)))
+            .collect();
+        if only_in_path {
+            let path_of = |u: &str| {
+                let p = urls::split(u, false).path;
+                let mut chunks: Vec<&str> = p.split('/').filter(|x| !x.is_empty()).collect();
+                if chunks
+                    .last()
+                    .is_some_and(|l| l.ends_with(".html") || l.ends_with(".php"))
+                {
+                    chunks.pop();
+                }
+                chunks.join("/")
+            };
+            let base = format!("{}/", path_of(&self.url));
+            let domain = self.domain.clone();
+            articles.retain(|a| {
+                urls::get_domain(&a.url) == domain && path_of(&a.url).starts_with(&base)
+            });
+        }
+        articles.truncate(limit);
+        self.articles = articles;
+    }
+
+    /// Downloads every article.
+    pub fn download_articles(&mut self) -> &mut Vec<Article> {
+        let urls = self.article_urls();
+        let responses = self.fetch_all(&urls);
+        let mut failed = 0;
+        for (resp, a) in responses.into_iter().zip(self.articles.iter_mut()) {
+            match resp.and_then(|r| network::response_html(&r, &a.config).map(|h| (h, r.history))) {
+                Some((html, history)) => {
+                    a.history = history;
+                    a.download_html(&html);
+                }
+                None => {
+                    failed += 1;
+                    a.download_html("");
+                }
+            }
+        }
+        if failed > 0 {
+            log::warn!("{failed} articles failed to download");
+            metrics::add("source.article_download_failed", failed);
+        }
+        self.is_downloaded = true;
+        &mut self.articles
+    }
+
+    fn fingerprint(a: &Article) -> String {
+        static NONWORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\w\s]").unwrap());
+        static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(" +").unwrap());
+        let c = format!("{}{}", a.title, a.text).replace(['\t', '\u{a0}'], " ");
+        let c = SPACES.replace_all(&c, " ");
+        let c = NONWORD.replace_all(&c, "").to_lowercase();
+        let mut h = Sha256::new();
+        h.update(c.as_bytes());
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Parses the downloaded articles in parallel, keeps the valid ones
+    /// without duplicate content, and feeds back which category pages and
+    /// URL shapes gave valid articles.
+    pub fn parse_articles(&mut self) {
+        let _t = metrics::Timer::new("source.parse_articles");
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(self.config.number_threads.max(1))
+            .build();
+        let work = |articles: &mut Vec<Article>| {
+            articles.par_iter_mut().for_each(|a| {
+                if let Err(e) = a.parse() {
+                    log::debug!("parse failed for {}: {e}", a.url);
+                }
+            })
+        };
+        match pool {
+            Ok(p) => p.install(|| work(&mut self.articles)),
+            Err(_) => work(&mut self.articles),
+        }
+        let site = self.site();
+        let mut seen: HashMap<String, String> = HashMap::new();
+        let mut kept = Vec::new();
+        for a in std::mem::take(&mut self.articles) {
+            let valid = a.is_parsed && a.is_valid_body().unwrap_or(false);
+            if let Some(from) = &a.discovered_from {
+                self.config.profiles.record_link(&site, from, &a.url, valid);
+            }
+            if !valid {
+                continue;
+            }
+            let fp = Self::fingerprint(&a);
+            if seen.contains_key(&fp) {
+                metrics::incr("source.duplicate_content");
+                continue;
+            }
+            seen.insert(fp, a.url.clone());
+            kept.push(a);
+        }
+        self.config.profiles.record_crawl(&site, kept.len() as u64);
+        self.articles = kept;
+        self.is_parsed = true;
+    }
+
+    pub fn size(&self) -> usize {
+        self.articles.len()
+    }
+
+    pub fn category_urls(&self) -> Vec<String> {
+        self.categories.iter().map(|c| c.url.clone()).collect()
+    }
+
+    pub fn feed_urls(&self) -> Vec<String> {
+        self.feeds.iter().map(|f| f.url.clone()).collect()
+    }
+
+    pub fn article_urls(&self) -> Vec<String> {
+        self.articles.iter().map(|a| a.url.clone()).collect()
+    }
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let desc: String = self.description.chars().take(50).collect();
+        writeln!(
+            f,
+            "Source (\n\turl={}\n\tbrand={}\n\tdomain={}\n\tlen(articles)={}\n\tdescription={desc}\n)",
+            self.url,
+            self.brand,
+            self.domain,
+            self.articles.len()
+        )?;
+        writeln!(f, "10 sample articles:")?;
+        for a in self.articles.iter().take(10) {
+            writeln!(f, "{a}\n{}", "=".repeat(40))?;
+        }
+        writeln!(f, "category_urls:\n{:?}", self.category_urls())?;
+        write!(f, "feed_urls:\n{:?}", self.feed_urls())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOME: &str = r#"<html><head><meta name="description" content="All the news">
+        <link rel="alternate" type="application/rss+xml" href="/rss.xml"></head><body>
+        <a href="/world">World</a>
+        <a href="/2024/01/02/world/big-story.html">Big story</a>
+        <a href="https://news.example.com/2024/01/03/politics/vote-count-continues-in-the-state.html">Vote</a>
+        <a href="/about">About</a></body></html>"#;
+
+    fn offline_config() -> Config {
+        let mut c = Config::new();
+        c.memorize_articles = false;
+        c.disable_category_cache = true;
+        c.number_threads = 2;
+        c
+    }
+
+    #[test]
+    fn rejects_bad_urls() {
+        assert!(Source::new("example.com", Config::new()).is_err());
+        assert!(Source::new("ftp://example.com", Config::new()).is_err());
+    }
+
+    #[test]
+    fn homepage_only_build() {
+        let mut s = Source::new("https://news.example.com", offline_config()).unwrap();
+        s.build(Some(HOME), true, false).unwrap();
+        assert_eq!(s.description, "All the news");
+        assert_eq!(s.brand, "example");
+        assert_eq!(
+            s.article_urls(),
+            vec![
+                "https://news.example.com/2024/01/02/world/big-story.html",
+                "https://news.example.com/2024/01/03/politics/vote-count-continues-in-the-state.html",
+            ]
+        );
+        assert_eq!(s.articles[0].title, "Big story");
+        assert!(s.to_string().contains("news.example.com"));
+    }
+
+    #[test]
+    fn fingerprints_ignore_punctuation() {
+        let mut a = Article::new("http://a.com/x").unwrap();
+        a.title = "Hello, World".into();
+        let mut b = a.clone();
+        b.title = "hello world".into();
+        assert_eq!(Source::fingerprint(&a), Source::fingerprint(&b));
+    }
+
+    #[test]
+    fn filenames() {
+        assert_eq!(domain_to_filename("cnn.com/"), "cnn.com.txt");
+    }
+}

@@ -1,0 +1,255 @@
+# newspaper
+
+[![Build](https://github.com/rangertaha/newpaper-rs/actions/workflows/release.yml/badge.svg)](https://github.com/rangertaha/newpaper-rs/actions/workflows/release.yml)
+[![Release](https://img.shields.io/github/v/release/rangertaha/newpaper-rs)](https://github.com/rangertaha/newpaper-rs/releases/latest)
+[![crates.io](https://img.shields.io/crates/v/newspaper.svg)](https://crates.io/crates/newspaper)
+[![docs.rs](https://img.shields.io/docsrs/newspaper)](https://docs.rs/newspaper)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Rust 1.94+](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](https://www.rust-lang.org)
+
+News article discovery and extraction in Rust: the title, authors, publish
+date, body text, top image, images, videos, meta data, keywords and a
+summary of a news article, and the article links of a news site's home
+page, sections and RSS feeds. It is a port of the Python
+[newspaper4k](https://github.com/AndyTheFactory/newspaper4k) that keeps its
+command line and its JSON output, and adds:
+
+* a trained block model next to newspaper4k's heuristic, which extracts
+  more of the article text on sites it has not seen (see
+  [Benchmark](#benchmark))
+* learning from every run: fetch timings, which sections and feeds of a
+  site yield articles, URL shapes that are not articles, body locations,
+  image fetches and crawl frequency are kept per site and used on the next
+  run
+* reviews by people or AI agents: whether a page is an article, corrections
+  to its title, description, authors, date or text, CSS selectors and
+  cleaning rules for a site. They train the classifier, fix the stored
+  article with a revision history, and change how the site is parsed
+* storage of articles in SQLite (sea-orm), with search and a review queue
+* `newspaper mcp`, a Model Context Protocol server for AI agents
+* `newspaperd`, a systemd service that crawls sites on an adaptive
+  schedule, controlled with `newspaper daemon` over gRPC
+* a pluggable pipeline: add, replace or remove extraction steps, and bring
+  your own HTTP fetcher
+
+## Requirements
+
+* Linux (other Unix systems should work but are not tested)
+* [Rust](https://www.rust-lang.org/tools/install) 1.94 or newer (edition
+  2024) to build it; the repository pins 1.95 in `rust-toolchain.toml`
+
+## Installation
+
+Download the `.deb`, `.rpm` or tarball for x86_64 or aarch64 from the
+[Releases](https://github.com/rangertaha/newpaper-rs/releases) page. They
+hold static `newspaper` and `newspaperd` binaries, the man pages, bash, zsh
+and fish completions and the systemd unit.
+
+```bash
+sudo dpkg -i newspaper_0.1.0-1_amd64.deb      # or _arm64.deb
+sudo rpm -i newspaper-0.1.0-1.x86_64.rpm      # or .aarch64.rpm
+```
+
+With Cargo:
+
+```bash
+cargo install newspaper
+```
+
+From source:
+
+```bash
+git clone https://github.com/rangertaha/newpaper-rs
+cd newpaper-rs
+make build        # target/release/newspaper and newspaperd
+make install      # into ~/.local/bin
+```
+
+## Usage
+
+One article, as JSON:
+
+```bash
+newspaper -u https://www.example.com/2024/05/01/some-story.html
+```
+
+Many articles, as CSV or text:
+
+```bash
+newspaper --urls-from-file urls.txt --output-format csv -o articles.csv
+cat urls.txt | newspaper --urls-from-stdin --of text
+```
+
+A page you already have:
+
+```bash
+newspaper --html-from-file page.html -u https://www.example.com/story.html
+```
+
+The options of newspaper4k's command line work the same: `-l/--language`,
+`--browser-user-agent`, `--proxy`, `--request-timeout`, `--cookies`,
+`--skip-ssl-verify`, `--max-nr-keywords`, `--skip-fetch-images`,
+`--follow-meta-refresh`, `--skip-nlp`, `--read-more-link`. See
+`newspaper --help` and `man newspaper`.
+
+### News sites
+
+```bash
+newspaper source https://www.example.com --dry-run          # article URLs only
+newspaper source https://www.example.com -n 20 --save       # download, parse and store 20
+```
+
+### Stored articles
+
+`--save` stores articles in `~/.local/share/newspaper/articles.db` (or
+`--db FILE`, `NEWSPAPER_DB`).
+
+```bash
+newspaper db list --site example.com
+newspaper db search climate summit
+newspaper db get 42
+newspaper db revisions 42
+newspaper db stats
+```
+
+### Reviews and corrections
+
+```bash
+newspaper review                     # stored articles the classifier is least sure of
+newspaper feedback URL --article --rating 4 \
+    -c 'title=The Right Title' -c 'authors=Jane Doe, John Roe'
+newspaper feedback URL --kind listing                 # not an article
+newspaper feedback URL --strip 'title= \| Example News$' --remove 'div.newsletter-signup'
+newspaper feedback URL -s 'title=h1.headline'         # selector for the site
+newspaper stats example.com                           # what was learned about a site
+newspaper forget example.com
+```
+
+A review is stored, applied to the stored article (each changed field is a
+revision with who made it), and trains the engine. What is learned is kept
+in `~/.local/share/newspaper/profiles.json` (`--profiles FILE`,
+`NEWSPAPER_PROFILES`); `--no-learn` neither uses nor changes it.
+
+### AI agents (MCP)
+
+`newspaper mcp` serves the Model Context Protocol on standard input and
+output. Tools: `extract_article`, `fulltext`, `build_source`,
+`search_articles`, `get_article`, `review_queue`, `submit_review`,
+`site_profile` and `db_stats`. For Claude Code:
+
+```bash
+claude mcp add newspaper -- newspaper mcp
+```
+
+or in any MCP client's configuration:
+
+```json
+{ "mcpServers": { "newspaper": { "command": "newspaper", "args": ["mcp"] } } }
+```
+
+An agent can work through `review_queue`, decide whether each page is an
+article, and send corrections and cleaning rules with `submit_review`.
+
+### The crawling service
+
+```bash
+sudo systemctl enable --now newspaperd
+newspaper daemon add https://www.example.com
+newspaper daemon add https://news.example.org --only-homepage -n 20
+newspaper daemon status
+newspaper daemon crawl                 # all sites now
+newspaper daemon pause example.com
+newspaper daemon resume
+newspaper daemon metrics --prometheus
+sudo newspaper db list --db /var/lib/newspaper/articles.db
+```
+
+The service keeps its database, profiles and sources in `/var/lib/newspaper`
+and reads extra arguments from `/etc/default/newspaperd`. Each site is
+crawled again after an interval that shrinks when the last crawls found
+many new articles and grows after empty ones (`--interval`,
+`--min-interval`, `--max-interval`, in minutes). Only articles not already
+in the database are downloaded. The gRPC interface
+([proto/newspaperd.proto](proto/newspaperd.proto)) listens on
+127.0.0.1:7171 and has no authentication; keep it on localhost.
+
+### As a library
+
+```rust
+let mut a = newspaper::Article::new("https://www.example.com/story.html")?;
+a.download().parse()?;
+a.nlp()?;
+println!("{} by {:?}\n{}", a.title, a.authors, a.text);
+
+let text = newspaper::fulltext(&html, "en")?;
+
+let site = newspaper::build("https://www.example.com", newspaper::Config::default(), false, false, false)?;
+for url in site.article_urls() { /* ... */ }
+```
+
+Extraction steps implement `newspaper::Extractor` and are arranged in a
+`newspaper::Pipeline` (`insert_before`, `insert_after`, `replace`,
+`remove`). Downloads go through a `newspaper::Fetcher`, which you can
+replace to add a cache or a headless browser. The `db` feature (on by
+default) adds `newspaper::db` with the `Store` trait, and the `daemon`
+feature adds `newspaper::daemon`; turn both off with
+`default-features = false` for the extraction library alone.
+
+## How it works
+
+An article goes through these steps, each timed and counted:
+
+1. **fetch**: HTTP with per-site timeouts learned from response times, a
+   browser User-Agent for sites that refuse the default, robots.txt
+2. **site_rules**: elements removed by the site's cleaning rules
+3. **title, authors, metadata, publish_date**: newspaper4k's extractors,
+   or selectors learned from corrections
+4. **body**: newspaper4k's gravity scoring, helped by where the body was
+   found on earlier pages of the site
+5. **images, videos**: skipping image downloads on sites where the meta
+   image always wins
+6. **body_model**: a small neural network scores every text block of the
+   page, then a second network rescores each block from the scores around
+   it. Its text replaces the heuristic's when the heuristic found much
+   less
+7. **field_rules**: patterns the site's cleaning rules strip from the title,
+   description, text and authors
+8. **classify**: a logistic regression on the page's features says how
+   likely it is an article; reviews train it
+
+Crawling a site keeps how many articles each section and feed yields, and
+which URL shapes turn out not to be articles, to choose where to look and
+what not to download next time. Everything learned is per site, in the
+profiles file.
+
+## Benchmark
+
+Text extraction scored like newspaper4k's evaluation: shingle precision,
+recall and F1 per page, and corpus BLEU, on the
+[ScrapingHub benchmark](https://github.com/scrapinghub/article-extraction-benchmark)
+(181 pages) and newspaper4k's
+[article extraction dataset](https://github.com/AndyTheFactory/article-extraction-dataset)
+(424 pages).
+
+| | ScrapingHub F1 | BLEU | NAEB F1 | BLEU |
+|---|---|---|---|---|
+| newspaper4k (Python) | 0.936 | 0.951 | 0.903 | 0.869 |
+| newspaper, heuristic only | 0.946 | 0.953 | 0.900 | 0.867 |
+| newspaper, with the block model | **0.948** | 0.942 | **0.918** | 0.860 |
+
+The block model rows are held out: 5-fold cross-validation over both data
+sets grouped by site, so no page of a site is scored by a model that saw
+the site. The shipped model is trained on all pages. One thread, the same
+machine: 9.7 s for ScrapingHub and 32.4 s for NAEB, against 23.5 s and
+91.4 s for newspaper4k.
+
+```bash
+make bench     # downloads the data sets into target/datasets
+make train     # retrains resources/model/blocks.json
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE). newspaper is a port of newspaper4k (MIT,
+Lucas Ou-Yang and Andrei Paraschiv); its body scoring descends from Goose
+(Apache 2.0). See [NOTICE](NOTICE) and [GOOSE-LICENSE.txt](GOOSE-LICENSE.txt).
