@@ -10,6 +10,9 @@ use newspaper::article::ARTICLE_JSON_FIELDS;
 use newspaper::{Article, Config, Feedback, PageKind, Profiles, Source};
 use serde_json::Value;
 
+#[cfg(feature = "tui")]
+mod tui;
+
 #[derive(Parser, Debug)]
 #[command(
     name = "newspaper",
@@ -181,6 +184,13 @@ enum Cmd {
         limit: u64,
         #[arg(long, value_enum, default_value_t = Format::Json)]
         format: Format,
+    },
+    /// Review and browse stored articles in a full-screen terminal interface.
+    #[cfg(feature = "tui")]
+    Tui {
+        /// Who reviews, stored with each review.
+        #[arg(long, default_value = "human:tui")]
+        source: String,
     },
     /// Tell the engine whether a page is an article and correct its fields.
     Feedback(FeedbackArgs),
@@ -441,6 +451,11 @@ fn run(cli: Cli) -> Res<()> {
         Some(Cmd::Review { limit, format }) => {
             let s = store(g)?;
             print_stored(&newspaper::db::Store::review_queue(&s, limit)?, format)
+        }
+        #[cfg(feature = "tui")]
+        Some(Cmd::Tui { source }) => {
+            let c = config(&ParseOpts::default(), &profiles)?;
+            tui::run(store(g)?, c, source)
         }
         Some(Cmd::Feedback(a)) => feedback(&a, g, &profiles),
         Some(Cmd::Stats { site, prometheus }) => {

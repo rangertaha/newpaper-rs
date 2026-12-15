@@ -27,9 +27,11 @@ path = "src/bin/newspaperd.rs"
 required-features = ["daemon"]
 
 [features]
-default = ["db", "daemon"]
+default = ["db", "daemon", "tui"]
 # SQLite storage of articles through sea-orm (`newspaper::db`, `newspaper db`).
 db = ["dep:sea-orm", "dep:tokio"]
+# `newspaper tui`: review and browse stored articles in the terminal.
+tui = ["db", "dep:ratatui"]
 # The newspaperd crawling daemon and its gRPC control interface
 # (`newspaper::daemon`, `newspaper daemon`).
 daemon = [
@@ -54,6 +56,7 @@ indexmap = "2"
 log = "0.4"
 psl = "2"
 rand = "0.9"
+ratatui = { version = "0.30", optional = true, default-features = false, features = ["crossterm"] }
 rayon = "1"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "gzip", "brotli", "deflate"] }

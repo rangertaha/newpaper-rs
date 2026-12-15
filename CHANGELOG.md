@@ -15,6 +15,10 @@ All notable changes to this project are kept here. The format follows
   override them; unknown keys are errors.
 - `newspaper config path|show|init`.
 - `newspaper::paths` and `newspaper::config_file`.
+- `newspaper tui`: stored articles in a table that loads more as it
+  scrolls, a reading pane that slides in from the right, search, the review
+  queue, and reviews and corrections with single keys (feature `tui`, on by
+  default).
 - A documentation site (Sphinx), published to GitHub Pages with each
   release: installation, command line, configuration, the service, MCP,
   how it learns, the library and the benchmark.

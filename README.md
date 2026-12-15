@@ -113,6 +113,17 @@ newspaper db revisions 42
 newspaper db stats
 ```
 
+### Reading in the terminal
+
+```sh
+newspaper tui
+```
+
+Stored articles in a table that loads more as you scroll. Enter or a click
+slides in a pane on the right to read the selected article; Tab switches to
+the review queue, `/` searches, and single keys review the selected article
+(`a` article, `x` not one, `e` to correct a field, `?` for all keys).
+
 ### Reviews and corrections
 
 ```bash
