@@ -15,6 +15,14 @@ All notable changes to this project are kept here. The format follows
   override them; unknown keys are errors.
 - `newspaper config path|show|init`.
 - `newspaper::paths` and `newspaper::config_file`.
+- `newspaper tui`: newspaperd's articles in a table that loads more as it
+  scrolls, a reading pane that slides in from the right, search, the review
+  queue, and reviews and corrections with single keys (feature `tui`, on by
+  default). It is a client of the daemon.
+- gRPC methods for stored articles: `ListArticles`, `ReviewQueue`,
+  `GetArticle` and `SubmitReview`.
+- `newspaper::client`: a blocking client of newspaperd, and the async tonic
+  client; `daemon::serve_background` to embed a daemon.
 - A documentation site (Sphinx), published to GitHub Pages with each
   release: installation, command line, configuration, the service, MCP,
   how it learns, the library and the benchmark.
@@ -30,6 +38,11 @@ All notable changes to this project are kept here. The format follows
 - Sources listed in the configuration are added on start without resetting
   the settings of those already there.
 - `source::data_dir` is deprecated in favour of `source::cache_dir`.
+
+### Security
+
+- newspaperd listens on loopback addresses only: its gRPC interface has no
+  authentication.
 
 ## [0.1.0] - 2026-12-15
 

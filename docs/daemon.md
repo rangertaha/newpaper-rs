@@ -76,8 +76,16 @@ newspaperd honors robots.txt unless `honor_robots_txt = false`.
 
 ## The gRPC interface
 
+newspaperd serves gRPC for clients on the same machine: control (status,
+sources, crawls, metrics) and the articles it stored (lists with paging,
+one article with its text, the review queue, reviews). `newspaper daemon`,
+`newspaper tui` and the [client library](library.md#the-service-client)
+use it.
+
+It has no authentication, so newspaperd listens on loopback addresses only
+(`127.0.0.1`, `::1`) and refuses to start on any other. Every user of the
+machine can connect.
+
 ```{literalinclude} ../proto/newspaperd.proto
 :language: protobuf
 ```
-
-It has no authentication. Keep it on localhost.

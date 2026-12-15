@@ -19,6 +19,8 @@ pub mod article;
 pub mod blocks;
 pub mod classifier;
 pub mod cleaners;
+#[cfg(feature = "daemon")]
+pub mod client;
 pub mod config;
 pub mod config_file;
 #[cfg(feature = "daemon")]

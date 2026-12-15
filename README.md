@@ -1,10 +1,10 @@
 # newspaper
 
-[![Build](https://github.com/rangertaha/newpaper-rs/actions/workflows/release.yml/badge.svg)](https://github.com/rangertaha/newpaper-rs/actions/workflows/release.yml)
-[![Release](https://img.shields.io/github/v/release/rangertaha/newpaper-rs)](https://github.com/rangertaha/newpaper-rs/releases/latest)
+[![Build](https://github.com/rangertaha/newspaper-rs/actions/workflows/release.yml/badge.svg)](https://github.com/rangertaha/newspaper-rs/actions/workflows/release.yml)
+[![Release](https://img.shields.io/github/v/release/rangertaha/newspaper-rs)](https://github.com/rangertaha/newspaper-rs/releases/latest)
 [![crates.io](https://img.shields.io/crates/v/newspaper.svg)](https://crates.io/crates/newspaper)
 [![docs.rs](https://img.shields.io/docsrs/newspaper)](https://docs.rs/newspaper)
-[![Docs](https://img.shields.io/badge/docs-site-blue.svg)](https://rangertaha.github.io/newpaper-rs/)
+[![Docs](https://img.shields.io/badge/docs-site-blue.svg)](https://rangertaha.github.io/newspaper-rs/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust 1.94+](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](https://www.rust-lang.org)
 
@@ -42,7 +42,7 @@ command line and its JSON output, and adds:
 ## Installation
 
 Download the `.deb`, `.rpm` or tarball for x86_64 or aarch64 from the
-[Releases](https://github.com/rangertaha/newpaper-rs/releases) page. They
+[Releases](https://github.com/rangertaha/newspaper-rs/releases) page. They
 hold static `newspaper` and `newspaperd` binaries, the man pages, bash, zsh
 and fish completions and the systemd unit.
 
@@ -60,8 +60,8 @@ cargo install newspaper
 From source:
 
 ```bash
-git clone https://github.com/rangertaha/newpaper-rs
-cd newpaper-rs
+git clone https://github.com/rangertaha/newspaper-rs
+cd newspaper-rs
 make build        # target/release/newspaper and newspaperd
 make install      # into ~/.local/bin
 ```
@@ -112,6 +112,17 @@ newspaper db get 42
 newspaper db revisions 42
 newspaper db stats
 ```
+
+### Reading in the terminal
+
+```sh
+newspaper tui                # newspaperd's articles, over gRPC
+```
+
+The articles of the crawling service in a table that loads more as you scroll. Enter or a click
+slides in a pane on the right to read the selected article; Tab switches to
+the review queue, `/` searches, and single keys review the selected article
+(`a` article, `x` not one, `e` to correct a field, `?` for all keys).
 
 ### Reviews and corrections
 

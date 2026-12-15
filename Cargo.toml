@@ -7,7 +7,7 @@ license = "MIT"
 description = "News article discovery and extraction: title, authors, publish date, text, images, videos, keywords and summary from news sites. A Rust port of newspaper4k."
 authors = ["Rangertaha"]
 readme = "README.md"
-repository = "https://github.com/rangertaha/newpaper-rs"
+repository = "https://github.com/rangertaha/newspaper-rs"
 documentation = "https://docs.rs/newspaper"
 keywords = ["newspaper", "article", "extraction", "scraping", "nlp"]
 categories = ["command-line-utilities", "text-processing", "web-programming"]
@@ -27,13 +27,15 @@ path = "src/bin/newspaperd.rs"
 required-features = ["daemon"]
 
 [features]
-default = ["db", "daemon"]
+default = ["db", "daemon", "tui"]
 # SQLite storage of articles through sea-orm (`newspaper::db`, `newspaper db`).
 db = ["dep:sea-orm", "dep:tokio"]
+# `newspaper tui`: read and review the articles of newspaperd in the terminal.
+tui = ["daemon", "dep:ratatui"]
 # The newspaperd crawling daemon and its gRPC control interface
 # (`newspaper::daemon`, `newspaper daemon`).
 daemon = [
-    "db", "dep:tonic", "dep:tonic-prost", "dep:prost", "dep:protox", "dep:tonic-prost-build",
+    "db", "dep:tonic", "dep:tonic-prost", "dep:prost", "dep:protox", "dep:tonic-prost-build", "dep:tokio-stream",
     "tokio/macros", "tokio/rt-multi-thread", "tokio/signal", "tokio/time", "tokio/sync", "tokio/net",
 ]
 
@@ -54,6 +56,7 @@ indexmap = "2"
 log = "0.4"
 psl = "2"
 rand = "0.9"
+ratatui = { version = "0.30", optional = true, default-features = false, features = ["crossterm"] }
 rayon = "1"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "gzip", "brotli", "deflate"] }
@@ -70,6 +73,7 @@ tonic = { version = "0.14", optional = true }
 tonic-prost = { version = "0.14", optional = true }
 prost = { version = "0.14", optional = true }
 tokio = { version = "1", optional = true, features = ["rt"] }
+tokio-stream = { version = "0.1", optional = true, features = ["net"] }
 url = "2"
 
 [target.'cfg(unix)'.dependencies]

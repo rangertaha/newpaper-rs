@@ -28,6 +28,8 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Json(#[from] serde_json::Error),
+    #[error("newspaperd: {0}")]
+    Daemon(String),
     #[cfg(feature = "db")]
     #[error("database error: {0}")]
     Db(#[from] sea_orm::DbErr),

@@ -56,6 +56,31 @@ $ newspaper db crawls [--site S]
 $ newspaper db stats
 ```
 
+## Reading in the terminal
+
+```console
+$ newspaper tui
+$ newspaper tui --addr 127.0.0.1:7171     # default: listen in [daemon]
+$ newspaper tui --source human:alice      # who the reviews are from
+```
+
+The TUI is a client of [the service](daemon.md): it reads and reviews the
+articles newspaperd stored, over gRPC, so the service must be running.
+Articles fill a table (date, site, title, authors, words, article
+score, review status) that loads more rows as you scroll, with the keys or
+the mouse wheel. Enter or a click slides in a pane on the right to read the
+selected article; in it, `j`/`k` scroll, `n`/`p` go to the next or previous
+article and Esc closes it. Tab switches between all articles and the review
+queue, `/` searches, `?` lists every key.
+
+Single keys review the selected article, in the table or the reader: `a`
+article, `x` not an article, `L` listing, `v` video, `g` gallery, `P`
+paywall, `E` error page, `A` advertisement. Before that, `e` corrects a field
+in place, `T` edits the text in `$EDITOR` and `1`-`5` rate the extraction;
+corrections show in yellow until sent. A review is saved and trains the
+engine like `newspaper feedback`, and the review queue moves on to the next
+article.
+
 ## Reviews
 
 ```console
