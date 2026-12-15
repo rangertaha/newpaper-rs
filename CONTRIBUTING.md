@@ -39,15 +39,11 @@ cargo clippy --all-targets --all-features -- -D warnings
 Keep pull requests small and focused on one change. Update CHANGELOG.md
 when the change is user-facing.
 
-## Releases
+## Versions and dependencies
 
-1. Bump `version` in `Cargo.toml` and add a section to `CHANGELOG.md`.
-2. Commit.
-3. Tag `vX.Y.Z` (matching the Cargo.toml version) and push the tag.
-
-Pushing the tag runs the release workflow, which checks everything again,
-builds static `.deb`, `.rpm` and tarballs for x86_64 and aarch64, attaches
-them to a GitHub Release and publishes the crate.
+The version stays at 0.1.0 and dependencies stay at the versions in
+`Cargo.lock`: do not bump either in a pull request. Builds use `--locked`.
+Changes are listed under `[Unreleased]` in `CHANGELOG.md`.
 
 ## Code of conduct
 
