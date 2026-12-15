@@ -48,8 +48,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            db: crate::db::default_path(),
-            state: crate::db::default_path().with_file_name("sources.json"),
+            db: crate::paths::database(),
+            state: crate::paths::daemon_state(),
             interval: Duration::from_secs(3600),
             min_interval: Duration::from_secs(600),
             max_interval: Duration::from_secs(86400),
@@ -409,6 +409,16 @@ impl Daemon {
         Ok(out)
     }
 
+    /// Adds a source with default settings unless it is there already, so
+    /// settings changed with [`Daemon::add_source`] survive restarts.
+    pub fn ensure_source(&self, url: &str) -> Result<()> {
+        let key = crate::urls::prepare_url(url, None);
+        if lock(&self.state).sources.contains_key(&key) {
+            return Ok(());
+        }
+        self.add_source(url, false, 0).map(|_| ())
+    }
+
     pub fn remove_source(&self, url: &str) -> bool {
         let mut st = lock(&self.state);
         let removed = st.sources.remove(url).is_some()
@@ -556,6 +566,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let d = daemon(&dir);
         d.add_source("https://example.com", true, 5).unwrap();
+        d.ensure_source("https://example.com").unwrap();
+        assert!(
+            d.status().sources.iter().any(|s| s.limit == 5),
+            "ensure_source keeps settings"
+        );
         assert!(
             d.add_source("not a url at all", false, 0).is_err() || d.status().sources.len() == 2
         );

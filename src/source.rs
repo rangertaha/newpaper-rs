@@ -53,9 +53,18 @@ pub struct Feed {
 }
 
 /// Where newspaper keeps its caches: the memo of seen article URLs and
-/// category lists.
+/// category lists. See [`crate::paths::cache_dir`].
+pub fn cache_dir() -> PathBuf {
+    crate::paths::cache_dir()
+}
+
+/// The cache directory; the name newspaper4k used.
+#[deprecated(
+    since = "0.2.0",
+    note = "use `cache_dir` (the caches are in the XDG cache directory now)"
+)]
 pub fn data_dir() -> PathBuf {
-    std::env::temp_dir().join(".newspaper_scraper")
+    cache_dir()
 }
 
 fn domain_to_filename(domain: &str) -> String {
@@ -238,7 +247,7 @@ impl Source {
         let mut h = Sha1::new();
         h.update(self.domain.as_bytes());
         let name: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        data_dir().join("category_cache").join(name)
+        cache_dir().join("category_cache").join(name)
     }
 
     fn category_urls_cached(&self) -> Vec<String> {
@@ -435,7 +444,7 @@ impl Source {
         if articles.is_empty() || !self.config.memorize_articles {
             return articles;
         }
-        let file = data_dir()
+        let file = cache_dir()
             .join("memoized")
             .join(domain_to_filename(&self.domain));
         let mut seen: Vec<String> = std::fs::read_to_string(&file)
@@ -466,7 +475,7 @@ impl Source {
 
     /// Forgets the article URLs seen by earlier builds of this site.
     pub fn clean_memo_cache(&self) {
-        let file = data_dir()
+        let file = cache_dir()
             .join("memoized")
             .join(domain_to_filename(&self.domain));
         let _ = std::fs::remove_file(file);

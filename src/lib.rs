@@ -20,6 +20,7 @@ pub mod blocks;
 pub mod classifier;
 pub mod cleaners;
 pub mod config;
+pub mod config_file;
 #[cfg(feature = "daemon")]
 pub mod daemon;
 pub mod dates;
@@ -36,6 +37,7 @@ pub mod neural;
 pub mod nlp;
 pub mod output;
 pub mod parsers;
+pub mod paths;
 pub mod pipeline;
 pub mod selector;
 pub mod source;
@@ -71,7 +73,7 @@ pub fn article(url: &str, language: Option<&str>) -> Result<Article> {
     article_with(url, config, None)
 }
 
-/// Like [`article`] with a configuration, and with `input_html` used
+/// Like [`article()`] with a configuration, and with `input_html` used
 /// instead of downloading when given.
 pub fn article_with(url: &str, config: Config, input_html: Option<&str>) -> Result<Article> {
     let mut a = Article::with_config(url, config)?;

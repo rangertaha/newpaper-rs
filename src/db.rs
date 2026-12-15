@@ -362,15 +362,10 @@ impl std::fmt::Debug for SqliteStore {
     }
 }
 
-/// The default database: `$XDG_DATA_HOME/newspaper/articles.db`.
+/// The default database: `$XDG_DATA_HOME/newspaper/articles.db`, or the
+/// systemd state directory for the service. See [`crate::paths`].
 pub fn default_path() -> std::path::PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
-        })
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    base.join("newspaper").join("articles.db")
+    crate::paths::database()
 }
 
 fn json_list<I: IntoIterator<Item = S>, S: Into<String>>(it: I) -> Value {

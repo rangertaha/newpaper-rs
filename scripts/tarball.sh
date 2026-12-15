@@ -18,6 +18,7 @@ cp "$dir/newspaper" "$dir/newspaperd" README.md LICENSE NOTICE GOOSE-LICENSE.txt
 "$dir/newspaper" --completions zsh > "$stage/completions/_newspaper"
 "$dir/newspaper" --completions fish > "$stage/completions/newspaper.fish"
 cp packaging/newspaperd.service "$stage/systemd/"
-cp packaging/newspaperd.default "$stage/systemd/"
+cp packaging/newspaperd.toml "$stage/systemd/"
+cp resources/config.toml "$stage/config.example.toml"
 tar -C dist -czf "dist/$name.tar.gz" "$name"
 rm -rf "$stage"

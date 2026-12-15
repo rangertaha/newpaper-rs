@@ -19,7 +19,7 @@ TARGET_FLAG := --target $(TARGET)
 endif
 
 .DEFAULT_GOAL := help
-.PHONY: help build install assets test fmt fmt-check lint check datasets bench train deb rpm clean
+.PHONY: help build install assets test fmt fmt-check lint doc deny msrv check datasets bench train deb rpm clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -52,7 +52,16 @@ fmt-check: ## Check formatting
 lint: ## Run clippy with warnings as errors
 	$(CARGO) clippy --all-targets --all-features --locked -- -D warnings
 
-check: fmt-check lint test ## Run everything CI runs
+doc: ## Build the API docs, failing on warnings
+	RUSTDOCFLAGS="-D warnings" $(CARGO) doc --all-features --no-deps --locked
+
+deny: ## Check advisories, licenses and sources (needs cargo-deny)
+	$(CARGO) deny check
+
+msrv: ## Check the build with the minimum Rust version in Cargo.toml
+	$(CARGO) +$$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml) check --all-features --all-targets --locked
+
+check: fmt-check lint test doc deny ## Run everything CI runs
 
 datasets: ## Download the ScrapingHub and NAEB benchmark data sets
 	mkdir -p $(DATASETS)

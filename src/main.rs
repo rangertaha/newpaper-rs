@@ -14,8 +14,7 @@ use serde_json::Value;
 #[command(
     name = "newspaper",
     version,
-    about = "Download news articles and extract their title, authors, date, text, images, keywords and summary",
-    args_conflicts_with_subcommands = true
+    about = "Download news articles and extract their title, authors, date, text, images, keywords and summary"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -38,6 +37,11 @@ struct Cli {
 
 #[derive(Args, Debug, Clone)]
 struct Global {
+    /// Read only this configuration file (default: /etc/newspaper/config.toml,
+    /// then ~/.config/newspaper/config.toml).
+    #[arg(long, global = true, env = "NEWSPAPER_CONFIG", value_name = "FILE")]
+    config: Option<PathBuf>,
+
     /// File of the learned site profiles and article classifier.
     #[arg(long, global = true, env = "NEWSPAPER_PROFILES", value_name = "FILE")]
     profiles: Option<PathBuf>,
@@ -109,9 +113,9 @@ struct ParseOpts {
     #[arg(long)]
     proxy: Option<String>,
 
-    /// Seconds to wait for a response.
-    #[arg(long = "request-timeout", default_value_t = 7)]
-    request_timeout: u64,
+    /// Seconds to wait for a response [default: 7].
+    #[arg(long = "request-timeout", value_name = "SECONDS")]
+    request_timeout: Option<u64>,
 
     /// Cookies: `name=value; name2=value2`.
     #[arg(long)]
@@ -121,9 +125,9 @@ struct ParseOpts {
     #[arg(long = "skip-ssl-verify")]
     skip_ssl_verify: bool,
 
-    /// Most keywords to extract.
-    #[arg(long = "max-nr-keywords", default_value_t = 10)]
-    max_keywords: usize,
+    /// Most keywords to extract [default: 10].
+    #[arg(long = "max-nr-keywords", value_name = "N")]
+    max_keywords: Option<usize>,
 
     /// Do not download images to find the top image.
     #[arg(long = "skip-fetch-images")]
@@ -195,12 +199,16 @@ enum Cmd {
     /// Control newspaperd, the crawling daemon.
     #[cfg(feature = "daemon")]
     Daemon {
-        /// The daemon's gRPC address.
-        #[arg(long, env = "NEWSPAPERD_ADDR", default_value = "http://127.0.0.1:7171")]
-        addr: String,
+        /// The daemon's gRPC address [default: `listen` in the [daemon]
+        /// section of the configuration, or http://127.0.0.1:7171].
+        #[arg(long, env = "NEWSPAPERD_ADDR")]
+        addr: Option<String>,
         #[command(subcommand)]
         cmd: DaemonCmd,
     },
+    /// Configuration files and where data is kept.
+    #[command(subcommand)]
+    Config(ConfigCmd),
     /// List the supported languages.
     Languages,
     /// Home pages of popular news sites.
@@ -276,6 +284,23 @@ struct FeedbackArgs {
     /// Read the whole feedback as JSON from this file (`-` for standard input).
     #[arg(long, value_name = "FILE")]
     json: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+enum ConfigCmd {
+    /// The configuration files read and the data and cache directories.
+    Path,
+    /// The settings from the configuration files, as TOML.
+    Show,
+    /// Write a commented configuration file to fill in.
+    Init {
+        /// Where to write it (default: ~/.config/newspaper/config.toml).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Replace an existing file.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[cfg(feature = "daemon")]
@@ -396,7 +421,17 @@ fn run(cli: Cli) -> Res<()> {
         return Ok(());
     }
     let g = &cli.global;
+    let (file_cfg, loaded) = newspaper::config_file::ConfigFile::load(g.config.as_deref())?;
+    for f in &loaded {
+        log::info!("read {}", f.display());
+    }
+    let _ = FILE.set(file_cfg);
     let profiles = open_profiles(g)?;
+    if cli.command.is_some() && article_args_given(&cli.article) {
+        return Err(
+            "article options (-u, --urls-from-file, -o...) cannot be used with a subcommand".into(),
+        );
+    }
     let result = match cli.command {
         None => articles(&cli.article, g, &profiles),
         Some(Cmd::Source(a)) => source(&a, g, &profiles),
@@ -418,7 +453,22 @@ fn run(cli: Cli) -> Res<()> {
         }
         Some(Cmd::Mcp) => mcp(g, &profiles),
         #[cfg(feature = "daemon")]
-        Some(Cmd::Daemon { addr, cmd }) => daemon_cmd(&addr, cmd),
+        Some(Cmd::Daemon { addr, cmd }) => {
+            let addr = addr.unwrap_or_else(|| {
+                let l = file()
+                    .daemon
+                    .listen
+                    .clone()
+                    .unwrap_or_else(|| newspaper::daemon::DEFAULT_LISTEN.into());
+                if l.contains("://") {
+                    l
+                } else {
+                    format!("http://{l}")
+                }
+            });
+            daemon_cmd(&addr, cmd)
+        }
+        Some(Cmd::Config(c)) => config_cmd(c, g, &loaded),
         Some(Cmd::Languages) => {
             for (code, name) in newspaper::languages() {
                 println!("{code}\t{name}");
@@ -444,46 +494,61 @@ fn run(cli: Cli) -> Res<()> {
     result
 }
 
-fn data_dir() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("newspaper")
+static FILE: std::sync::OnceLock<newspaper::config_file::ConfigFile> = std::sync::OnceLock::new();
+
+/// The settings from the configuration files.
+fn file() -> &'static newspaper::config_file::ConfigFile {
+    FILE.get_or_init(Default::default)
 }
 
 fn open_profiles(g: &Global) -> Res<Profiles> {
-    if g.no_learn {
+    if g.no_learn || !file().learning_enabled() {
         return Ok(Profiles::disabled());
     }
-    let path = g
-        .profiles
-        .clone()
-        .unwrap_or_else(|| data_dir().join("profiles.json"));
+    let path = g.profiles.clone().unwrap_or_else(|| file().profiles());
     Ok(Profiles::open(path)?)
 }
 
 #[cfg(feature = "db")]
 fn store(g: &Global) -> Res<newspaper::db::SqliteStore> {
-    let path = g.db.clone().unwrap_or_else(newspaper::db::default_path);
+    let path = g.db.clone().unwrap_or_else(|| file().database());
     Ok(newspaper::db::SqliteStore::open(path)?)
 }
 
+/// Defaults, then the configuration files, then the flags given.
 fn config(o: &ParseOpts, profiles: &Profiles) -> Res<Config> {
     let mut c = Config::default();
+    // The command line's own defaults, as newspaper4k's.
+    c.max_keywords = 10;
+    c.honor_robots_txt = true;
+    file().apply(&mut c)?;
     if let Some(l) = &o.language {
         c.set_language(l)?;
     }
     if let Some(ua) = &o.user_agent {
         c.set_user_agent(ua);
     }
-    c.proxy = o.proxy.clone();
-    c.request_timeout = Duration::from_secs(o.request_timeout);
-    c.verify_ssl = !o.skip_ssl_verify;
-    c.max_keywords = o.max_keywords;
-    c.fetch_images = !o.skip_fetch_images;
-    c.follow_meta_refresh = o.follow_meta_refresh;
-    c.honor_robots_txt = !o.ignore_robots;
+    if o.proxy.is_some() {
+        c.proxy = o.proxy.clone();
+    }
+    if let Some(t) = o.request_timeout {
+        c.request_timeout = Duration::from_secs(t);
+    }
+    if let Some(n) = o.max_keywords {
+        c.max_keywords = n;
+    }
+    if o.skip_ssl_verify {
+        c.verify_ssl = false;
+    }
+    if o.skip_fetch_images {
+        c.fetch_images = false;
+    }
+    if o.follow_meta_refresh {
+        c.follow_meta_refresh = true;
+    }
+    if o.ignore_robots {
+        c.honor_robots_txt = false;
+    }
     if let Some(cookies) = &o.cookies {
         c.cookies = cookies
             .split(';')
@@ -595,7 +660,7 @@ fn parse_one(
         }
     }
     a.parse()?;
-    if !o.skip_nlp {
+    if !skip_nlp(o) {
         a.nlp()?;
     }
     Ok(a)
@@ -698,7 +763,7 @@ fn source(a: &SourceArgs, g: &Global, profiles: &Profiles) -> Res<()> {
         .into_iter()
         .filter(|x| x.is_parsed)
         .collect();
-    if !a.opts.skip_nlp {
+    if !skip_nlp(&a.opts) {
         for x in &mut arts {
             let _ = x.nlp();
         }
@@ -1094,4 +1159,79 @@ fn daemon_cmd(addr: &str, cmd: DaemonCmd) -> Res<()> {
         }
         Ok::<(), Box<dyn std::error::Error>>(())
     })
+}
+
+/// `--skip-nlp`, or `nlp = false` in the configuration.
+fn skip_nlp(o: &ParseOpts) -> bool {
+    o.skip_nlp || file().extract.nlp == Some(false)
+}
+
+fn config_cmd(c: ConfigCmd, g: &Global, loaded: &[PathBuf]) -> Res<()> {
+    use newspaper::paths;
+    match c {
+        ConfigCmd::Path => {
+            let files: Vec<PathBuf> = match &g.config {
+                Some(p) => vec![p.clone()],
+                None => paths::config_files(),
+            };
+            for f in files {
+                let state = if loaded.contains(&f) {
+                    "read"
+                } else {
+                    "missing"
+                };
+                println!("config    {}  ({state})", f.display());
+            }
+            println!("data      {}", paths::data_dir().display());
+            println!("cache     {}", paths::cache_dir().display());
+            #[cfg(feature = "db")]
+            println!(
+                "database  {}",
+                g.db.clone().unwrap_or_else(|| file().database()).display()
+            );
+            println!(
+                "profiles  {}",
+                g.profiles
+                    .clone()
+                    .unwrap_or_else(|| file().profiles())
+                    .display()
+            );
+        }
+        ConfigCmd::Show => print!("{}", file().to_toml()),
+        ConfigCmd::Init { output, force } => {
+            let path = output.unwrap_or_else(paths::user_config);
+            if path.exists() && !force {
+                return Err(format!("{} exists; use --force to replace it", path.display()).into());
+            }
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(&path, newspaper::config_file::TEMPLATE)?;
+            eprintln!("wrote {}", path.display());
+        }
+    }
+    Ok(())
+}
+
+/// True if an option of the article command (no subcommand) was given.
+fn article_args_given(a: &ArticleArgs) -> bool {
+    let o = &a.opts;
+    !a.urls.is_empty()
+        || a.urls_from_file.is_some()
+        || a.urls_from_stdin
+        || a.html_from_file.is_some()
+        || a.output_file.is_some()
+        || a.output_format != Format::Json
+        || o.language.is_some()
+        || o.read_more_link.is_some()
+        || o.user_agent.is_some()
+        || o.proxy.is_some()
+        || o.request_timeout.is_some()
+        || o.cookies.is_some()
+        || o.max_keywords.is_some()
+        || o.skip_ssl_verify
+        || o.skip_fetch_images
+        || o.follow_meta_refresh
+        || o.skip_nlp
+        || o.ignore_robots
 }

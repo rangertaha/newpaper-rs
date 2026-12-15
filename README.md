@@ -101,8 +101,8 @@ newspaper source https://www.example.com -n 20 --save       # download, parse an
 
 ### Stored articles
 
-`--save` stores articles in `~/.local/share/newspaper/articles.db` (or
-`--db FILE`, `NEWSPAPER_DB`).
+`--save` stores articles in the database (see
+[Configuration and files](#configuration-and-files)).
 
 ```bash
 newspaper db list --site example.com
@@ -127,8 +127,7 @@ newspaper forget example.com
 
 A review is stored, applied to the stored article (each changed field is a
 revision with who made it), and trains the engine. What is learned is kept
-in `~/.local/share/newspaper/profiles.json` (`--profiles FILE`,
-`NEWSPAPER_PROFILES`); `--no-learn` neither uses nor changes it.
+in the profiles file; `--no-learn` neither uses nor changes it.
 
 ### AI agents (MCP)
 
@@ -164,11 +163,13 @@ newspaper daemon metrics --prometheus
 sudo newspaper db list --db /var/lib/newspaper/articles.db
 ```
 
-The service keeps its database, profiles and sources in `/var/lib/newspaper`
-and reads extra arguments from `/etc/default/newspaperd`. Each site is
-crawled again after an interval that shrinks when the last crawls found
-many new articles and grows after empty ones (`--interval`,
-`--min-interval`, `--max-interval`, in minutes). Only articles not already
+The service reads `/etc/newspaper/newspaperd.toml`, keeps its database,
+profiles and sources in `/var/lib/newspaper` and its caches in
+`/var/cache/newspaper`, runs as a dynamic user with a read-only system, and
+logs to the journal (`journalctl -u newspaperd`). Each site is crawled
+again after an interval that shrinks when the last crawls found many new
+articles and grows after empty ones (`interval`, `min_interval`,
+`max_interval` in the `[daemon]` section, in minutes). Only articles not already
 in the database are downloaded. The gRPC interface
 ([proto/newspaperd.proto](proto/newspaperd.proto)) listens on
 127.0.0.1:7171 and has no authentication; keep it on localhost.
@@ -194,6 +195,51 @@ replace to add a cache or a headless browser. The `db` feature (on by
 default) adds `newspaper::db` with the `Store` trait, and the `daemon`
 feature adds `newspaper::daemon`; turn both off with
 `default-features = false` for the extraction library alone.
+
+## Configuration and files
+
+Settings come from, in order, later ones winning:
+
+1. built-in defaults
+2. `/etc/newspaper/config.toml`
+3. `~/.config/newspaper/config.toml` (`$XDG_CONFIG_HOME`)
+4. environment variables (`NEWSPAPER_DB`, `NEWSPAPER_PROFILES`,
+   `NEWSPAPERD_ADDR`, ...)
+5. command line flags
+
+`--config FILE` (or `NEWSPAPER_CONFIG`) reads only that file. Unknown keys
+are errors, so typos are caught.
+
+```bash
+newspaper config init      # write a commented ~/.config/newspaper/config.toml
+newspaper config path      # files read, data and cache directories
+newspaper config show      # the settings the files give
+```
+
+```toml
+[http]
+request_timeout = 15
+user_agent = "mybot/1.0 (+https://example.com/bot)"
+
+[extract]
+language = "en"
+nlp = false
+
+[storage]
+database = "~/news/articles.db"
+```
+
+Files follow the [XDG Base Directory](https://specifications.freedesktop.org/basedir-spec/latest/)
+layout for users and the FHS for the service:
+
+| | user | service |
+|---|---|---|
+| configuration | `~/.config/newspaper/config.toml` | `/etc/newspaper/newspaperd.toml` |
+| database, profiles, sources | `~/.local/share/newspaper/` | `/var/lib/newspaper/` |
+| caches (seen URLs, category lists) | `~/.cache/newspaper/` | `/var/cache/newspaper/` |
+| logs | standard error | the journal |
+
+Caches can be deleted at any time.
 
 ## How it works
 
