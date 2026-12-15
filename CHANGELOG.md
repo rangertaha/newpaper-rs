@@ -6,6 +6,28 @@ All notable changes to this project are kept here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Configuration files: `/etc/newspaper/config.toml` and
+  `~/.config/newspaper/config.toml`, or `--config FILE`
+  (`NEWSPAPER_CONFIG`), with `[http]`, `[extract]`, `[learning]`,
+  `[storage]` and `[daemon]` sections. Flags and environment variables
+  override them; unknown keys are errors.
+- `newspaper config path|show|init`.
+- `newspaper::paths` and `newspaper::config_file`.
+
+### Changed
+
+- Files follow the XDG Base Directory layout: caches (seen URLs, category
+  lists) moved from `/tmp/.newspaper_scraper` to `~/.cache/newspaper`, data
+  stays in `~/.local/share/newspaper`. Under systemd the service uses its
+  state, cache and configuration directories.
+- newspaperd reads `/etc/newspaper/newspaperd.toml`, which replaces
+  `/etc/default/newspaperd`. Its flags only override the file.
+- Sources listed in the configuration are added on start without resetting
+  the settings of those already there.
+- `source::data_dir` is deprecated in favour of `source::cache_dir`.
+
 ## [0.1.0] - 2026-12-15
 
 ### Added

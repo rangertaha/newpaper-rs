@@ -20,6 +20,8 @@ pub enum Error {
     Language(String),
     #[error("invalid url {0:?}")]
     Url(String),
+    #[error("configuration: {0}")]
+    Config(String),
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
     #[error("{0}")]

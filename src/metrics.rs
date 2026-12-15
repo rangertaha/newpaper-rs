@@ -22,7 +22,7 @@ pub struct Timing {
     pub sum_seconds: f64,
     pub min_seconds: f64,
     pub max_seconds: f64,
-    /// Count of observations at or below each bound of [`BUCKETS`].
+    /// Count of observations at or below each bucket bound.
     pub buckets: Vec<u64>,
 }
 

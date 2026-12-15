@@ -65,6 +65,7 @@ sha1 = "0.10"
 sha2 = "0.10"
 texting_robots = "0.2"
 thiserror = "2"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "display"] }
 tonic = { version = "0.14", optional = true }
 tonic-prost = { version = "0.14", optional = true }
 prost = { version = "0.14", optional = true }
@@ -101,7 +102,7 @@ store articles in SQLite, and serve AI agents over MCP. The newspaperd \
 service crawls sites on a schedule. A Rust port of newspaper4k."""
 maintainer-scripts = "packaging/"
 systemd-units = { unit-name = "newspaperd", enable = false, start = false }
-conf-files = ["/etc/default/newspaperd"]
+conf-files = ["/etc/newspaper/newspaperd.toml"]
 assets = [
     ["target/release/newspaper", "usr/bin/", "755"],
     ["target/release/newspaperd", "usr/bin/", "755"],
@@ -109,7 +110,8 @@ assets = [
     ["LICENSE", "usr/share/doc/newspaper/LICENSE", "644"],
     ["NOTICE", "usr/share/doc/newspaper/NOTICE", "644"],
     ["GOOSE-LICENSE.txt", "usr/share/doc/newspaper/GOOSE-LICENSE.txt", "644"],
-    ["packaging/newspaperd.default", "etc/default/newspaperd", "644"],
+    ["packaging/newspaperd.toml", "etc/newspaper/newspaperd.toml", "644"],
+    ["resources/config.toml", "usr/share/doc/newspaper/config.example.toml", "644"],
     ["target/dist/newspaper.1", "usr/share/man/man1/newspaper.1", "644"],
     ["target/dist/newspaperd.1", "usr/share/man/man1/newspaperd.1", "644"],
     ["target/dist/newspaper.bash", "usr/share/bash-completion/completions/newspaper", "644"],
@@ -128,7 +130,8 @@ assets = [
     { source = "NOTICE", dest = "/usr/share/licenses/newspaper/NOTICE", mode = "644" },
     { source = "GOOSE-LICENSE.txt", dest = "/usr/share/licenses/newspaper/GOOSE-LICENSE.txt", mode = "644" },
     { source = "packaging/newspaperd.service", dest = "/usr/lib/systemd/system/newspaperd.service", mode = "644" },
-    { source = "packaging/newspaperd.default", dest = "/etc/default/newspaperd", mode = "644", config = "noreplace" },
+    { source = "packaging/newspaperd.toml", dest = "/etc/newspaper/newspaperd.toml", mode = "644", config = "noreplace" },
+    { source = "resources/config.toml", dest = "/usr/share/doc/newspaper/config.example.toml", mode = "644", doc = true },
     { source = "target/dist/newspaper.1", dest = "/usr/share/man/man1/newspaper.1", mode = "644", doc = true },
     { source = "target/dist/newspaperd.1", dest = "/usr/share/man/man1/newspaperd.1", mode = "644", doc = true },
     { source = "target/dist/newspaper.bash", dest = "/usr/share/bash-completion/completions/newspaper", mode = "644" },
