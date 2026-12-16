@@ -97,6 +97,8 @@ which apply to its crawls.
 | `NEWSPAPERD_PUBLIC` | newspaperd's HTTP/JSON address |
 | `NEWSPAPERD_STATE` | newspaperd's sources file |
 | `RUST_LOG` | logging, e.g. `info` or `newspaper=debug` |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | proxy for downloads, unless `[http] proxy` is set |
+| `SSL_CERT_FILE` | PEM file of extra certificate authorities, unless `[http] ca_certificate` is set |
 | `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` | base directories |
 
 ## Files

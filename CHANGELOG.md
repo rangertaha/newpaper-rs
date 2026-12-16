@@ -8,6 +8,15 @@ All notable changes to this project are kept here. The format follows
 
 ### Added
 
+- `[http] ca_certificate` (or `SSL_CERT_FILE`): certificate authorities to
+  trust besides the usual ones, such as a recording or replaying proxy's.
+
+- newspaperd learns the body model from the pages it crawls: pages whose
+  structured data carries the article text, and reviews that correct it,
+  are kept as labels; the model is fine-tuned on them in the background and
+  used only if it extracts better on sites it was not trained on
+  (`learn` module, `newspaper model status|train|reset`).
+
 - Configuration files, created from a commented template on first run. The
   client reads `/etc/newspaper/config.toml` and
   `~/.config/newspaper/config.toml` (`[[servers]]`, `[[providers]]`,
@@ -72,12 +81,12 @@ All notable changes to this project are kept here. The format follows
 - Sources listed in the configuration are added on start without resetting
   the settings of those already there.
 - `source::data_dir` is deprecated in favour of `source::cache_dir`.
-
-### Changed
-
-- The default User-Agent is `newspaper-rs/VERSION
-  (+https://github.com/rangertaha/newspaper-rs)`: the crawler's own name
-  and where to read about it.
+- The default User-Agent is a current desktop browser's (Chrome, Edge,
+  Firefox or Safari), picked once per site per process (`user_agent =
+  "random"`). `user_agent = "named"` sends `newspaper-rs/VERSION
+  (+https://github.com/rangertaha/newspaper-rs)`. robots.txt rules are
+  looked up under `newspaper-rs` either way, and refusals (403, 429) are
+  never retried under another User-Agent.
 - Links of a site are downloaded best first within a crawl's limit: likely
   articles (from the URL shapes learned per site), likely matches of the
   watch rules, and fresh ones (a date in the URL); video, live, gallery

@@ -47,12 +47,23 @@ url = "grpc://127.0.0.1:7171"
 # How articles are downloaded and extracted on this machine (`newspaper -u`,
 # `newspaper source`, the MCP extract tools).
 [http]
-# user_agent = "newspaper-rs/0.1.0 (+https://github.com/rangertaha/newspaper-rs)"
+# "random" (the default): a current desktop browser's, one per site;
+# "named": newspaper-rs/VERSION (+https://github.com/rangertaha/newspaper-rs);
+# anything else is sent as it is. robots.txt rules are looked up under
+# "newspaper-rs" in every case.
+# user_agent = "random"
 # Seconds to wait for a response.
 # request_timeout = 7
 # proxy = "http://proxy.example:3128"
+# Certificate authorities (PEM) to trust besides the usual ones, such as a
+# proxy's that records or replays pages.
+# ca_certificate = "/etc/newspaper/proxy-ca.pem"
 # verify_ssl = true
-# honor_robots_txt = true
+# robots.txt is always read for the site's sitemaps; its rules are obeyed
+# only when this is true. In the EU a site's robots.txt can be its opt-out
+# from text and data mining (Directive 2019/790, art. 4): where that
+# applies, obeying it is up to you.
+# honor_robots_txt = false
 # Allow localhost and private networks (10.x, 192.168.x...).
 # allow_private_hosts = false
 # follow_meta_refresh = false

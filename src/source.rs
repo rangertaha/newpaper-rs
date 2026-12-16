@@ -72,6 +72,12 @@ fn domain_to_filename(domain: &str) -> String {
     format!("{}.txt", f.trim_end_matches('-'))
 }
 
+/// Sitemaps read per level (robots.txt's, then children of indexes).
+const MAX_SITEMAPS: usize = 6;
+/// Sitemap entries kept, and how recent they must be when dated.
+const MAX_SITEMAP_ENTRIES: usize = 400;
+const SITEMAP_DAYS: i64 = 3;
+
 /// Requests at once to one site.
 pub const MAX_PER_SITE: usize = 4;
 /// Downloads refused as too many (429) tried again, one at a time, per batch.
@@ -98,6 +104,10 @@ pub struct Source {
     pub is_parsed: bool,
     pub is_downloaded: bool,
     robots: Option<std::sync::Arc<texting_robots::Robot>>,
+    /// The site's robots.txt, read for its sitemaps.
+    pub robots_txt: Option<String>,
+    /// Recent articles from the site's sitemaps, newest first.
+    pub sitemap_entries: Vec<crate::sitemap::Entry>,
 }
 
 impl Source {
@@ -124,6 +134,8 @@ impl Source {
             is_parsed: false,
             is_downloaded: false,
             robots: None,
+            robots_txt: None,
+            sitemap_entries: Vec::new(),
         })
     }
 
@@ -166,20 +178,38 @@ impl Source {
         if !only_homepage {
             self.set_feeds();
             self.download_feeds();
+            self.download_sitemaps();
         }
         self.generate_articles(5000, only_in_path);
         metrics::add("source.articles_found", self.articles.len() as u64);
         Ok(())
     }
 
+    /// Reads robots.txt: always for its sitemaps, and for its
+    /// rules when [`Config::honor_robots_txt`] is set.
     fn init_robots(&mut self) {
-        if !self.config.honor_robots_txt || self.robots.is_some() {
+        if self.robots_txt.is_some() {
             return;
         }
         let url = format!("{}://{}/robots.txt", self.scheme, self.domain);
         match network::fetch(&network::FetchRequest::get(&url), &self.config) {
+            Ok(r) if r.status < 400 && !self.config.honor_robots_txt => {
+                self.robots_txt = Some(r.text());
+            }
             Ok(r) if r.status < 400 => {
-                let agent = self.config.user_agent().unwrap_or("newspaper").to_string();
+                self.robots_txt = Some(r.text());
+                // Rules are looked up under the crawler's own name, whatever
+                // User-Agent is sent.
+                let agent = match self.config.user_agent() {
+                    Some(ua)
+                        if ua != crate::config::RANDOM_USER_AGENT
+                            && !ua.starts_with("Mozilla/") =>
+                    {
+                        ua
+                    }
+                    _ => crate::config::ROBOTS_NAME,
+                }
+                .to_string();
                 match texting_robots::Robot::new(&agent, &r.body) {
                     Ok(robot) => self.robots = Some(std::sync::Arc::new(robot)),
                     Err(e) => log::warn!("bad robots.txt at {url}: {e}"),
@@ -305,6 +335,71 @@ impl Source {
 
     /// Finds the category pages, ordered and limited by what the site
     /// profile learned about their yield.
+    /// Reads the sitemaps robots.txt names (else `/news-sitemap.xml` and
+    /// `/sitemap.xml`), and in
+    /// sitemap indexes the news sitemaps and the latest ones, keeping the
+    /// entries of the last three days.
+    pub fn download_sitemaps(&mut self) {
+        let _t = metrics::Timer::new("source.sitemaps");
+        let mut queue: Vec<String> = self
+            .robots_txt
+            .as_deref()
+            .map(|b| crate::sitemap::robots_paths(b).sitemaps)
+            .unwrap_or_default();
+        if queue.is_empty() {
+            for p in ["news-sitemap.xml", "sitemap.xml"] {
+                queue.push(format!("{}://{}/{p}", self.scheme, self.domain));
+            }
+        }
+        queue.truncate(MAX_SITEMAPS);
+        let mut read = BTreeSet::new();
+        let mut entries: Vec<crate::sitemap::Entry> = Vec::new();
+        for _level in 0..3 {
+            queue.retain(|u| read.insert(u.clone()) && !u.ends_with(".gz"));
+            if queue.is_empty() {
+                break;
+            }
+            let mut next = Vec::new();
+            for r in self.fetch_all(&queue).into_iter().flatten() {
+                if r.status >= 300 {
+                    continue;
+                }
+                let s = crate::sitemap::parse(&r.text());
+                next.extend(crate::sitemap::pick_children(&s.children, 3));
+                entries.extend(s.entries);
+            }
+            queue = next;
+            queue.truncate(MAX_SITEMAPS);
+        }
+        let since = chrono::Utc::now() - chrono::Duration::days(SITEMAP_DAYS);
+        let site = crate::feedback::site_of(&self.url);
+        let mut seen = BTreeSet::new();
+        entries.retain(|e| {
+            e.published.is_none_or(|d| d >= since)
+                && crate::feedback::site_of(&e.url) == site
+                && seen.insert(e.url.clone())
+        });
+        // Dated entries newest first, then the undated in their order.
+        entries.sort_by_key(|e| std::cmp::Reverse(e.published));
+        entries.truncate(MAX_SITEMAP_ENTRIES);
+        metrics::add("source.sitemap_entries", entries.len() as u64);
+        self.sitemap_entries = entries;
+    }
+
+    /// Articles from the sitemaps.
+    pub fn sitemap_to_articles(&self) -> Vec<Article> {
+        let list: Vec<Article> = self
+            .sitemap_entries
+            .iter()
+            .filter(|e| self.worth(&e.url))
+            .filter_map(|e| {
+                let from = format!("{}://{}/sitemap", self.scheme, self.domain);
+                self.new_article(&e.url, &from, &e.title)
+            })
+            .collect();
+        self.memorize(list)
+    }
+
     pub fn set_categories(&mut self) {
         let urls: Vec<String> = self
             .category_urls_cached()
@@ -603,6 +698,7 @@ impl Source {
     /// Lists the articles of the categories and feeds, without duplicates.
     pub fn generate_articles(&mut self, limit: usize, only_in_path: bool) {
         let mut all = self.feeds_to_articles();
+        all.extend(self.sitemap_to_articles());
         all.extend(self.categories_to_articles());
         let mut seen_url = BTreeSet::new();
         let mut seen_norm = BTreeSet::new();

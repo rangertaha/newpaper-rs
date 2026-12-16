@@ -75,6 +75,9 @@ pub struct Config {
     pub request_timeout: Duration,
     /// Proxy URL for http and https requests.
     pub proxy: Option<String>,
+    /// A PEM file of certificate authorities to trust besides the usual
+    /// ones, such as a recording or inspecting proxy's.
+    pub ca_certificate: Option<std::path::PathBuf>,
     /// Check TLS certificates.
     pub verify_ssl: bool,
     /// Follow HTTP redirects.
@@ -97,8 +100,16 @@ pub struct Config {
     pub block_model: Option<Arc<BlockModel>>,
 }
 
+/// The `User-Agent` setting that sends a current desktop browser's
+/// User-Agent, one per site for the life of the process (the default).
+pub const RANDOM_USER_AGENT: &str = "random";
+/// The `User-Agent` setting that sends [`USER_AGENT`].
+pub const NAMED_USER_AGENT: &str = "named";
+/// The name robots.txt rules are looked up under, whatever is sent.
+pub const ROBOTS_NAME: &str = "newspaper-rs";
+
 /// The crawler's name, version and where to learn about it, as sites
-/// expect a crawler to say who it is.
+/// expect a crawler to say who it is (`user_agent = "named"`).
 pub const USER_AGENT: &str = concat!(
     "newspaper-rs/",
     env!("CARGO_PKG_VERSION"),
@@ -108,7 +119,7 @@ pub const USER_AGENT: &str = concat!(
 impl Default for Config {
     fn default() -> Self {
         let mut headers = BTreeMap::new();
-        headers.insert("User-Agent".to_string(), USER_AGENT.to_string());
+        headers.insert("User-Agent".to_string(), RANDOM_USER_AGENT.to_string());
         Config {
             min_word_count: 300,
             min_sent_count: 7,
@@ -134,6 +145,7 @@ impl Default for Config {
             request_timeout: Duration::from_secs(7),
             proxy: None,
             verify_ssl: true,
+            ca_certificate: None,
             allow_redirects: true,
             number_threads: 10,
             verbose: false,
@@ -188,7 +200,14 @@ impl Config {
         self.headers.get("User-Agent").map(String::as_str)
     }
 
+    /// Sets the User-Agent: [`RANDOM_USER_AGENT`] (`random`),
+    /// [`NAMED_USER_AGENT`] (`named`) or the string to send.
     pub fn set_user_agent(&mut self, ua: &str) {
+        let ua = if ua == NAMED_USER_AGENT {
+            USER_AGENT
+        } else {
+            ua
+        };
         self.headers
             .insert("User-Agent".to_string(), ua.to_string());
     }
@@ -220,6 +239,8 @@ mod tests {
     #[test]
     fn user_agent() {
         let mut c = Config::new();
+        assert_eq!(c.user_agent(), Some(RANDOM_USER_AGENT));
+        c.set_user_agent("named");
         assert!(c.user_agent().unwrap().starts_with("newspaper-rs/"));
         c.set_user_agent("x");
         assert_eq!(c.user_agent(), Some("x"));

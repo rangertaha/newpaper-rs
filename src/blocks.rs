@@ -10,7 +10,7 @@
 //! are article text. The weights trained on the benchmark data ship with
 //! the crate ([`BlockModel::shipped`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
@@ -467,6 +467,11 @@ pub struct BlockModel {
     /// more precise, the model misses less.
     #[serde(default = "default_use_ratio")]
     pub use_ratio: f64,
+    /// When the heuristic text is kept, its paragraphs that are blocks
+    /// scoring under this are dropped: the model's veto on boilerplate the
+    /// heuristic took. 0 turns it off.
+    #[serde(default)]
+    pub prune_below: f64,
 }
 
 fn default_use_ratio() -> f64 {
@@ -658,6 +663,7 @@ impl BlockModel {
             examples: xs.len(),
             context: None,
             use_ratio: default_use_ratio(),
+            prune_below: 0.0,
         }
     }
 
@@ -735,6 +741,38 @@ impl BlockModel {
             examples: xs.len(),
             context: Some(context),
             use_ratio: default_use_ratio(),
+            prune_below: 0.0,
+        }
+    }
+
+    /// Goes on training both stages from this model's weights on new
+    /// labelled pages (see [`Mlp::fine_tune`]).
+    pub fn fine_tune(&self, pages: &[PageData], opts: &TrainOptions, trained_on: &str) -> Self {
+        let (mut xs, mut ys, mut ws) = (Vec::new(), Vec::new(), Vec::new());
+        for p in pages {
+            xs.extend(p.features.iter().cloned());
+            ys.extend(p.labels.iter().copied());
+            ws.extend(p.weights.iter().map(|w| w.max(1.0)));
+        }
+        let net = self.net.fine_tune(&xs, &ys, Some(&ws), opts);
+        let context = self.context.as_ref().map(|c| {
+            let (mut cx, mut cy, mut cw) = (Vec::new(), Vec::new(), Vec::new());
+            for p in pages {
+                // The scores of the old first stage: it has not seen these
+                // pages, as the first stage has not seen a page at run time.
+                let first: Vec<f64> = p.features.iter().map(|x| self.net.predict(x)).collect();
+                cx.extend(context_features(&p.features, &first, &p.groups, &p.weights));
+                cy.extend(p.labels.iter().copied());
+                cw.extend(p.weights.iter().map(|w| w.max(1.0)));
+            }
+            c.fine_tune(&cx, &cy, Some(&cw), opts)
+        });
+        BlockModel {
+            net,
+            context,
+            trained_on: trained_on.to_string(),
+            examples: self.examples + xs.len(),
+            ..self.clone()
         }
     }
 
@@ -757,6 +795,11 @@ impl BlockModel {
 /// Completes a selection: the rest of a paragraph part of which was
 /// selected (lines after a `<br>`), and a heading just before selected text
 /// under the same parent (a section or list item heading).
+/// Completes a selection the way extraction does (see [`BlockModel::extract_text`]).
+pub fn complete_selection(blocks: &[Block], sel: &mut [bool]) {
+    complete(blocks, sel)
+}
+
 fn complete(blocks: &[Block], sel: &mut [bool]) {
     let n = blocks.len().min(sel.len());
     let chosen: std::collections::HashSet<NodeId> =
@@ -821,6 +864,11 @@ impl BlockModel {
     }
 
     pub fn extract_text(&self, page: &PageBlocks) -> String {
+        self.extract_scored(page).0
+    }
+
+    /// The article text and every block's score.
+    pub fn extract_scored(&self, page: &PageBlocks) -> (String, Vec<f64>) {
         let scores = self.score_page(page);
         let mut sel = self.select(&scores);
         complete(&page.blocks, &mut sel);
@@ -831,7 +879,38 @@ impl BlockModel {
             .filter(|(_, s)| **s)
             .map(|(b, _)| b.text.as_str())
             .collect();
-        parts.join("\n\n")
+        (parts.join("\n\n"), scores)
+    }
+
+    /// The heuristic text without its paragraphs that are blocks the model
+    /// scores under [`BlockModel::prune_below`]; `None` if none is dropped
+    /// or nothing would be left.
+    pub fn prune(&self, heuristic: &str, page: &PageBlocks, scores: &[f64]) -> Option<String> {
+        if self.prune_below <= 0.0 {
+            return None;
+        }
+        let mut score_of: HashMap<String, f64> = HashMap::new();
+        for (b, &s) in page.blocks.iter().zip(scores) {
+            let k = norm_words(&b.text).join(" ");
+            if !k.is_empty() {
+                let e = score_of.entry(k).or_insert(s);
+                *e = e.max(s);
+            }
+        }
+        let paras: Vec<&str> = heuristic
+            .split('\n')
+            .filter(|p| !p.trim().is_empty())
+            .collect();
+        let kept: Vec<&str> = paras
+            .iter()
+            .copied()
+            .filter(|p| {
+                score_of
+                    .get(&norm_words(p).join(" "))
+                    .is_none_or(|&s| s >= self.prune_below)
+            })
+            .collect();
+        (kept.len() < paras.len() && !kept.is_empty()).then(|| kept.join("\n\n"))
     }
 }
 
@@ -1009,6 +1088,7 @@ mod tests {
             examples: 0,
             context: None,
             use_ratio: default_use_ratio(),
+            prune_below: 0.0,
         };
         assert_eq!(
             m.select(&[0.9, 0.3, 0.8, 0.1]),

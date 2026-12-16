@@ -489,7 +489,7 @@ impl Extractor for BlockModelStep {
         let _t = metrics::Timer::new("extract.body_model");
         let sw = StopWords::new(a.config.language())?;
         let page = blocks::PageBlocks::new(&s.doc, s.top_node, &sw, &a.text, &a.title);
-        let text = model.extract_text(&page);
+        let (text, scores) = model.extract_scored(&page);
         if text.is_empty() {
             metrics::incr("extract.body_model.empty");
             return Ok(());
@@ -499,7 +499,13 @@ impl Extractor for BlockModelStep {
                 metrics::incr("extract.body_model.used");
                 a.set_text(&t);
             }
-            None => metrics::incr("extract.body_model.kept_heuristic"),
+            None => match model.prune(&a.text, &page, &scores) {
+                Some(t) => {
+                    metrics::incr("extract.body_model.pruned");
+                    a.set_text(&t);
+                }
+                None => metrics::incr("extract.body_model.kept_heuristic"),
+            },
         }
         Ok(())
     }
