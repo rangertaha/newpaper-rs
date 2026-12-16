@@ -140,7 +140,7 @@ fn title_rank(watch: &crate::watch::Watch, title: &str) -> u8 {
     }
 }
 /// Feeds read at a time by the feed reader.
-const FEEDS_PER_ROUND: u64 = 16;
+const FEEDS_PER_ROUND: u64 = 64;
 /// New items a feed read downloads: the feed is read again soon, and its
 /// newest items come first, so the rest are older stories. Without a cap a
 /// feed of a thousand items took a site's whole share of requests.
@@ -528,11 +528,24 @@ impl Daemon {
                 let _ = self.changed.wait_timeout(st, Duration::from_secs(15));
                 continue;
             }
-            for f in due {
-                if lock(&self.state).stop {
-                    return;
+            // Feeds of different sites are read at once, as many as the
+            // workers; each site's own requests stay within its slots.
+            let n = self.settings.workers.max(1);
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(n).build();
+            let read = |f: crate::db::Feed| {
+                if !lock(&self.state).stop {
+                    self.read_feed(f);
                 }
-                self.read_feed(f);
+            };
+            match pool {
+                Ok(pool) => pool.install(|| {
+                    use rayon::prelude::*;
+                    due.into_par_iter().for_each(read);
+                }),
+                Err(_) => due.into_iter().for_each(read),
+            }
+            if lock(&self.state).stop {
+                return;
             }
         }
     }
@@ -852,12 +865,17 @@ impl Daemon {
                     }
                 }
             }
-            // The least recently crawled first; among those never crawled,
-            // an order that differs from one start to the next, so no site
-            // is always last.
+            // Sites whose last crawl found watched articles first, then the
+            // least recently crawled; among those never crawled, an order
+            // that differs from one start to the next, so no site is
+            // always last.
             due.sort_by_key(|u| {
                 let s = &st.sources[u];
-                (s.last_crawl, rotation(u))
+                (
+                    std::cmp::Reverse(s.last_hits.min(1)),
+                    s.last_crawl,
+                    rotation(u),
+                )
             });
             if !due.is_empty()
                 && let Some(tx) = lock(&self.jobs).as_ref()

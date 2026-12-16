@@ -94,6 +94,9 @@ pub struct Config {
     /// Least time between the starts of two requests to one host, raised
     /// by the host's robots.txt `Crawl-delay` (up to 10 s).
     pub host_delay: Duration,
+    /// Most requests open at once to one site (its registrable domain:
+    /// `www.` and `feeds.` count together); 0 for no limit.
+    pub max_per_site: usize,
     /// Follow HTTP redirects.
     pub allow_redirects: bool,
     /// Threads for downloading the articles of a source.
@@ -172,6 +175,7 @@ impl Default for Config {
             proxy: None,
             verify_ssl: true,
             host_delay: Duration::from_millis(500),
+            max_per_site: 2,
             http_cache: None,
             cache_ttl: Duration::ZERO,
             cache_max_bytes: 1 << 30,

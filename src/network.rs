@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fmt::Debug;
 use std::io::Read;
 use std::net::{IpAddr, ToSocketAddrs};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
@@ -357,6 +357,9 @@ pub fn fetch(req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
         req.headers.extend(e.validators());
     }
     let host = urls::get_domain(&req.url);
+    // One of the site's few slots, held until the answer (and its retry
+    // under the tool's name) is in.
+    let _slot = polite.then(|| hosts::slot(&host, config.max_per_site));
     if polite {
         hosts::wait_turn(&host, config.host_delay)?;
     }
@@ -453,6 +456,69 @@ pub mod hosts {
         name_tried: bool,
         /// When the last requests were sent, the oldest first.
         sent: std::collections::VecDeque<Instant>,
+    }
+
+    /// Requests open per site, and a signal when one closes.
+    static OPEN: LazyLock<(Mutex<HashMap<String, usize>>, Condvar)> =
+        LazyLock::new(|| (Mutex::new(HashMap::new()), Condvar::new()));
+
+    /// A request slot of a site, given back when dropped.
+    #[derive(Debug)]
+    pub struct Slot(Option<String>);
+
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            let Some(site) = self.0.take() else {
+                return;
+            };
+            let (m, cv) = &*OPEN;
+            let mut open = m.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(n) = open.get_mut(&site) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    open.remove(&site);
+                }
+            }
+            cv.notify_all();
+        }
+    }
+
+    /// The registrable domain of `host` (`www.bbc.co.uk` -> `bbc.co.uk`).
+    fn site_key(host: &str) -> String {
+        let t = urls::tld_extract(&format!("https://{host}/"));
+        if t.domain.is_empty() || t.suffix.is_empty() {
+            host.to_ascii_lowercase()
+        } else {
+            format!("{}.{}", t.domain, t.suffix).to_ascii_lowercase()
+        }
+    }
+
+    /// Waits until the site of `host` has fewer than `max` requests open,
+    /// then takes a slot; `max` 0 takes none.
+    pub fn slot(host: &str, max: usize) -> Slot {
+        if max == 0 {
+            return Slot(None);
+        }
+        let site = site_key(host);
+        let (m, cv) = &*OPEN;
+        let mut open = m.lock().unwrap_or_else(|e| e.into_inner());
+        let mut waited = false;
+        while open.get(&site).copied().unwrap_or(0) >= max {
+            waited = true;
+            open = cv.wait(open).unwrap_or_else(|e| e.into_inner());
+        }
+        if waited {
+            metrics::incr("fetch.site_slot_waits");
+        }
+        *open.entry(site.clone()).or_insert(0) += 1;
+        Slot(Some(site))
+    }
+
+    /// The requests open now to the site of `host`.
+    pub fn open_requests(host: &str) -> usize {
+        let (m, _) = &*OPEN;
+        let open = m.lock().unwrap_or_else(|e| e.into_inner());
+        open.get(&site_key(host)).copied().unwrap_or(0)
     }
 
     /// How long request times are remembered.
@@ -868,6 +934,36 @@ pub fn random_user_agent() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requests_to_one_site_stay_within_its_slots() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let peak = Arc::new(AtomicUsize::new(0));
+        let threads: Vec<_> = (0..6)
+            .map(|i| {
+                let peak = Arc::clone(&peak);
+                std::thread::spawn(move || {
+                    let host = if i % 2 == 0 {
+                        "www.slots.example"
+                    } else {
+                        "feeds.slots.example"
+                    };
+                    let _s = hosts::slot(host, 2);
+                    let open = hosts::open_requests("slots.example");
+                    peak.fetch_max(open, SeqCst);
+                    std::thread::sleep(Duration::from_millis(30));
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(peak.load(SeqCst), 2);
+        assert_eq!(hosts::open_requests("www.slots.example"), 0);
+        // No limit: no slot is taken.
+        let _s = hosts::slot("free.example", 0);
+        assert_eq!(hosts::open_requests("free.example"), 0);
+    }
 
     #[test]
     fn requests_are_counted_per_site() {
