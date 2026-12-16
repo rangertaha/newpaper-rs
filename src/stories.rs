@@ -526,6 +526,7 @@ mod tests {
             title: format!("t{id}"),
             description: String::new(),
             authors: json!([]),
+            publisher: String::new(),
             text: String::new(),
             summary: String::new(),
             keywords: json!([]),

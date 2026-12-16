@@ -17,10 +17,12 @@ use chrono::Utc;
 use sea_orm::sea_query::{Expr, ExprTrait};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, Database, DatabaseConnection, EntityTrait,
-    Order, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Schema, Set,
+    Order, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Schema, Set, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+mod migrate;
 
 use crate::Article;
 use crate::classifier::PageKind;
@@ -47,6 +49,7 @@ pub mod article {
         pub id: i64,
         #[sea_orm(unique, indexed)]
         pub url: String,
+        #[sea_orm(column_name = "canonical")]
         pub canonical_url: String,
         #[sea_orm(indexed)]
         pub site: String,
@@ -54,31 +57,42 @@ pub mod article {
         pub description: String,
         /// JSON list.
         pub authors: Json,
+        /// Who publishes it: JSON-LD's publisher, else `og:site_name`, else
+        /// the domain.
+        #[sea_orm(default_value = "")]
+        pub publisher: String,
         pub text: String,
         pub summary: String,
         /// JSON list.
         pub keywords: Json,
         /// JSON list.
         pub tags: Json,
+        #[sea_orm(column_name = "image")]
         pub top_image: String,
         /// JSON list.
         pub images: Json,
         pub language: String,
         /// ISO 8601, as extracted.
+        #[sea_orm(column_name = "published")]
         pub publish_date: Option<String>,
         /// Probability that the page is an article.
+        #[sea_orm(column_name = "score")]
         pub article_score: Option<f64>,
         /// What the page is ([`crate::PageKind`], snake case).
         #[sea_orm(indexed)]
         pub kind: String,
         /// See [`super::status`].
         #[sea_orm(indexed)]
+        #[sea_orm(column_name = "review")]
         pub review_status: String,
         /// The full JSON output of the article.
         pub data: Json,
         /// The downloaded page, gzipped, to re-parse and learn from later.
+        #[sea_orm(column_name = "html")]
         pub html_gz: Option<Vec<u8>>,
+        #[sea_orm(column_name = "fetched")]
         pub fetched_at: ChronoDateTimeUtc,
+        #[sea_orm(column_name = "updated")]
         pub updated_at: ChronoDateTimeUtc,
     }
 
@@ -97,12 +111,16 @@ pub mod revision {
         #[sea_orm(primary_key)]
         pub id: i64,
         #[sea_orm(indexed)]
+        #[sea_orm(column_name = "article")]
         pub article_id: i64,
         pub field: String,
+        #[sea_orm(column_name = "old")]
         pub old_value: String,
+        #[sea_orm(column_name = "new")]
         pub new_value: String,
         /// Who made it, e.g. `human:alice` or `agent:claude`.
         pub source: String,
+        #[sea_orm(column_name = "created")]
         pub created_at: ChronoDateTimeUtc,
     }
 
@@ -124,10 +142,12 @@ pub mod feedback {
         pub url: String,
         pub site: String,
         pub source: String,
+        #[sea_orm(column_name = "verdict")]
         pub is_article: Option<bool>,
         pub rating: Option<i32>,
         /// The whole [`crate::Feedback`].
         pub payload: Json,
+        #[sea_orm(column_name = "created")]
         pub created_at: ChronoDateTimeUtc,
     }
 
@@ -141,15 +161,18 @@ pub mod crawl_run {
     use sea_orm::entity::prelude::*;
 
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "crawl_runs")]
+    #[sea_orm(table_name = "crawls")]
     pub struct Model {
         #[sea_orm(primary_key)]
         pub id: i64,
         #[sea_orm(indexed)]
         pub site: String,
+        #[sea_orm(column_name = "started")]
         pub started_at: ChronoDateTimeUtc,
+        #[sea_orm(column_name = "finished")]
         pub finished_at: ChronoDateTimeUtc,
         pub found: i64,
+        #[sea_orm(column_name = "fresh")]
         pub new_articles: i64,
         pub errors: i64,
         /// Metrics snapshot of the run.
@@ -173,6 +196,7 @@ pub mod setting_override {
         #[sea_orm(primary_key, auto_increment = false)]
         pub key: String,
         pub value: String,
+        #[sea_orm(column_name = "updated")]
         pub updated_at: ChronoDateTimeUtc,
     }
 
@@ -188,7 +212,7 @@ pub mod interest {
     use sea_orm::entity::prelude::*;
 
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
-    #[sea_orm(table_name = "interests")]
+    #[sea_orm(table_name = "watches")]
     pub struct Model {
         #[sea_orm(primary_key)]
         pub id: i64,
@@ -196,6 +220,7 @@ pub mod interest {
         #[sea_orm(indexed)]
         pub kind: String,
         pub value: String,
+        #[sea_orm(column_name = "created")]
         pub created_at: ChronoDateTimeUtc,
     }
 
@@ -228,7 +253,9 @@ pub mod site {
         /// Moving averages over the last crawls (each crawl weighs 1/5):
         /// new articles per crawl, watched matches per crawl, and the share
         /// of crawls the site answered.
+        #[sea_orm(column_name = "freshness")]
         pub new_rate: f64,
+        #[sea_orm(column_name = "yield")]
         pub hit_rate: f64,
         pub uptime: f64,
         pub crawls: i64,
@@ -236,8 +263,10 @@ pub mod site {
         pub failures: i64,
         pub articles: i64,
         pub hits: i64,
+        #[sea_orm(column_name = "crawled")]
         pub last_crawl: ChronoDateTimeUtc,
         /// When a crawl last brought a new article.
+        #[sea_orm(column_name = "refreshed")]
         pub last_new: Option<ChronoDateTimeUtc>,
     }
 
@@ -265,29 +294,39 @@ pub mod feed {
         pub kind: String,
         pub title: String,
         /// The page that linked to it.
+        #[sea_orm(column_name = "referrer")]
         pub found_on: String,
+        #[sea_orm(column_name = "added")]
         pub added_at: ChronoDateTimeUtc,
+        #[sea_orm(column_name = "read")]
         pub last_read: Option<ChronoDateTimeUtc>,
         /// When to read it next (Unix seconds).
         #[sea_orm(indexed)]
+        #[sea_orm(column_name = "due")]
         pub next_read: i64,
         /// The wait between reads, in seconds; adapts to how often the
         /// feed has new articles.
         pub interval: i64,
         /// For conditional requests.
         pub etag: String,
+        #[sea_orm(column_name = "modified")]
         pub last_modified: String,
         /// HTTP status of the last read (0: no answer).
+        #[sea_orm(column_name = "status")]
         pub last_status: i64,
+        #[sea_orm(column_name = "items")]
         pub last_items: i64,
+        #[sea_orm(column_name = "fresh")]
         pub last_new: i64,
         /// New articles it brought in all.
+        #[sea_orm(column_name = "total")]
         pub new_total: i64,
         pub reads: i64,
         /// Failed reads in a row.
         pub failures: i64,
         /// Not read any more: removed by a user, or not a feed after all.
         pub disabled: bool,
+        #[sea_orm(column_name = "error")]
         pub last_error: String,
     }
 
@@ -317,12 +356,15 @@ pub mod story {
         pub summary: String,
         /// The model that wrote it; every story is AI-generated.
         pub model: String,
+        #[sea_orm(column_name = "created")]
         pub created_at: ChronoDateTimeUtc,
+        #[sea_orm(column_name = "updated")]
         pub updated_at: ChronoDateTimeUtc,
         /// Sources cited in its text (at most [`crate::stories::MAX_SOURCES`]).
         pub sources: i64,
         /// The group's articles when its text was written: the text is
         /// rewritten once the group has grown enough.
+        #[sea_orm(column_name = "written")]
         pub written_articles: i64,
         // Metrics, updated as articles join the group; their history is in
         // [`super::story_metric`].
@@ -331,8 +373,10 @@ pub mod story {
         /// Distinct sites among them.
         pub sites: i64,
         /// When its first and newest articles were fetched.
+        #[sea_orm(column_name = "first")]
         pub first_seen: Option<ChronoDateTimeUtc>,
         #[sea_orm(indexed)]
+        #[sea_orm(column_name = "last")]
         pub last_seen: Option<ChronoDateTimeUtc>,
         /// Articles per hour over the last 6 hours: how fast it grows.
         pub velocity: f64,
@@ -355,13 +399,15 @@ pub mod story_article {
     use sea_orm::entity::prelude::*;
 
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
-    #[sea_orm(table_name = "story_articles")]
+    #[sea_orm(table_name = "members")]
     pub struct Model {
         #[sea_orm(primary_key)]
         pub id: i64,
         #[sea_orm(indexed)]
+        #[sea_orm(column_name = "story")]
         pub story_id: i64,
         #[sea_orm(indexed)]
+        #[sea_orm(column_name = "article")]
         pub article_id: i64,
         /// Its number in the story's citations, from 1; 0 for articles of
         /// the group the text does not cite.
@@ -387,7 +433,9 @@ pub mod backfill {
         /// The site's home page.
         pub site: String,
         /// Articles published from this time, and before `to_date`.
+        #[sea_orm(column_name = "since")]
         pub from_date: ChronoDateTimeUtc,
+        #[sea_orm(column_name = "until")]
         pub to_date: ChronoDateTimeUtc,
         /// Also look in the Wayback Machine's index.
         pub wayback: bool,
@@ -404,7 +452,9 @@ pub mod backfill {
         /// The URLs found, as a JSON list.
         #[serde(skip)]
         pub queue: String,
+        #[sea_orm(column_name = "created")]
         pub created_at: ChronoDateTimeUtc,
+        #[sea_orm(column_name = "updated")]
         pub updated_at: ChronoDateTimeUtc,
     }
 
@@ -419,11 +469,12 @@ pub mod story_metric {
     use sea_orm::entity::prelude::*;
 
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
-    #[sea_orm(table_name = "story_metrics")]
+    #[sea_orm(table_name = "snapshots")]
     pub struct Model {
         #[sea_orm(primary_key)]
         pub id: i64,
         #[sea_orm(indexed)]
+        #[sea_orm(column_name = "story")]
         pub story_id: i64,
         pub at: ChronoDateTimeUtc,
         pub articles: i64,
@@ -438,21 +489,39 @@ pub mod story_metric {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
-/// An article's embedding: a vector of its title and lead, for finding
-/// articles about the same thing and ranking links like past ones.
-pub mod article_vector {
+/// What a vector or a topic row belongs to.
+pub mod kind {
+    pub const ARTICLE: &str = "article";
+    pub const STORY: &str = "story";
+    pub const ENTITY: &str = "entity";
+    pub const TOPIC: &str = "topic";
+}
+
+/// Vectors: an article's embedding (its title and lead), an IPTC topic's
+/// (owner 0, `code` set), an entity's running mean of its articles'
+/// (`count` of them). The schema is shared with the Go port.
+pub mod vector {
     use sea_orm::entity::prelude::*;
 
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "article_vectors")]
+    #[sea_orm(table_name = "vectors")]
     pub struct Model {
+        /// [`super::kind`].
         #[sea_orm(primary_key, auto_increment = false)]
-        pub article_id: i64,
+        pub kind: String,
+        #[sea_orm(primary_key, auto_increment = false, indexed)]
+        pub owner: i64,
+        /// The IPTC code of a topic's vector; empty otherwise.
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub code: String,
+        #[sea_orm(primary_key, auto_increment = false)]
         pub model: String,
-        pub dim: i64,
-        /// `dim` f32s, little-endian.
+        /// f32s, little-endian.
         pub vector: Vec<u8>,
-        pub created_at: ChronoDateTimeUtc,
+        /// Vectors averaged into it (1 but for entities).
+        pub count: i64,
+        pub tagged: String,
+        pub updated: String,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -461,27 +530,28 @@ pub mod article_vector {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
-/// An IPTC Media Topic, with its vector once embedded.
-pub mod topic {
+/// IPTC Media Topics of articles, stories and entities, ranked. The
+/// schema is shared with the Go port.
+pub mod tag {
     use sea_orm::entity::prelude::*;
 
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
     #[sea_orm(table_name = "topics")]
     pub struct Model {
-        /// The IPTC code, such as `16000000` (conflict, war and peace).
+        /// [`super::kind`].
         #[sea_orm(primary_key, auto_increment = false)]
+        pub kind: String,
+        #[sea_orm(primary_key, auto_increment = false, indexed)]
+        pub owner: i64,
+        #[sea_orm(primary_key, auto_increment = false, indexed)]
         pub code: String,
-        /// The broader topic's code; empty at the top level.
-        #[sea_orm(indexed)]
-        pub parent: String,
-        pub label: String,
-        pub definition: String,
-        /// 1 for the 17 top-level topics.
-        pub level: i64,
-        /// The embedding model of `vector`; empty until embedded.
+        /// 1 for the best.
+        pub rank: i64,
+        /// How well it fits, 0 to 1.
+        pub score: f64,
+        /// What tagged it: an embedding model, `lexical` or `llm`.
         pub model: String,
-        #[serde(skip)]
-        pub vector: Vec<u8>,
+        pub tagged: String,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -490,29 +560,40 @@ pub mod topic {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
-/// An article's IPTC topics.
-pub mod article_topic {
-    use sea_orm::entity::prelude::*;
+/// An IPTC Media Topic, with a vector once embedded (one per model).
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize)]
+pub struct Topic {
+    /// The IPTC code, such as `16000000` (conflict, war and peace).
+    pub code: String,
+    /// The broader topic's code; empty at the top level.
+    pub parent: String,
+    pub label: String,
+    pub definition: String,
+    /// 1 for the 17 top-level topics.
+    pub level: i64,
+    /// The embedding model of `vector`; empty until embedded.
+    pub model: String,
+    #[serde(skip)]
+    pub vector: Vec<u8>,
+}
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
-    #[sea_orm(table_name = "article_topics")]
-    pub struct Model {
-        #[sea_orm(primary_key)]
-        pub id: i64,
-        #[sea_orm(indexed)]
-        pub article_id: i64,
-        #[sea_orm(indexed)]
-        pub code: String,
-        /// How well it fits, 0 to 1.
-        pub score: f64,
-        /// What tagged it: `vector` (similarity to the topic) or `llm`.
-        pub source: String,
-    }
+/// An article's IPTC topic.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ArticleTopic {
+    pub article_id: i64,
+    pub code: String,
+    pub score: f64,
+    pub rank: i64,
+    /// What tagged it.
+    pub source: String,
+}
 
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
+/// A story's IPTC topic.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct StoryTopic {
+    pub story_id: i64,
+    pub code: String,
+    pub score: f64,
 }
 
 /// A named entity: a person, organization, place or other, once per type
@@ -546,7 +627,9 @@ pub mod entity {
         pub articles: i64,
         pub mentions: i64,
         /// RFC 3339 UTC with seconds, e.g. "2026-12-16T05:40:12Z".
+        #[sea_orm(column_name = "first")]
         pub first_seen: String,
+        #[sea_orm(column_name = "last")]
         pub last_seen: String,
     }
 
@@ -561,12 +644,16 @@ pub mod article_entity {
     use sea_orm::entity::prelude::*;
 
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
-    #[sea_orm(table_name = "article_entities")]
+    #[sea_orm(table_name = "mentions")]
     pub struct Model {
-        #[sea_orm(primary_key, auto_increment = false)]
+        #[sea_orm(primary_key, auto_increment = false, column_name = "article")]
         pub article_id: i64,
-        #[sea_orm(primary_key, auto_increment = false, indexed)]
+        #[sea_orm(primary_key, auto_increment = false, indexed, column_name = "entity")]
         pub entity_id: i64,
+        /// "author", "publisher", or empty for a name in the text; an
+        /// author also named in the text is an author.
+        pub role: String,
+        #[sea_orm(column_name = "count")]
         pub mentions: i64,
     }
 
@@ -675,9 +762,74 @@ fn stamp() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// How strong a mention's role is: author, then publisher, then a name in
+/// the text.
+fn role_rank(role: &str) -> u8 {
+    match role {
+        "author" => 2,
+        "publisher" => 1,
+        _ => 0,
+    }
+}
+
+/// Replaces the topics of one owner tagged by `model`, ranked by score.
+async fn set_tags(
+    db: &impl sea_orm::ConnectionTrait,
+    k: &str,
+    owner: i64,
+    topics: &[(String, f64)],
+    model: &str,
+) -> std::result::Result<(), sea_orm::DbErr> {
+    tag::Entity::delete_many()
+        .filter(tag::Column::Kind.eq(k))
+        .filter(tag::Column::Owner.eq(owner))
+        .filter(tag::Column::Model.eq(model))
+        .exec(db)
+        .await?;
+    let mut ranked: Vec<&(String, f64)> = topics.iter().collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let now = stamp();
+    for (i, (code, score)) in ranked.into_iter().enumerate() {
+        // One row per code: a code another model tagged is taken over.
+        tag::Entity::delete_many()
+            .filter(tag::Column::Kind.eq(k))
+            .filter(tag::Column::Owner.eq(owner))
+            .filter(tag::Column::Code.eq(code))
+            .exec(db)
+            .await?;
+        tag::ActiveModel {
+            kind: Set(k.to_string()),
+            owner: Set(owner),
+            code: Set(code.clone()),
+            rank: Set(i as i64 + 1),
+            score: Set(*score),
+            model: Set(model.to_string()),
+            tagged: Set(now.clone()),
+        }
+        .insert(db)
+        .await?;
+    }
+    Ok(())
+}
+
+/// One owner's topics, the best first.
+async fn tags(
+    db: &sea_orm::DatabaseConnection,
+    k: &str,
+    owner: i64,
+) -> std::result::Result<Vec<tag::Model>, sea_orm::DbErr> {
+    tag::Entity::find()
+        .filter(tag::Column::Kind.eq(k))
+        .filter(tag::Column::Owner.eq(owner))
+        .filter(tag::Column::Code.ne(""))
+        .order_by_desc(tag::Column::Score)
+        .all(db)
+        .await
+}
+
 /// Sets the entities' article and mention counts from their links.
 async fn recount_entities(
-    db: &sea_orm::DatabaseConnection,
+    db: &impl sea_orm::ConnectionTrait,
     ids: &[i64],
 ) -> std::result::Result<(), sea_orm::DbErr> {
     let ids: std::collections::BTreeSet<i64> = ids.iter().copied().collect();
@@ -686,10 +838,12 @@ async fn recount_entities(
             .filter(article_entity::Column::EntityId.eq(id))
             .all(db)
             .await?;
+        let articles: std::collections::BTreeSet<i64> =
+            links.iter().map(|l| l.article_id).collect();
         entity::Entity::update_many()
             .col_expr(
                 entity::Column::Articles,
-                sea_orm::sea_query::Expr::value(links.len() as i64),
+                sea_orm::sea_query::Expr::value(articles.len() as i64),
             )
             .col_expr(
                 entity::Column::Mentions,
@@ -760,28 +914,8 @@ pub struct NamedEntity {
     pub meta: Value,
     /// Times the article names it (at least 1).
     pub mentions: i64,
-}
-
-/// A story's IPTC topics: its five best, from a vector of its own text.
-pub mod story_topic {
-    use sea_orm::entity::prelude::*;
-
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
-    #[sea_orm(table_name = "story_topics")]
-    pub struct Model {
-        #[sea_orm(primary_key)]
-        pub id: i64,
-        #[sea_orm(indexed)]
-        pub story_id: i64,
-        #[sea_orm(indexed)]
-        pub code: String,
-        pub score: f64,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
+    /// "author", "publisher", or empty for a name in the text.
+    pub role: String,
 }
 
 /// f32s as little-endian bytes, as vectors are stored.
@@ -800,7 +934,6 @@ pub fn vector_from_bytes(b: &[u8]) -> Vec<f32> {
 
 pub use article::Model as StoredArticle;
 pub use article_entity::Model as ArticleEntity;
-pub use article_topic::Model as ArticleTopic;
 pub use backfill::Model as Backfill;
 pub use crawl_run::Model as CrawlRun;
 pub use interest::Model as Interest;
@@ -818,8 +951,6 @@ pub use feed::Model as Feed;
 pub use revision::Model as Revision;
 pub use story::Model as Story;
 pub use story_metric::Model as StoryMetric;
-pub use story_topic::Model as StoryTopic;
-pub use topic::Model as Topic;
 
 /// What to look for in [`Store::search`]. Empty fields match everything.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1039,6 +1170,8 @@ pub trait Store: Send + Sync {
     /// Replaces the entities the article names with these, adding those not
     /// known yet, and updates every touched entity's counts.
     fn set_article_entities(&self, article_id: i64, entities: &[NamedEntity]) -> Result<()>;
+    /// Sets who publishes a stored article.
+    fn set_publisher(&self, article_id: i64, publisher: &str) -> Result<()>;
     /// The article's entities, with how often it names each.
     fn article_entities(&self, article_id: i64) -> Result<Vec<(Entity, i64)>>;
     /// Entities (of one type) named by the most articles.
@@ -1324,6 +1457,7 @@ impl SqliteStore {
             let db = Database::connect(opts).await?;
             db.execute_unprepared("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
                 .await?;
+            migrate::before(&db).await?;
             let schema = Schema::new(db.get_database_backend());
             macro_rules! table {
                 ($e:expr) => {{
@@ -1344,10 +1478,8 @@ impl SqliteStore {
             table!(feed::Entity);
             table!(story::Entity);
             table!(story_article::Entity);
-            table!(article_vector::Entity);
-            table!(topic::Entity);
-            table!(article_topic::Entity);
-            table!(story_topic::Entity);
+            table!(vector::Entity);
+            table!(tag::Entity);
             table!(story_metric::Entity);
             table!(backfill::Entity);
             table!(entity::Entity);
@@ -1357,9 +1489,29 @@ impl SqliteStore {
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_entities_type_key ON entities(type, key)",
             )
             .await?;
+            migrate::after(&db).await?;
             Ok::<_, sea_orm::DbErr>(db)
         })?;
         Ok(SqliteStore { db, rt })
+    }
+
+    /// Runs SQL statements, panicking on failure: for tests.
+    #[cfg(test)]
+    pub(crate) fn raw(&self, sql: &str) {
+        self.block(self.db.execute_unprepared(sql))
+            .expect("the SQL runs");
+    }
+
+    /// The first column of a query's first row: for tests.
+    #[cfg(test)]
+    pub(crate) fn raw_count(&self, sql: &str) -> i64 {
+        self.block(self.db.query_one_raw(sea_orm::Statement::from_string(
+            sea_orm::DbBackend::Sqlite,
+            sql.to_string(),
+        )))
+        .expect("the SQL runs")
+        .and_then(|r| r.try_get_by_index::<i64>(0).ok())
+        .unwrap_or(-1)
     }
 
     /// Runs a query to completion. From inside an async runtime (the
@@ -1448,7 +1600,7 @@ impl Store for SqliteStore {
             Some(s) if s < 0.5 => "unknown".to_string(),
             _ => kind_name(PageKind::Article),
         };
-        self.block(async {
+        let id = self.block(async {
             let existing = article::Entity::find()
                 .filter(article::Column::Url.eq(a.url.as_str()))
                 .one(&self.db)
@@ -1464,6 +1616,7 @@ impl Store for SqliteStore {
                 article_score: Set(a.article_score),
                 data: Set(data),
                 html_gz: Set(gzip(&a.html)),
+                publisher: Set(crate::insight::publisher_of(a)),
                 updated_at: Set(now),
                 ..Default::default()
             };
@@ -1486,12 +1639,15 @@ impl Store for SqliteStore {
                     // A new title or lead makes the article's vector (and
                     // the topics from it) stale: it is embedded again.
                     if !reviewed && (e.title != a.title || e.description != a.meta_description) {
-                        article_vector::Entity::delete_by_id(e.id)
+                        vector::Entity::delete_many()
+                            .filter(vector::Column::Kind.eq(kind::ARTICLE))
+                            .filter(vector::Column::Owner.eq(e.id))
                             .exec(&self.db)
                             .await?;
-                        article_topic::Entity::delete_many()
-                            .filter(article_topic::Column::ArticleId.eq(e.id))
-                            .filter(article_topic::Column::Source.eq("vector"))
+                        tag::Entity::delete_many()
+                            .filter(tag::Column::Kind.eq(kind::ARTICLE))
+                            .filter(tag::Column::Owner.eq(e.id))
+                            .filter(tag::Column::Model.ne("lexical"))
                             .exec(&self.db)
                             .await?;
                     }
@@ -1503,8 +1659,13 @@ impl Store for SqliteStore {
                     m.insert(&self.db).await.map(|r| r.id)
                 }
             }
-        })
-        .map_err(Into::into)
+        })?;
+        // Every stored article gets its entities (authors and publisher
+        // included) and topics; a failure there does not lose the article.
+        if let Err(e) = crate::insight::enrich(self, id, a) {
+            log::warn!("cannot enrich {}: {e}", a.url);
+        }
+        Ok(id)
     }
 
     fn get(&self, id: i64) -> Result<Option<StoredArticle>> {
@@ -1569,11 +1730,14 @@ impl Store for SqliteStore {
                     .filter(revision::Column::ArticleId.eq(id))
                     .exec(&self.db)
                     .await?;
-                article_vector::Entity::delete_by_id(id)
+                vector::Entity::delete_many()
+                    .filter(vector::Column::Kind.eq(kind::ARTICLE))
+                    .filter(vector::Column::Owner.eq(id))
                     .exec(&self.db)
                     .await?;
-                article_topic::Entity::delete_many()
-                    .filter(article_topic::Column::ArticleId.eq(id))
+                tag::Entity::delete_many()
+                    .filter(tag::Column::Kind.eq(kind::ARTICLE))
+                    .filter(tag::Column::Owner.eq(id))
                     .exec(&self.db)
                     .await?;
                 story_article::Entity::delete_many()
@@ -1602,10 +1766,7 @@ impl Store for SqliteStore {
         Ok(self.block(
             article::Entity::find()
                 .filter(article::Column::ReviewStatus.eq(status::PENDING))
-                .order_by(
-                    Expr::cust("abs(coalesce(article_score, 0.5) - 0.5)"),
-                    Order::Asc,
-                )
+                .order_by(Expr::cust("abs(coalesce(score, 0.5) - 0.5)"), Order::Asc)
                 .order_by_desc(article::Column::Id)
                 .limit(limit)
                 .all(&self.db),
@@ -1885,15 +2046,22 @@ impl Store for SqliteStore {
     }
 
     fn save_vector(&self, article_id: i64, model: &str, v: &[f32]) -> Result<()> {
-        let m = article_vector::ActiveModel {
-            article_id: Set(article_id),
+        let now = stamp();
+        let m = vector::ActiveModel {
+            kind: Set(kind::ARTICLE.into()),
+            owner: Set(article_id),
+            code: Set(String::new()),
             model: Set(model.to_string()),
-            dim: Set(v.len() as i64),
             vector: Set(vector_bytes(v)),
-            created_at: Set(Utc::now()),
+            count: Set(1),
+            tagged: Set(now.clone()),
+            updated: Set(now),
         };
         self.block(async {
-            article_vector::Entity::delete_by_id(article_id)
+            vector::Entity::delete_many()
+                .filter(vector::Column::Kind.eq(kind::ARTICLE))
+                .filter(vector::Column::Owner.eq(article_id))
+                .filter(vector::Column::Model.eq(model))
                 .exec(&self.db)
                 .await?;
             m.insert(&self.db).await
@@ -1917,9 +2085,10 @@ impl Store for SqliteStore {
                 .filter(
                     article::Column::Id.in_subquery(
                         sea_orm::sea_query::Query::select()
-                            .column(article_vector::Column::ArticleId)
-                            .from(article_vector::Entity)
-                            .and_where(article_vector::Column::Model.eq(model))
+                            .column(vector::Column::Owner)
+                            .from(vector::Entity)
+                            .and_where(vector::Column::Kind.eq(kind::ARTICLE))
+                            .and_where(vector::Column::Model.eq(model))
                             .to_owned(),
                     ),
                 )
@@ -1928,12 +2097,14 @@ impl Store for SqliteStore {
                 .all(&self.db)
                 .await?;
             let ids: Vec<i64> = arts.iter().map(|a| a.id).collect();
-            let vecs: std::collections::HashMap<i64, Vec<f32>> = article_vector::Entity::find()
-                .filter(article_vector::Column::ArticleId.is_in(ids))
+            let vecs: std::collections::HashMap<i64, Vec<f32>> = vector::Entity::find()
+                .filter(vector::Column::Kind.eq(kind::ARTICLE))
+                .filter(vector::Column::Model.eq(model))
+                .filter(vector::Column::Owner.is_in(ids))
                 .all(&self.db)
                 .await?
                 .into_iter()
-                .map(|v| (v.article_id, vector_from_bytes(&v.vector)))
+                .map(|v| (v.owner, vector_from_bytes(&v.vector)))
                 .collect();
             Ok::<_, sea_orm::DbErr>(
                 arts.into_iter()
@@ -1949,9 +2120,10 @@ impl Store for SqliteStore {
                 .filter(
                     article::Column::Id.not_in_subquery(
                         sea_orm::sea_query::Query::select()
-                            .column(article_vector::Column::ArticleId)
-                            .from(article_vector::Entity)
-                            .and_where(article_vector::Column::Model.eq(model))
+                            .column(vector::Column::Owner)
+                            .from(vector::Entity)
+                            .and_where(vector::Column::Kind.eq(kind::ARTICLE))
+                            .and_where(vector::Column::Model.eq(model))
                             .to_owned(),
                     ),
                 )
@@ -2097,21 +2269,38 @@ impl Store for SqliteStore {
         })?)
     }
 
+    fn set_publisher(&self, article_id: i64, publisher: &str) -> Result<()> {
+        self.block(
+            article::Entity::update_many()
+                .col_expr(
+                    article::Column::Publisher,
+                    Expr::value(publisher.to_string()),
+                )
+                .filter(article::Column::Id.eq(article_id))
+                .exec(&self.db),
+        )?;
+        Ok(())
+    }
+
     fn set_article_entities(&self, article_id: i64, entities: &[NamedEntity]) -> Result<()> {
         self.block(async {
+            // One commit for the article's links, not one per row.
+            let txn = self.db.begin().await?;
+            let db = &txn;
             let mut touched: Vec<i64> = article_entity::Entity::find()
                 .filter(article_entity::Column::ArticleId.eq(article_id))
-                .all(&self.db)
+                .all(db)
                 .await?
                 .iter()
                 .map(|l| l.entity_id)
                 .collect();
             article_entity::Entity::delete_many()
                 .filter(article_entity::Column::ArticleId.eq(article_id))
-                .exec(&self.db)
+                .exec(db)
                 .await?;
-            // Mentions per entity, a name given twice counted once more.
-            let mut links: std::collections::BTreeMap<i64, i64> = Default::default();
+            // Mentions per entity, a name given twice counted once more;
+            // its role the strongest given (author, publisher, none).
+            let mut links: std::collections::BTreeMap<i64, (String, i64)> = Default::default();
             for e in entities {
                 let t = entity_type::parse(&e.entity_type).unwrap_or(entity_type::MISC);
                 let Some(name) = clean_entity_name(t, &e.name) else {
@@ -2122,7 +2311,7 @@ impl Store for SqliteStore {
                 let old = entity::Entity::find()
                     .filter(entity::Column::EntityType.eq(t))
                     .filter(entity::Column::Key.eq(&key))
-                    .one(&self.db)
+                    .one(db)
                     .await?;
                 let id = match old {
                     Some(m) => {
@@ -2144,7 +2333,7 @@ impl Store for SqliteStore {
                             a.description = Set(e.description.trim().to_string());
                         }
                         a.last_seen = Set(now);
-                        a.update(&self.db).await?;
+                        a.update(db).await?;
                         id
                     }
                     None => {
@@ -2166,24 +2355,31 @@ impl Store for SqliteStore {
                             last_seen: Set(now),
                             ..Default::default()
                         }
-                        .insert(&self.db)
+                        .insert(db)
                         .await?
                         .id
                     }
                 };
-                *links.entry(id).or_default() += Ord::max(e.mentions, 1);
+                let l = links.entry(id).or_default();
+                l.1 += Ord::max(e.mentions, 1);
+                if role_rank(&e.role) > role_rank(&l.0) {
+                    l.0 = e.role.clone();
+                }
             }
-            for (&entity_id, &mentions) in &links {
+            for (&entity_id, (role, mentions)) in &links {
+                let mentions = *mentions;
                 article_entity::ActiveModel {
                     article_id: Set(article_id),
                     entity_id: Set(entity_id),
+                    role: Set(role.clone()),
                     mentions: Set(mentions),
                 }
-                .insert(&self.db)
+                .insert(db)
                 .await?;
                 touched.push(entity_id);
             }
-            recount_entities(&self.db, &touched).await
+            recount_entities(db, &touched).await?;
+            txn.commit().await
         })?;
         Ok(())
     }
@@ -2337,11 +2533,26 @@ impl Store for SqliteStore {
 
     fn save_topics(&self, topics: &[Topic]) -> Result<()> {
         self.block(async {
-            for t in topics {
-                topic::Entity::delete_by_id(t.code.clone())
+            for t in topics.iter().filter(|t| !t.vector.is_empty()) {
+                vector::Entity::delete_many()
+                    .filter(vector::Column::Kind.eq(kind::TOPIC))
+                    .filter(vector::Column::Code.eq(&t.code))
+                    .filter(vector::Column::Model.eq(&t.model))
                     .exec(&self.db)
                     .await?;
-                topic::ActiveModel::from(t.clone()).insert(&self.db).await?;
+                let now = stamp();
+                vector::ActiveModel {
+                    kind: Set(kind::TOPIC.into()),
+                    owner: Set(0),
+                    code: Set(t.code.clone()),
+                    model: Set(t.model.clone()),
+                    vector: Set(t.vector.clone()),
+                    count: Set(1),
+                    tagged: Set(now.clone()),
+                    updated: Set(now),
+                }
+                .insert(&self.db)
+                .await?;
             }
             Ok::<_, sea_orm::DbErr>(())
         })?;
@@ -2349,11 +2560,33 @@ impl Store for SqliteStore {
     }
 
     fn topics(&self) -> Result<Vec<Topic>> {
-        Ok(self.block(
-            topic::Entity::find()
-                .order_by_asc(topic::Column::Code)
+        // The vocabulary is built in; its vectors are stored, one per
+        // model.
+        let mut vecs: std::collections::HashMap<String, Vec<(String, Vec<u8>)>> =
+            Default::default();
+        for v in self.block(
+            vector::Entity::find()
+                .filter(vector::Column::Kind.eq(kind::TOPIC))
                 .all(&self.db),
-        )?)
+        )? {
+            vecs.entry(v.code).or_default().push((v.model, v.vector));
+        }
+        let mut out = Vec::new();
+        for t in crate::topics::vocabulary() {
+            match vecs.remove(&t.code) {
+                Some(vs) => {
+                    for (model, vector) in vs {
+                        out.push(Topic {
+                            model,
+                            vector,
+                            ..t.clone()
+                        });
+                    }
+                }
+                None => out.push(t),
+            }
+        }
+        Ok(out)
     }
 
     fn set_article_topics(
@@ -2362,90 +2595,70 @@ impl Store for SqliteStore {
         topics: &[(String, f64)],
         source: &str,
     ) -> Result<()> {
-        self.block(async {
-            article_topic::Entity::delete_many()
-                .filter(article_topic::Column::ArticleId.eq(article_id))
-                .filter(article_topic::Column::Source.eq(source))
-                .exec(&self.db)
-                .await?;
-            for (code, score) in topics {
-                article_topic::ActiveModel {
-                    article_id: Set(article_id),
-                    code: Set(code.clone()),
-                    score: Set(*score),
-                    source: Set(source.to_string()),
-                    ..Default::default()
-                }
-                .insert(&self.db)
-                .await?;
-            }
-            Ok::<_, sea_orm::DbErr>(())
-        })?;
+        self.block(set_tags(
+            &self.db,
+            kind::ARTICLE,
+            article_id,
+            topics,
+            source,
+        ))?;
         Ok(())
     }
 
     fn article_topics(&self, article_id: i64) -> Result<Vec<ArticleTopic>> {
-        Ok(self.block(
-            article_topic::Entity::find()
-                .filter(article_topic::Column::ArticleId.eq(article_id))
-                .filter(article_topic::Column::Code.ne(""))
-                .order_by_desc(article_topic::Column::Score)
-                .all(&self.db),
-        )?)
+        Ok(self
+            .block(tags(&self.db, kind::ARTICLE, article_id))?
+            .into_iter()
+            .map(|t| ArticleTopic {
+                article_id: t.owner,
+                code: t.code,
+                score: t.score,
+                rank: t.rank,
+                source: t.model,
+            })
+            .collect())
     }
 
     fn set_story_topics(&self, story_id: i64, topics: &[(String, f64)]) -> Result<()> {
-        self.block(async {
-            story_topic::Entity::delete_many()
-                .filter(story_topic::Column::StoryId.eq(story_id))
-                .exec(&self.db)
-                .await?;
-            for (code, score) in topics {
-                story_topic::ActiveModel {
-                    story_id: Set(story_id),
-                    code: Set(code.clone()),
-                    score: Set(*score),
-                    ..Default::default()
-                }
-                .insert(&self.db)
-                .await?;
-            }
-            Ok::<_, sea_orm::DbErr>(())
-        })?;
+        self.block(set_tags(&self.db, kind::STORY, story_id, topics, ""))?;
         Ok(())
     }
 
     fn story_topics(&self, story_id: i64) -> Result<Vec<StoryTopic>> {
-        Ok(self.block(
-            story_topic::Entity::find()
-                .filter(story_topic::Column::StoryId.eq(story_id))
-                .order_by_desc(story_topic::Column::Score)
-                .all(&self.db),
-        )?)
+        Ok(self
+            .block(tags(&self.db, kind::STORY, story_id))?
+            .into_iter()
+            .map(|t| StoryTopic {
+                story_id: t.owner,
+                code: t.code,
+                score: t.score,
+            })
+            .collect())
     }
 
     fn untagged(&self, model: &str, limit: u64) -> Result<Vec<(StoredArticle, Vec<f32>)>> {
         Ok(self.block(async {
-            let vecs = article_vector::Entity::find()
-                .filter(article_vector::Column::Model.eq(model))
+            // Articles with a vector and no topics from a model yet.
+            let vecs = vector::Entity::find()
+                .filter(vector::Column::Kind.eq(kind::ARTICLE))
+                .filter(vector::Column::Model.eq(model))
                 .filter(
-                    article_vector::Column::ArticleId.not_in_subquery(
+                    vector::Column::Owner.not_in_subquery(
                         sea_orm::sea_query::Query::select()
-                            .column(article_topic::Column::ArticleId)
-                            .from(article_topic::Entity)
+                            .column(tag::Column::Owner)
+                            .from(tag::Entity)
+                            .and_where(tag::Column::Kind.eq(kind::ARTICLE))
+                            .and_where(tag::Column::Model.ne("lexical"))
                             .to_owned(),
                     ),
                 )
-                .order_by_desc(article_vector::Column::ArticleId)
+                .order_by_desc(vector::Column::Owner)
                 .limit(limit)
                 .all(&self.db)
                 .await?;
             let mut out = Vec::new();
             for v in vecs {
-                if let Some(a) = article::Entity::find_by_id(v.article_id)
-                    .one(&self.db)
-                    .await?
-                {
+                if let Some(a) = article::Entity::find_by_id(v.owner).one(&self.db).await? {
                     out.push((a, vector_from_bytes(&v.vector)));
                 }
             }

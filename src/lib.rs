@@ -35,6 +35,8 @@ pub mod feeds;
 pub mod frontier;
 pub mod http_cache;
 #[cfg(feature = "db")]
+pub mod insight;
+#[cfg(feature = "db")]
 pub mod interests;
 pub mod languages;
 pub mod learn;

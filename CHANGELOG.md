@@ -6,7 +6,14 @@ All notable changes to this project are kept here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- The database schema is shared with the Go port: one-word table and column names (`crawls`, `watches`, `members`, `snapshots`, `mentions`; `published`, `canonical`, `image`...), article, story and entity topics in one `topics` table, and all vectors in one `vectors` table. Older databases are upgraded in place when opened (`PRAGMA user_version` 2).
+
 ### Added
+- Every stored article gets its named entities and IPTC topics as it is saved: authors (bylines naming an agency or desk become organizations) and the publisher (JSON-LD, then `og:site_name`, then the domain) are entities with a role; names in the text are typed as people, organizations, places or events offline.
+- `rnews topics -u TARGET` and `rnews entities|entity|e -u TARGET`: the topics or entities of an article, a site or an address (IP, URL or domain), with crawl options for sites, `--type`, `--llm` and `--of json`.
+- `rnews db enrich` gives articles stored before this their entities and topics.
+- `quality` reports the share of articles with a publisher and with an author entity.
 - `rnews server` runs the news server (the same as `newspaperd`), with `--grpc ADDR` and `--http ADDR` for its APIs (`--listen` and `--public` still work).
 - The server takes on more or less work from the machine's free memory and load (`[load]`: `min_free_memory_mb`, `max_load_per_core`, `max_scale`, also live settings): under pressure its crawl workers, fetchers and feed readers halve at each reading, down to one each; under half the memory floor new work pauses; with room to spare and work waiting they grow up to `max_scale` times. Metrics `load.share`, `load.pauses`, `memory.available_bytes`.
 - docs/commands.md: the command line shared with the Go port.
