@@ -7,6 +7,7 @@ All notable changes to this project are kept here. The format follows
 ## [Unreleased]
 
 ### Added
+- `[http] max_per_site` (default 2): most requests open at once to one site, `www.`, `feeds.` and its other subdomains together, however many sites are crawled at once. The daemon reads feeds of different sites in parallel (as many as `[daemon] workers`), and crawls sites whose last crawl found watched articles first.
 
 - A catalogue of 14,000+ known news sites (domain, country, home page)
   from the GNS spider catalogue: `newspaper::sites`, `newsr sites`

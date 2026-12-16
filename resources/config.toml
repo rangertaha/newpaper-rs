@@ -73,6 +73,10 @@ url = "grpc://127.0.0.1:7171"
 # alone for their Retry-After (up to 2 minutes), those showing a bot check
 # for 10 minutes, and those refusing 4 times in a row for 30 minutes.
 # host_delay_ms = 500
+# Most requests open at once to one site (www., feeds. and its other
+# subdomains count together), however many sites are crawled at once.
+# 0: no limit.
+# max_per_site = 2
 # robots.txt is always read for the site's sitemaps; its rules are obeyed
 # only when this is true. In the EU a site's robots.txt can be its opt-out
 # from text and data mining (Directive 2019/790, art. 4): where that

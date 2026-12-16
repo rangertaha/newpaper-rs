@@ -60,6 +60,8 @@ section!(
         ca_certificate: String,
         /// Least milliseconds between two requests to one host.
         host_delay_ms: u64,
+        /// Most requests open at once to one site; 0 for no limit.
+        max_per_site: usize,
         verify_ssl: bool,
         honor_robots_txt: bool,
         allow_private_hosts: bool,
@@ -552,6 +554,9 @@ impl ConfigFile {
         }
         if let Some(ms) = h.host_delay_ms {
             config.host_delay = Duration::from_millis(ms);
+        }
+        if let Some(n) = h.max_per_site {
+            config.max_per_site = n;
         }
         if let Some(v) = h.honor_robots_txt {
             config.honor_robots_txt = v;
