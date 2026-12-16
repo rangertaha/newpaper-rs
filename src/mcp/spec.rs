@@ -20,6 +20,8 @@ into AI-written stories, and learns from reviews.
 - search_articles / get_article: stored articles; search_articles with
   entity finds those naming a person, organization, place or event.
 - list_entities: the entities named by the most articles.
+- news_sites: 14,000+ known news sites by country or name; whether a URL is
+  on one. Add one to a server with add_source and its home page.
 - list_stories / get_story: AI-written stories of groups of articles, with
   their sources, IPTC topics and metrics (articles, sites, velocity in
   articles per hour, cohesion 0 to 1) over time.
@@ -134,6 +136,14 @@ pub fn output_schema(tool: &str) -> Value {
             "The configured servers.",
         ),
         "list_stories" => list("stories", story(), "AI-written stories, the newest first."),
+        "news_sites" => object(
+            json!({"sites": {"type": "array", "items": object(
+                       json!({"domain": {"type": "string"}, "country": {"type": "string"},
+                              "home": {"type": "string"}}),
+                       "A known news site.")},
+                   "total": {"type": "integer", "description": "Sites in the catalogue."}}),
+            "Known news sites.",
+        ),
         "list_entities" => list(
             "entities",
             object(
@@ -184,6 +194,7 @@ pub fn annotations(tool: &str) -> Value {
             | "list_stories"
             | "get_story"
             | "list_entities"
+            | "news_sites"
     );
     // Tools that reach the web rather than only stored data.
     let open_world = matches!(

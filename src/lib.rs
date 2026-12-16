@@ -49,6 +49,7 @@ pub mod pipeline;
 pub mod providers;
 pub mod selector;
 pub mod sitemap;
+pub mod sites;
 pub mod source;
 pub mod text;
 pub mod urls;

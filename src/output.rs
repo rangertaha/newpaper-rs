@@ -440,6 +440,15 @@ impl<'a> OutputFormatter<'a> {
         {
             return;
         }
+        // A last paragraph of prose is the article's ending, not media:
+        // every node of the copied body is deep enough to match below, so
+        // the last paragraph of a page was always lost (R438, R680).
+        if doc.tag(last) == "p"
+            && doc.text(last).split_whitespace().count() >= 5
+            && !self.highlink(doc, last)
+        {
+            return;
+        }
         if doc.depth(last) >= 2 || self.highlink(doc, last) {
             doc.remove(last, &[]);
         }
@@ -449,6 +458,18 @@ impl<'a> OutputFormatter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_paragraph_is_kept() {
+        let html = r#"<html><body><div><p>The first paragraph of the story tells what happened in the town.</p>
+            <p>The second paragraph says who was there and why it matters to them.</p>
+            <p>It is perfect for the purpose <a href="/x">and costs little</a>, and I wore it all weekend.</p></div></body></html>"#;
+        let doc = Document::parse(html);
+        let sw = StopWords::new("en").unwrap();
+        let top = doc.find_all(doc.root(), "div")[0];
+        let (text, _) = OutputFormatter::new(&sw, false).format(&doc, top, "");
+        assert!(text.contains("all weekend"), "{text}");
+    }
 
     #[test]
     fn substantial_unscored_blocks_are_kept_unless_boilerplate() {

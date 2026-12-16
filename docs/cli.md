@@ -174,9 +174,12 @@ $ newspaper forget                   # everything
 ## Other commands
 
 ```console
-$ newspaper languages
-$ newspaper popular              # home pages of popular news sites
-$ newspaper hot                  # trending search terms
+$ newsr languages
+$ newsr popular              # home pages of popular news sites
+$ newsr sites --country gb   # known news sites (14,000+), by country or name
+$ newsr sites https://www.bbc.co.uk/news   # is this a known news site?
+$ newsr sites --country de --limit 20 --add   # crawl them on the server
+$ newsr hot                  # trending search terms
 $ newsr mcp                  # see MCP
 $ newsr servers              # the servers of the configuration
 $ newsr providers            # the search providers

@@ -58,7 +58,7 @@ struct Global {
     #[arg(long, global = true, env = "NEWSPAPER_DB", value_name = "FILE")]
     db: Option<PathBuf>,
 
-    /// Server to use: a name of [[servers]] in the configuration, or a URL
+    /// Server to use: a name of `[[servers]]` in the configuration, or a URL
     /// [default: the first server of the configuration].
     #[cfg(feature = "client")]
     #[arg(long, global = true, env = "NEWSPAPER_SERVER", value_name = "NAME|URL")]
@@ -282,6 +282,25 @@ enum Cmd {
     Languages,
     /// Home pages of popular news sites.
     Popular,
+    /// Known news sites (14,000+ domains): by country or name, or whether
+    /// a URL is on one. --add sends their home pages to the server
+    /// (--server) as sources to crawl.
+    Sites {
+        /// Only domains containing this text, or a URL to look up.
+        text: Option<String>,
+        /// Only this country's sites (ISO code, e.g. us, gb, de).
+        #[arg(long)]
+        country: Option<String>,
+        /// Most sites listed (0 for all).
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Add the listed sites to the server as sources to crawl.
+        #[cfg(feature = "client")]
+        #[arg(long)]
+        add: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Trending search terms.
     Hot,
 }
@@ -725,6 +744,45 @@ fn run(cli: Cli) -> Res<()> {
         Some(Cmd::Languages) => {
             for (code, name) in newspaper::languages() {
                 println!("{code}\t{name}");
+            }
+            Ok(())
+        }
+        Some(Cmd::Sites {
+            text,
+            country,
+            limit,
+            #[cfg(feature = "client")]
+            add,
+            json,
+        }) => {
+            let text = text.unwrap_or_default();
+            let found: Vec<&newspaper::sites::NewsSite> = if text.contains('/') {
+                newspaper::sites::find(&text).into_iter().collect()
+            } else {
+                newspaper::sites::search(country.as_deref().unwrap_or(""), &text, limit)
+            };
+            if text.contains('/') && found.is_empty() {
+                return Err(format!("{text} is not on a known news site").into());
+            }
+            #[cfg(feature = "client")]
+            if add {
+                let c = client(g)?;
+                let o = newspaper::client::SourceOptions::default();
+                let mut added = 0;
+                for s in &found {
+                    match c.add_source(s.home, &o) {
+                        Ok(_) => added += 1,
+                        Err(e) => eprintln!("{}: {e}", s.home),
+                    }
+                }
+                eprintln!("added {added} of {} sites", found.len());
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&found)?);
+            } else {
+                for s in &found {
+                    println!("{}\t{}\t{}", s.domain, s.country, s.home);
+                }
             }
             Ok(())
         }
