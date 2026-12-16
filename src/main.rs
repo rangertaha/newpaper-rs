@@ -631,12 +631,7 @@ fn run(cli: Cli) -> Res<()> {
         return Ok(());
     }
     if let Some(shell) = cli.completions {
-        clap_complete::generate(
-            shell,
-            &mut Cli::command(),
-            "newsr",
-            &mut std::io::stdout(),
-        );
+        clap_complete::generate(shell, &mut Cli::command(), "newsr", &mut std::io::stdout());
         return Ok(());
     }
     let g = &cli.global;
