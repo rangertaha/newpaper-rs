@@ -255,6 +255,60 @@ fn rotation(url: &str) -> u64 {
     SEED.hash_one(url)
 }
 
+/// Language codes that start the paths of a site's editions (`/en/`,
+/// `/fr/`). Not `uk` or `us`: country editions in English.
+const EDITION_LANGUAGES: &[&str] = &[
+    "ar", "cs", "da", "de", "el", "en", "es", "fa", "fi", "fr", "he", "hi", "hu", "id", "it", "ja",
+    "ko", "nl", "no", "pl", "pt", "ro", "ru", "sv", "th", "tr", "vi", "zh",
+];
+
+/// The language of a site, from its home page's `<html lang>`; kept per
+/// site, since later passes do not read the home page.
+fn site_language(site: &str, home_html: &str) -> Option<String> {
+    static LANGS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+    let mut known = LANGS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(l) = html_language(home_html) {
+        known.insert(site.to_string(), l);
+    }
+    known.get(site).cloned()
+}
+
+/// The two-letter language of `<html lang="...">` in a page's start.
+fn html_language(html: &str) -> Option<String> {
+    let start = &html[..html.floor_char_boundary(html.len().min(4096))];
+    let lower = start.to_ascii_lowercase();
+    let tag = lower.find("<html")?;
+    let rest = &lower[tag..];
+    let rest = &rest[..rest.find('>').unwrap_or(rest.len())];
+    let at = rest.find("lang=")? + 5;
+    let v: String = rest[at..]
+        .trim_start_matches(['"', '\''])
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
+    (v.len() == 2).then_some(v)
+}
+
+/// Whether `url` is in the edition of a language other than `lang`: its
+/// path starts with another language's code.
+fn other_language(url: &str, lang: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else {
+        return false;
+    };
+    let first = u
+        .path()
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let code = first
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    code.len() == 2 && code != lang && EDITION_LANGUAGES.contains(&code.as_str())
+}
+
 /// The fewest links a crawl takes when it shares the workers with many
 /// sites due at once.
 const MIN_SHARE_LINKS: usize = 15;
@@ -461,8 +515,16 @@ fn site_has_room(site: &str) -> bool {
 /// ranked below those taken, so a pass without matches predicts no more.
 /// One that stored nothing waits the whole interval, so the follow-ups stop
 /// by themselves.
-fn follow_up(new: u64, hits: u64, backlog: u64, watching: bool) -> bool {
-    backlog > 0 && if watching { hits > 0 } else { new > 0 }
+/// Links left whose titles name a watched term (`backlog_watched`) are
+/// followed up too: a small pass may miss them by its order alone (round
+/// 56: a French site's English links came first and found nothing).
+fn follow_up(new: u64, hits: u64, backlog: u64, backlog_watched: u64, watching: bool) -> bool {
+    backlog > 0
+        && if watching {
+            hits > 0 || backlog_watched > 0
+        } else {
+            new > 0
+        }
 }
 
 /// How long to wait after the `n`th failed crawl in a row: 1 minute, then
@@ -487,6 +549,8 @@ pub struct CrawlResult {
     pub hits: Vec<crate::notify::Hit>,
     /// New links left for a later pass, over the pass's limit.
     pub backlog: u64,
+    /// Of those, the ones whose titles name a watched term.
+    pub backlog_watched: u64,
 }
 
 struct State {
@@ -1051,6 +1115,7 @@ impl Daemon {
         let cur = Duration::from_secs(f.interval.max(0) as u64);
         let mut new = 0;
         let mut backlog = 0;
+        let mut backlog_watched = 0;
         let mut failed = false;
         let mut outage = false;
         let mut hits = Vec::new();
@@ -1098,6 +1163,7 @@ impl Daemon {
                             Ok(res) => {
                                 new = res.new;
                                 backlog = res.backlog;
+                                backlog_watched = res.backlog_watched;
                                 hits = res.hits;
                             }
                             Err(e) => {
@@ -1132,7 +1198,7 @@ impl Daemon {
         f.new_total += new as i64;
         let watching = !self.watch().is_empty();
         let wait = if !failed
-            && follow_up(new, hits.len() as u64, backlog, watching)
+            && follow_up(new, hits.len() as u64, backlog, backlog_watched, watching)
             && site_has_room(&f.site)
         {
             BACKLOG_WAIT
@@ -1206,6 +1272,15 @@ impl Daemon {
         }
         let take = FEED_ITEMS_PER_READ.min(self.settings().limit.max(1) as usize);
         let backlog = fresh.len().saturating_sub(take) as u64;
+        let backlog_watched = if watch.is_empty() {
+            0
+        } else {
+            fresh
+                .iter()
+                .skip(take)
+                .filter(|a| title_rank(watch, &a.title) == 0)
+                .count() as u64
+        };
         fresh.truncate(take);
         if fresh.is_empty() {
             return Ok(CrawlResult {
@@ -1220,6 +1295,7 @@ impl Daemon {
         let mut r = self.keep_articles(&f.site, &mut src);
         r.found = found;
         r.backlog = backlog;
+        r.backlog_watched = backlog_watched;
         Ok(r)
     }
 
@@ -1396,7 +1472,13 @@ impl Daemon {
             // that left new links is followed by another soon.
             let watching = !self.watch().is_empty();
             let wait = if !failed
-                && follow_up(r.new, r.hits.len() as u64, r.backlog, watching)
+                && follow_up(
+                    r.new,
+                    r.hits.len() as u64,
+                    r.backlog,
+                    r.backlog_watched,
+                    watching,
+                )
                 && site_has_room(&site)
             {
                 BACKLOG_WAIT
@@ -1543,8 +1625,22 @@ impl Daemon {
                 fresh.sort_by_key(|a| title_rank(watch, &a.title));
             }
         }
+        // Links into the edition of another language go last (round 56: a
+        // French site's English edition took most of its requests).
+        if let Some(lang) = site_language(&site, &src.html)
+            && !resumed
+        {
+            fresh.sort_by_key(|a| other_language(&a.url, &lang));
+        }
         let left = fresh.split_off(limit.min(fresh.len()));
         let backlog = left.len() as u64;
+        let backlog_watched = if watch.is_empty() {
+            0
+        } else {
+            left.iter()
+                .filter(|a| title_rank(watch, &a.title) == 0)
+                .count() as u64
+        };
         if !left.is_empty() {
             lock(&self.pending).insert(spec.url.clone(), (now(), left));
         }
@@ -1584,6 +1680,7 @@ impl Daemon {
         let mut r = self.keep_articles(&site, &mut src);
         r.found = found;
         r.backlog = backlog;
+        r.backlog_watched = backlog_watched;
         Ok(r)
     }
 
@@ -2916,14 +3013,44 @@ impl Drop for Background {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn links_into_another_languages_edition_go_last() {
+        assert_eq!(
+            html_language("<!DOCTYPE html><html lang=\"fr-FR\" class=x><head>").as_deref(),
+            Some("fr")
+        );
+        assert_eq!(html_language("<html><head>"), None);
+        assert!(other_language(
+            "https://www.lemonde.fr/en/international/a.html",
+            "fr"
+        ));
+        assert!(!other_language(
+            "https://www.lemonde.fr/international/a.html",
+            "fr"
+        ));
+        assert!(!other_language("https://www.theguardian.com/uk/news", "en"));
+        assert!(!other_language("https://www.dw.com/en/story/a-1", "en"));
+        assert_eq!(
+            site_language("lang-test.example", "<html lang='de'>").as_deref(),
+            Some("de")
+        );
+        // Later passes, without the home page, remember it.
+        assert_eq!(
+            site_language("lang-test.example", "").as_deref(),
+            Some("de")
+        );
+    }
+
+    #[test]
     fn a_pass_that_left_links_is_followed_soon() {
-        assert!(follow_up(3, 0, 40, false));
-        assert!(follow_up(3, 1, 40, true));
+        assert!(follow_up(3, 0, 40, 0, false));
+        assert!(follow_up(3, 1, 40, 0, true));
+        // No matches yet, but watched titles left: soon too.
+        assert!(follow_up(0, 0, 40, 2, true));
         // Nothing left, nothing stored, or no matches when watching: the
         // whole interval.
-        assert!(!follow_up(3, 1, 0, true));
-        assert!(!follow_up(0, 0, 40, false));
-        assert!(!follow_up(3, 0, 40, true));
+        assert!(!follow_up(3, 1, 0, 0, true));
+        assert!(!follow_up(0, 0, 40, 0, false));
+        assert!(!follow_up(3, 0, 40, 0, true));
         assert!(BACKLOG_WAIT < MIN_WAIT);
     }
 
