@@ -1,6 +1,6 @@
 [Unit]
 Description=newspaperd for this user: crawl news sites and store new articles
-Documentation=man:newspaperd(1) https://github.com/rangertaha/newspaper-rs
+Documentation=man:newspaperd(1) https://github.com/rangertaha/rnews
 After=network-online.target
 
 # A user's own newspaperd: systemctl --user enable --now newspaperd

@@ -145,7 +145,7 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
           ver="${GITHUB_REF_NAME#v}"
-          if curl -fsS -A "newspaper-release (github.com/rangertaha/newspaper-rs)" \
+          if curl -fsS -A "newspaper-release (github.com/rangertaha/rnews)" \
               "https://crates.io/api/v1/crates/newspaper/$ver" >/dev/null 2>&1; then
             echo "newspaper $ver is already on crates.io"
           else

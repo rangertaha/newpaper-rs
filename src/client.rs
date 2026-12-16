@@ -432,8 +432,7 @@ impl Client {
 
     /// Sends articles found elsewhere to the server, which downloads and
     /// stores them and, unless `no_sources`, crawls their sites from then
-    /// on. At most [`crate::daemon`]'s limit of 200 per call; see
-    /// [`Client::add_leads`] for more.
+    /// on. At most [`crate::daemon`]'s limit of 200 per call.
     pub fn add_articles(
         &self,
         leads: Vec<pb::Lead>,
@@ -446,33 +445,6 @@ impl Client {
         self.call("AddArticles", q, |mut c, q| async move {
             c.add_articles(q).await
         })
-    }
-
-    /// Sends the leads of search providers to the server, 50 at a time:
-    /// [`Client::add_articles`] for any number.
-    pub fn add_leads(
-        &self,
-        leads: &[crate::providers::Lead],
-        no_sources: bool,
-    ) -> Result<pb::AddArticlesReply> {
-        let mut all = pb::AddArticlesReply::default();
-        for chunk in leads.chunks(50) {
-            let msgs = chunk
-                .iter()
-                .map(|l| pb::Lead {
-                    url: l.url.clone(),
-                    site: l.site.clone(),
-                    title: l.title.clone(),
-                    publisher: l.publisher.clone(),
-                    published: l.published.clone(),
-                    provider: l.provider.clone(),
-                })
-                .collect();
-            let r = self.add_articles(msgs, no_sources)?;
-            all.articles.extend(r.articles);
-            all.sources_added.extend(r.sources_added);
-        }
-        Ok(all)
     }
 
     /// True if the source was there.

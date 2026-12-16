@@ -96,7 +96,7 @@ pub fn robots_paths(body: &str) -> RobotsPaths {
         let key = key.trim().to_ascii_lowercase();
         if key == "user-agent" {
             let a = value.to_ascii_lowercase();
-            let mine = a == "*" || a.starts_with("newspaper");
+            let mine = a == "*" || a.starts_with("rnews") || a.starts_with("newspaper");
             ours = if in_agents { ours || mine } else { mine };
             in_agents = true;
             continue;

@@ -4,9 +4,8 @@
 database, watches them for words and patterns, and notifies users of
 the articles that match.
 Clients on the same machine talk to it by gRPC; remote ones by HTTP/JSON.
-Clients find new sites with their [search providers](cli.md#finding-news)
-and send it what they find: it stores those articles and crawls their sites
-from then on.
+Clients can send it articles they found: it stores those articles and
+crawls their sites from then on.
 
 ## Running it
 
@@ -64,8 +63,7 @@ The database itself belongs to the service's dynamic user.
 
 ## Articles sent by clients
 
-`AddArticles` takes up to 200 articles a call, such as the results of
-`rnews discover QUERY --add`. newspaperd downloads and stores those it
+`AddArticles` takes up to 200 articles a call. newspaperd downloads and stores those it
 does not have, under the same rules as crawls (no private addresses unless
 `allow_private_hosts`), and adds the site of each as a source, crawled on
 the schedule from then on.

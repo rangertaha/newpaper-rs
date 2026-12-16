@@ -31,15 +31,13 @@ pub struct Server {
     /// them.
     #[cfg(feature = "client")]
     pub pool: Option<crate::client::Pool>,
-    /// News search providers, for `discover`.
-    pub providers: Vec<crate::providers::Configured>,
 }
 
 fn schema(props: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": props, "required": required})
 }
 
-fn tools(with_db: bool, with_servers: bool, providers: &[String]) -> Vec<Value> {
+fn tools(with_db: bool, with_servers: bool) -> Vec<Value> {
     let feedback_props = json!({
         "url": {"type": "string", "description": "The page's URL."},
         "is_article": {"type": "boolean", "description": "Whether the page is a single news article."},
@@ -74,27 +72,6 @@ fn tools(with_db: bool, with_servers: bool, providers: &[String]) -> Vec<Value> 
         json!({"name": "site_profile", "description": "What was learned about a site: fetch timings, productive sections, selectors, cleaning rules, field accuracy.",
                "inputSchema": schema(json!({"site": {"type": "string", "description": "Domain or URL."}}), &["site"])}),
     ];
-    if !providers.is_empty() {
-        let mut props = json!({
-            "query": {"type": "string", "description": "Words to search for; empty for the top stories."},
-            "providers": {"type": "array", "items": {"type": "string", "enum": providers},
-                          "description": "Providers to use (default: those enabled)."},
-            "language": {"type": "string", "description": "Language code, e.g. en."},
-            "country": {"type": "string", "description": "Country code, e.g. US."},
-            "limit": {"type": "integer", "description": "Most results per provider (default 30)."},
-            "sites": {"type": "boolean", "description": "Return the news sites found instead of the articles."}});
-        let mut about = "Find news with search providers (Google News and plugins): articles, or the news sites they are on.".to_string();
-        if with_servers {
-            props["add"] = json!({"type": "boolean", "description": "Send the articles to a server, which stores them and crawls their sites from then on."});
-            props["server"] = json!({"type": "string", "description": "Server to send them to (default: the first)."});
-            about.push_str(
-                " With add, a server stores the articles and crawls their sites from then on.",
-            );
-        }
-        t.push(
-            json!({"name": "discover", "description": about, "inputSchema": schema(props, &[])}),
-        );
-    }
     if with_db {
         t[0]["inputSchema"]["properties"]["save"] =
             json!({"type": "boolean", "description": "Store it in the database."});
@@ -201,7 +178,6 @@ impl Server {
             store: None,
             #[cfg(feature = "client")]
             pool: None,
-            providers: Vec::new(),
         }
     }
 
@@ -241,67 +217,6 @@ impl Server {
         }
         let e = |e: crate::Error| e.to_string();
         match name {
-            "discover" if !self.providers.is_empty() => {
-                let q = crate::providers::Search {
-                    query: arg_str(a, "query").unwrap_or_default().to_string(),
-                    language: arg_str(a, "language").unwrap_or_default().to_string(),
-                    country: arg_str(a, "country").unwrap_or_default().to_string(),
-                    limit: a
-                        .get("limit")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(30)
-                        .min(100) as usize,
-                };
-                let use_: Vec<String> = a
-                    .get("providers")
-                    .and_then(Value::as_array)
-                    .map(|v| {
-                        v.iter()
-                            .filter_map(|x| x.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let (leads, errors) =
-                    crate::providers::search(&self.providers, &use_, &q).map_err(e)?;
-                let add = a.get("add").and_then(Value::as_bool).unwrap_or(false);
-                let by_site = add || a.get("sites").and_then(Value::as_bool).unwrap_or(false);
-                let mut v = if by_site {
-                    json!({"sites": crate::providers::sites(&leads)})
-                } else {
-                    json!({"articles": leads})
-                };
-                if !errors.is_empty() {
-                    v["not_answering"] = json!(
-                        errors
-                            .iter()
-                            .map(|(n, m)| format!("{n}: {m}"))
-                            .collect::<Vec<_>>()
-                    );
-                }
-                if add {
-                    #[cfg(feature = "client")]
-                    {
-                        let pool = self.pool.as_ref().ok_or("no server to add the sites to")?;
-                        let s = match arg_str(a, "server") {
-                            None => 0,
-                            Some(n) => pool
-                                .clients()
-                                .iter()
-                                .position(|c| c.name() == n)
-                                .ok_or_else(|| format!("no server {n}"))?,
-                        };
-                        let c = pool.client(s);
-                        let mut leads = leads.clone();
-                        crate::providers::resolve(&self.providers, &mut leads);
-                        let r = c.add_leads(&leads, false).map_err(e)?;
-                        v["added_to"] = json!(c.name());
-                        v["added"] = serde_json::to_value(&r).unwrap_or_default();
-                    }
-                    #[cfg(not(feature = "client"))]
-                    return Err("no server to add the sites to".into());
-                }
-                Ok(v)
-            }
             "extract_article" => {
                 let url = arg_str(a, "url").ok_or("url is required")?;
                 let mut c = self.config.clone();
@@ -580,15 +495,7 @@ impl Server {
                 spec::get_prompt(name, &args).map_err(|m| json!({"code": -32602, "message": m}))
             }
             "ping" => Ok(json!({})),
-            "tools/list" => {
-                use crate::providers::Provider;
-                let names: Vec<String> = self
-                    .providers
-                    .iter()
-                    .map(|p| p.name().to_string())
-                    .collect();
-                Ok(json!({"tools": tools(self.has_db(), self.has_servers(), &names)}))
-            }
+            "tools/list" => Ok(json!({"tools": tools(self.has_db(), self.has_servers())})),
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
@@ -1070,7 +977,7 @@ mod tests {
             ])
             .unwrap(),
         );
-        let names: Vec<String> = tools(s.has_db(), s.has_servers(), &["gnews".to_string()])
+        let names: Vec<String> = tools(s.has_db(), s.has_servers())
             .iter()
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect();
@@ -1175,38 +1082,6 @@ mod tests {
         assert!(s.call("fulltext", &json!({"html": "<p>x</p>"})).is_ok());
         drop((one, two));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn discover_with_providers() {
-        let mut s = server();
-        s.providers = crate::providers::providers(
-            &Config::default(),
-            &[crate::config_file::ProviderEntry {
-                name: "fake".into(),
-                command: Some(r#"printf '{"url":"https://a.example/1","title":"One","publisher":"A"}\n{"url":"https://a.example/2"}\n{"url":"https://b.example/3"}\n'"#.into()),
-                ..Default::default()
-            }],
-        )
-        .unwrap();
-        let input = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
-        let mut out = Vec::new();
-        s.serve(input.as_bytes(), &mut out).unwrap();
-        assert!(String::from_utf8(out).unwrap().contains("\"discover\""));
-        let v = s
-            .call("discover", &json!({"query": "x", "providers": ["fake"]}))
-            .unwrap();
-        assert_eq!(v["articles"].as_array().unwrap().len(), 3);
-        let v = s
-            .call("discover", &json!({"providers": ["fake"], "sites": true}))
-            .unwrap();
-        assert_eq!(v["sites"][0]["site"], "https://a.example/");
-        assert_eq!(v["sites"][0]["articles"], 2);
-        assert!(
-            s.call("discover", &json!({"providers": ["fake"], "add": true}))
-                .unwrap_err()
-                .contains("no server")
-        );
     }
 
     #[test]

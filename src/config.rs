@@ -137,14 +137,14 @@ pub const RANDOM_USER_AGENT: &str = "random";
 /// The `User-Agent` setting that sends [`USER_AGENT`].
 pub const NAMED_USER_AGENT: &str = "named";
 /// The name robots.txt rules are looked up under, whatever is sent.
-pub const ROBOTS_NAME: &str = "newspaper-rs";
+pub const ROBOTS_NAME: &str = "rnews";
 
 /// The crawler's name, version and where to learn about it, as sites
 /// expect a crawler to say who it is (`user_agent = "named"`).
 pub const USER_AGENT: &str = concat!(
-    "newspaper-rs/",
+    "rnews/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/rangertaha/newspaper-rs)"
+    " (+https://github.com/rangertaha/rnews)"
 );
 
 impl Default for Config {
@@ -281,7 +281,7 @@ mod tests {
         let mut c = Config::new();
         assert_eq!(c.user_agent(), Some(RANDOM_USER_AGENT));
         c.set_user_agent("named");
-        assert!(c.user_agent().unwrap().starts_with("newspaper-rs/"));
+        assert!(c.user_agent().unwrap().starts_with("rnews/"));
         c.set_user_agent("x");
         assert_eq!(c.user_agent(), Some("x"));
     }

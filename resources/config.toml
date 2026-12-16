@@ -23,27 +23,6 @@ url = "grpc://127.0.0.1:7171"
 # name = "newsbox"
 # url = "http://newsbox.lan:8080"
 
-# News search providers, for `rnews discover` and the MCP tool of the
-# same name: they find articles and the sites they are on, and --add sends
-# those to a server, which stores them and crawls the sites from then on.
-# Google News (gnews) is built in; set its language and country here:
-# [[providers]]
-# name = "gnews"
-# language = "en"
-# country = "US"
-# limit = 50
-# enabled = true
-#
-# Plugins are commands that print one JSON result per line, such as
-# {"url": "...", "title": "...", "publisher": "...", "site": "https://..."}.
-# They get the search in NEWSPAPER_QUERY, NEWSPAPER_LANGUAGE,
-# NEWSPAPER_COUNTRY and NEWSPAPER_LIMIT, and each option in
-# NEWSPAPER_OPTION_<KEY>.
-# [[providers]]
-# name = "mysearch"
-# command = "/usr/local/bin/mysearch-newspaper"
-# options = { api_key = "..." }
-
 # How articles are downloaded and extracted on this machine (`rnews -u`,
 # `rnews source`, the MCP extract tools).
 [http]
@@ -57,9 +36,9 @@ url = "grpc://127.0.0.1:7171"
 # cache_max_mb = 1024
 # "random" (the default): a browser's from uagent's list, one per site (a
 # site that answers 403 is asked once more under the "named" one);
-# "named": newspaper-rs/VERSION (+https://github.com/rangertaha/newspaper-rs);
+# "named": rnews/VERSION (+https://github.com/rangertaha/rnews);
 # anything else is sent as it is. robots.txt rules are looked up under
-# "newspaper-rs" in every case.
+# "rnews" in every case.
 # user_agent = "random"
 # Seconds to wait for a response.
 # request_timeout = 7

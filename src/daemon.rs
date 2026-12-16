@@ -1280,8 +1280,8 @@ impl Daemon {
         f: &crate::db::Feed,
         items: Vec<crate::feeds::Item>,
     ) -> Result<CrawlResult> {
-        let home = crate::providers::home_page(&f.found_on)
-            .or_else(|| crate::providers::home_page(&f.url))
+        let home = crate::urls::home_page(&f.found_on)
+            .or_else(|| crate::urls::home_page(&f.url))
             .unwrap_or_else(|| f.url.clone());
         let mut c = (*self.config()).clone();
         c.memorize_articles = false;
@@ -1825,8 +1825,8 @@ impl Daemon {
         Ok(out)
     }
 
-    /// Downloads and stores articles found elsewhere (by a client's search
-    /// providers), and adds their sites as sources unless `no_sources`.
+    /// Downloads and stores articles a client sends, and adds their sites
+    /// as sources unless `no_sources`.
     pub fn add_articles(&self, q: pb::AddArticlesRequest) -> Result<pb::AddArticlesReply> {
         use rayon::prelude::*;
         if q.articles.len() > MAX_ADD_ARTICLES {
@@ -1845,8 +1845,7 @@ impl Daemon {
                 url: url.clone(),
                 ..Default::default()
             };
-            let site = crate::providers::home_page(&lead.site)
-                .or_else(|| crate::providers::home_page(&url));
+            let site = crate::urls::home_page(&lead.site).or_else(|| crate::urls::home_page(&url));
             if let Some(s) = site
                 && !sites.contains(&s)
             {
@@ -2641,10 +2640,44 @@ pub fn router(daemon: Arc<Daemon>, local: bool) -> Router {
         }),
     )
     .route("/healthz", get(|| async { "ok" }))
+    .route("/readyz", get(|| async { "ok" }))
     .layer(middleware::from_fn(move |req, next| {
         guard(local, req, next)
     }))
     .with_state(daemon)
+}
+
+/// Where the metrics are served: their own address, or none (served on
+/// the HTTP API, or off). `listen` is `[metrics] listen`.
+pub fn metrics_address(
+    listen: &str,
+    http: Option<std::net::SocketAddr>,
+) -> std::result::Result<Option<std::net::SocketAddr>, String> {
+    match listen.trim() {
+        "off" => Ok(None),
+        "" if http.is_some() => Ok(None),
+        "" => Ok(Some(std::net::SocketAddr::from(([127, 0, 0, 1], 7393)))),
+        a => a
+            .parse()
+            .map(Some)
+            .map_err(|e| format!("bad [metrics] listen {a:?}: {e}")),
+    }
+}
+
+/// Prometheus metrics, /healthz and /readyz on a port of their own.
+pub fn metrics_router() -> Router {
+    Router::new()
+        .route(
+            "/metrics",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
+                    metrics::prometheus(),
+                )
+            }),
+        )
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/readyz", get(|| async { "ok" }))
 }
 
 /// The gRPC service.
@@ -3124,6 +3157,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn metrics_have_a_port_unless_the_api_serves_them() {
+        let api: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let own = Some("127.0.0.1:7393".parse().unwrap());
+        assert_eq!(metrics_address("", None).unwrap(), own);
+        assert_eq!(metrics_address("", Some(api)).unwrap(), None);
+        assert_eq!(metrics_address("off", None).unwrap(), None);
+        assert_eq!(
+            metrics_address("0.0.0.0:9100", Some(api)).unwrap(),
+            Some("0.0.0.0:9100".parse().unwrap())
+        );
+        assert!(metrics_address("nowhere", None).is_err());
+    }
 
     #[test]
     fn settings_change_live_and_last_until_reset() {

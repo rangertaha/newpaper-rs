@@ -33,6 +33,7 @@ pub mod extractors;
 pub mod feedback;
 pub mod feeds;
 pub mod frontier;
+pub mod help;
 pub mod http_cache;
 #[cfg(feature = "db")]
 pub mod insight;
@@ -52,7 +53,6 @@ pub mod output;
 pub mod parsers;
 pub mod paths;
 pub mod pipeline;
-pub mod providers;
 #[cfg(feature = "db")]
 pub mod quality;
 #[cfg(feature = "db")]

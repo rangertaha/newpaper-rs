@@ -15,8 +15,6 @@ into AI-written stories, and learns from reviews.
 - extract_article: download and extract one article (save: store it).
 - fulltext: the article text of some HTML.
 - build_source: a site's sections, feeds and article URLs.
-- discover: search news providers (Google News and plugins) for articles
-  or the sites that publish them; with add, a server stores and crawls them.
 - search_articles / get_article: stored articles; search_articles with
   entity finds those naming a person, organization, place or event.
 - list_entities: the entities named by the most articles.
@@ -120,12 +118,6 @@ pub fn output_schema(tool: &str) -> Value {
             "A news site's sections, feeds and article URLs.",
         ),
         "search_articles" | "review_queue" => list("articles", article(), "Stored articles."),
-        "discover" => object(
-            json!({"articles": {"type": "array", "items": {"type": "object"}},
-                   "sites": {"type": "array", "items": {"type": "object"}},
-                   "added_to": {"type": "string"}}),
-            "News found by the providers.",
-        ),
         "list_servers" => list(
             "servers",
             object(
@@ -202,7 +194,7 @@ pub fn annotations(tool: &str) -> Value {
     // Tools that reach the web rather than only stored data.
     let open_world = matches!(
         tool,
-        "extract_article" | "build_source" | "discover" | "crawl_now" | "add_source"
+        "extract_article" | "build_source" | "crawl_now" | "add_source"
     );
     json!({
         "readOnlyHint": read_only || matches!(tool, "build_source"),
@@ -391,7 +383,7 @@ const PROMPTS: &[Prompt] = &[
             ("topic", "What to research.", true),
             ("days", "How far back to look (default 7).", false),
         ],
-        text: "Research recent news coverage of: {topic} (the last {days} days).\n\n1. search_articles with the topic's key words; if few results, discover with the topic as query (add true when servers are configured, so they keep collecting it).\n2. Read the most relevant articles with get_article.\n3. Summarize what is known, where sources agree and disagree, and what is new, citing article URLs for every claim.\n4. List the sites covering it most.",
+        text: "Research recent news coverage of: {topic} (the last {days} days).\n\n1. search_articles with the topic's key words; if few, add_source the sites that cover it so servers keep collecting it.\n2. Read the most relevant articles with get_article.\n3. Summarize what is known, where sources agree and disagree, and what is new, citing article URLs for every claim.\n4. List the sites covering it most.",
         needs_db: false,
     },
     Prompt {

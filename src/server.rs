@@ -81,7 +81,7 @@ pub struct Args {
     request_timeout: Option<u64>,
 
     /// User-Agent: "random" (a browser's, one per site; the default),
-    /// "named" (newspaper-rs/VERSION), or the string to send.
+    /// "named" (rnews/VERSION), or the string to send.
     #[arg(long)]
     user_agent: Option<String>,
 
@@ -108,7 +108,7 @@ where
 {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .try_init();
-    if let Err(e) = run(Args::parse_from(args)) {
+    if let Err(e) = run(crate::help::parse::<Args, _, _>(args)) {
         log::error!("{e}");
         std::process::exit(1);
     }
@@ -245,7 +245,17 @@ pub fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+    let metrics = daemon::metrics_address(file.metrics.listen.as_deref().unwrap_or(""), public)?;
     rt.block_on(async move {
+        if let Some(m) = metrics {
+            let l = tokio::net::TcpListener::bind(m).await?;
+            log::info!("metrics on http://{m}/metrics");
+            tokio::spawn(async move {
+                if let Err(e) = axum::serve(l, daemon::metrics_router()).await {
+                    log::warn!("metrics: {e}");
+                }
+            });
+        }
         log::info!("gRPC API on grpc://{listen}");
         if let Some(p) = public {
             log::info!("HTTP/JSON API on http://{p}");

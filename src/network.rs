@@ -866,7 +866,7 @@ pub mod hosts {
 
         #[test]
         fn named_retry_after_a_403_to_browsers() {
-            // A server that refuses browsers and lets newspaper in.
+            // A server that refuses browsers and lets rnews in.
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = l.local_addr().unwrap();
             let seen = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -885,7 +885,7 @@ pub mod hosts {
                             ua = v.trim().to_string();
                         }
                     }
-                    let ok = ua.starts_with("newspaper");
+                    let ok = ua.starts_with("rnews");
                     log.lock().unwrap().push(ua);
                     let (st, body) = if ok {
                         ("200 OK", "<html>in</html>")
@@ -909,14 +909,8 @@ pub mod hosts {
             assert_eq!(r.status, 200);
             let seen = seen.lock().unwrap().clone();
             assert_eq!(seen.len(), 3, "browser, name, then the name: {seen:?}");
-            assert!(
-                !seen[0].starts_with("newspaper"),
-                "a browser first: {seen:?}"
-            );
-            assert!(
-                seen[1..].iter().all(|u| u.starts_with("newspaper")),
-                "{seen:?}"
-            );
+            assert!(!seen[0].starts_with("rnews"), "a browser first: {seen:?}");
+            assert!(seen[1..].iter().all(|u| u.starts_with("rnews")), "{seen:?}");
         }
 
         #[test]
