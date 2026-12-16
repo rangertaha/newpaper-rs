@@ -71,12 +71,29 @@ $ rnews --server newsbox daemon status
 ## Sites to crawl
 
 ```console
-$ newspaper add example.com --every 2h      # the default server crawls it
+$ rnews add example.com --every 2h          # the default server crawls it
 $ rnews --server newsbox add example.org --every 1d --fixed
+$ rnews sources import news-sources.csv --approve
+$ rnews sources reject spam.example --reason "not news" --purge
+$ rnews sources approve spam.example
+$ rnews sources list
 ```
 
 A domain is enough; https is assumed. `--every` takes `30m`, `2h`, `1d` or
 `1h30m`. See [the service](daemon.md#schedule).
+
+`sources import` reads a CSV whose header names a `domain` or `url` column
+(and optionally `title`, `country` and `enabled`), or a plain list of
+domains or URLs, one a line, `#` starting a comment; `-` reads standard
+input. Rows with `enabled=false` are skipped unless `--all`, and
+`--country GB` keeps one country's. Without `--approve` the sites come in
+paused, to start later with `sources approve` or `sources resume`.
+
+`sources reject` marks a site invalid: it is kept, with the reason, but no
+longer crawled, its feeds are no longer read, and imports and articles sent
+by clients never add it again until `sources approve`. `--purge` deletes its
+stored articles too. `sources remove` forgets a site, which can then be
+added again.
 
 ## Reading in the terminal
 

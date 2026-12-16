@@ -447,6 +447,57 @@ impl Client {
         })
     }
 
+    /// Adds many sites, 2000 a call: crawled with `approve`, else paused.
+    pub fn import_sources(
+        &self,
+        sites: &[pb::ImportedSite],
+        approve: bool,
+    ) -> Result<pb::ImportSourcesReply> {
+        let mut all = pb::ImportSourcesReply::default();
+        for chunk in sites.chunks(2000) {
+            let q = pb::ImportSourcesRequest {
+                sites: chunk.to_vec(),
+                approve,
+            };
+            let r: pb::ImportSourcesReply =
+                self.call("ImportSources", q, |mut c, q| async move {
+                    c.import_sources(q).await
+                })?;
+            all.active += r.active;
+            all.paused += r.paused;
+            all.known += r.known;
+            all.rejected += r.rejected;
+            all.invalid.extend(r.invalid);
+        }
+        Ok(all)
+    }
+
+    /// Marks a site invalid; `purge` deletes its stored articles too.
+    pub fn reject_source(
+        &self,
+        url: &str,
+        reason: &str,
+        purge: bool,
+    ) -> Result<pb::RejectSourceReply> {
+        let q = pb::RejectSourceRequest {
+            url: url.into(),
+            reason: reason.into(),
+            purge,
+        };
+        self.call("RejectSource", q, |mut c, q| async move {
+            c.reject_source(q).await
+        })
+    }
+
+    /// Undoes a rejection, or resumes a site imported paused.
+    pub fn approve_source(&self, url: &str) -> Result<bool> {
+        let q = pb::ApproveSourceRequest { url: url.into() };
+        let r: pb::ApproveSourceReply = self.call("ApproveSource", q, |mut c, q| async move {
+            c.approve_source(q).await
+        })?;
+        Ok(r.approved)
+    }
+
     /// True if the source was there.
     pub fn remove_source(&self, url: &str) -> Result<bool> {
         let q = pb::RemoveSourceRequest { url: url.into() };
@@ -943,9 +994,183 @@ impl Merged {
     }
 }
 
+/// The sites of a list read by [`read_site_list`].
+#[derive(Debug, Default)]
+pub struct SiteList {
+    pub sites: Vec<pb::ImportedSite>,
+    /// Rows left out: enabled=false (without `all`) or another country.
+    pub skipped: usize,
+    /// Rows with neither a domain nor a URL.
+    pub invalid: usize,
+}
+
+/// One CSV line's fields; quotes may hold commas and doubled quotes.
+fn csv_fields(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cur.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// Reads a list of sites: a CSV whose header names a `domain` or `url`
+/// column (and optionally `title` or `name`, `country`, `enabled`), or
+/// one domain or URL a line, `#` starting a comment. Rows with
+/// enabled=false are left out unless `all`; with `country`, only that
+/// country's. The same format as the Go port's `sources import`.
+pub fn read_site_list(text: &str, all: bool, country: Option<&str>) -> SiteList {
+    let mut list = SiteList::default();
+    let mut lines = text
+        .lines()
+        .map(|l| l.trim_start_matches('\u{feff}').trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let Some(first) = lines.next() else {
+        return list;
+    };
+    let head: Vec<String> = csv_fields(first)
+        .iter()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .collect();
+    let col = |names: &[&str]| head.iter().position(|h| names.contains(&h.as_str()));
+    let url_col = col(&["url", "website", "homepage"]);
+    let domain_col = col(&["domain", "site", "host"]);
+    let want = country.map(|c| c.trim().to_ascii_uppercase());
+    if url_col.is_none() && domain_col.is_none() {
+        // A plain list.
+        for l in std::iter::once(first).chain(lines) {
+            let u = l
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .next()
+                .unwrap_or("");
+            if u.is_empty() {
+                list.invalid += 1;
+            } else if want.is_none() {
+                list.sites.push(pb::ImportedSite {
+                    url: u.to_string(),
+                    ..Default::default()
+                });
+            } else {
+                list.skipped += 1;
+            }
+        }
+        return list;
+    }
+    let title_col = col(&["title", "name"]);
+    let country_col = col(&["country"]);
+    let enabled_col = col(&["enabled"]);
+    for l in lines {
+        let f = csv_fields(l);
+        let get = |i: Option<usize>| i.and_then(|i| f.get(i)).map(|v| v.trim()).unwrap_or("");
+        let enabled = get(enabled_col).to_ascii_lowercase();
+        if !all && matches!(enabled.as_str(), "false" | "0" | "no" | "n") {
+            list.skipped += 1;
+            continue;
+        }
+        let cc = get(country_col).to_ascii_uppercase();
+        if want.as_ref().is_some_and(|w| *w != cc) {
+            list.skipped += 1;
+            continue;
+        }
+        let url = match get(url_col) {
+            "" => get(domain_col),
+            u => u,
+        };
+        if url.is_empty() {
+            list.invalid += 1;
+            continue;
+        }
+        list.sites.push(pb::ImportedSite {
+            url: url.to_string(),
+            title: get(title_col).to_string(),
+            country: cc,
+        });
+    }
+    list
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    #[test]
+    fn site_lists_in_csv_and_plain_form() {
+        let csv = "domain,title,language,country,enabled,url,feeds\n\
+                   ana.ad,ANA,tr,AD,true,https://www.ana.ad/,\n\
+                   bondia.ad,,,AD,false,https://bondia.ad/,\n\
+                   \"x.gb\",\"The X, Daily\",en,gb,true,,\n\
+                   ,,,,true,,\n";
+        let l = read_site_list(csv, false, None);
+        assert_eq!(l.sites.len(), 2);
+        assert_eq!(l.sites[0].url, "https://www.ana.ad/");
+        assert_eq!(l.sites[1].url, "x.gb");
+        assert_eq!(l.sites[1].title, "The X, Daily");
+        assert_eq!(l.sites[1].country, "GB");
+        assert_eq!((l.skipped, l.invalid), (1, 1));
+        assert_eq!(read_site_list(csv, true, None).sites.len(), 3);
+        assert_eq!(read_site_list(csv, true, Some("gb")).sites.len(), 1);
+        let plain = "# news\nexample.com\nhttps://b.example/  # second\n\n";
+        let l = read_site_list(plain, false, None);
+        let urls: Vec<_> = l.sites.iter().map(|s| s.url.as_str()).collect();
+        assert_eq!(urls, ["example.com", "https://b.example/"]);
+    }
+}
+
 #[cfg(all(test, feature = "daemon"))]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn imported_sites_and_rejected_ones() {
+        let dir = std::env::temp_dir().join(format!("np-import-{}", std::process::id()));
+        let d = daemon(&dir);
+        let list = read_site_list("a.example\nb.example\nnot a site\n", false, None);
+        let r = d.import_sources(&pb::ImportSourcesRequest {
+            sites: list.sites.clone(),
+            approve: false,
+        });
+        assert_eq!((r.paused, r.active, r.invalid.len()), (2, 0, 1));
+        let r = d.import_sources(&pb::ImportSourcesRequest {
+            sites: list.sites.clone(),
+            approve: true,
+        });
+        assert_eq!(r.known, 2);
+        assert!(d.status().sources.iter().all(|s| !s.paused));
+        d.reject_source("b.example", "not news", false).unwrap();
+        assert!(d.is_rejected("https://b.example/x/y.html"));
+        let r = d.import_sources(&pb::ImportSourcesRequest {
+            sites: list.sites.clone(),
+            approve: true,
+        });
+        assert_eq!((r.known, r.rejected), (1, 1));
+        assert!(d.add_source("b.example", &Default::default()).is_err());
+        assert!(d.add_feed("https://b.example/rss").is_err());
+        let b = d
+            .status()
+            .sources
+            .into_iter()
+            .find(|s| s.site == "b.example")
+            .unwrap();
+        assert!(b.rejected && b.paused && b.reason == "not news");
+        assert!(d.approve_source("b.example").unwrap());
+        assert!(!d.is_rejected("b.example"));
+        assert!(d.add_source("b.example", &Default::default()).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use crate::daemon::{Daemon, Listen, serve_background};
     use crate::{Config, PageKind, Profiles};
     use prost::Message;

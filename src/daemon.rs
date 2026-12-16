@@ -455,6 +455,17 @@ pub struct SourceState {
     /// Asked to crawl now while crawling: crawled again when done.
     #[serde(skip)]
     pub again: bool,
+    /// Marked invalid ([`Daemon::reject_source`]): paused for good, and
+    /// never added again until approved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rejected: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    /// From an imported list.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub country: String,
 }
 
 impl SourceState {
@@ -474,6 +485,10 @@ impl SourceState {
             crawling: self.crawling,
             interval: self.interval,
             fixed: self.fixed,
+            rejected: self.rejected,
+            reason: self.reason.clone(),
+            title: self.title.clone(),
+            country: self.country.clone(),
         }
     }
 }
@@ -523,6 +538,26 @@ pub fn site_url(input: &str) -> Result<String> {
 const MIN_WAIT: Duration = Duration::from_secs(60);
 
 /// How long the links a crawl left stay pending for the next pass.
+/// A site's links per crawl scaled by its score against the mean of
+/// the scored sites: 0.25x to 3x of `limit`, `limit` for a site not yet
+/// scored, and at least one link.
+fn yield_budget(limit: usize, score: Option<f64>, all: &HashMap<String, f64>) -> usize {
+    let Some(score) = score else {
+        return limit;
+    };
+    let (sum, n) = all
+        .values()
+        .filter(|v| v.is_finite() && **v >= 0.0)
+        .fold((0.0, 0usize), |(s, n), v| (s + v, n + 1));
+    if n < 2 || sum <= 0.0 {
+        return limit;
+    }
+    let factor = (score.max(0.0) / (sum / n as f64)).clamp(0.25, 3.0);
+    ((limit as f64 * factor).round() as usize).max(1)
+}
+
+/// Most links a site's follow-up pass keeps (the best-ranked).
+const PENDING_LINKS: usize = 60;
 const PENDING_TTL: i64 = 600;
 
 /// How soon a site or feed is read again when its last pass stored new
@@ -798,7 +833,8 @@ impl Daemon {
                 std::fs::create_dir_all(dir)?;
             }
             let tmp = self.settings().state.with_extension("tmp");
-            std::fs::write(&tmp, serde_json::to_vec_pretty(&list)?)?;
+            // Compact: rewritten after every crawl, with thousands of sites.
+            std::fs::write(&tmp, serde_json::to_vec(&list)?)?;
             std::fs::rename(tmp, &self.settings().state)
         };
         if let Err(e) = write() {
@@ -1658,6 +1694,11 @@ impl Daemon {
         } as usize;
         let limit = if first {
             limit.min(FIRST_CRAWL_LINKS)
+        } else if spec.limit == 0 {
+            // A yield budget: sites that give more relevant articles get
+            // more of their links fetched, quiet ones fewer.
+            let scores = self.scores();
+            yield_budget(limit, scores.get(&site_of(&spec.url)).copied(), &scores)
         } else {
             limit
         };
@@ -1691,7 +1732,15 @@ impl Daemon {
                 .count() as u64
         };
         if !left.is_empty() {
-            lock(&self.pending).insert(spec.url.clone(), (now(), left));
+            // Bounded with many sites: the best-ranked links of each, and
+            // none older than PENDING_TTL.
+            let mut left = left;
+            left.truncate(PENDING_LINKS);
+            let mut p = lock(&self.pending);
+            let t = now();
+            p.retain(|_, (at, _)| t - *at < PENDING_TTL);
+            p.insert(spec.url.clone(), (t, left));
+            metrics::set_gauge("daemon.pending_sites", p.len() as f64);
         }
         let new_links = fresh.len();
         // The better the site ranks, the sooner its links: up to
@@ -1800,6 +1849,16 @@ impl Daemon {
     pub fn add_source(&self, url: &str, o: &SourceOptions) -> Result<SourceState> {
         let url = site_url(url)?;
         let mut st = lock(&self.state);
+        if let Some(s) = st.sources.get(&url).filter(|s| s.rejected) {
+            return Err(crate::Error::Daemon(format!(
+                "{url} is rejected{}; approve it first",
+                if s.reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", s.reason)
+                }
+            )));
+        }
         let s = st
             .sources
             .entry(url.clone())
@@ -1854,6 +1913,9 @@ impl Daemon {
             if !url.starts_with("http") {
                 done.status = "failed".into();
                 done.error = "not a web address".into();
+            } else if self.is_rejected(&url) {
+                done.status = "rejected".into();
+                done.error = format!("{} is rejected", site_of(&url));
             } else if let Some(m) = self.store.get_by_url(&url)? {
                 done.status = "known".into();
                 done.id = m.id;
@@ -1935,7 +1997,7 @@ impl Daemon {
     /// settings changed with [`Daemon::add_source`] survive restarts.
     pub fn ensure_source(&self, url: &str) -> Result<()> {
         let key = site_url(url)?;
-        if lock(&self.state).sources.contains_key(&key) {
+        if lock(&self.state).sources.contains_key(&key) || self.is_rejected(&key) {
             return Ok(());
         }
         self.add_source(url, &SourceOptions::default()).map(|_| ())
@@ -1961,12 +2023,155 @@ impl Daemon {
         removed
     }
 
+    /// Whether a site (any URL of it) is rejected.
+    pub fn is_rejected(&self, url: &str) -> bool {
+        let site = site_of(url);
+        lock(&self.state)
+            .sources
+            .values()
+            .any(|s| s.rejected && site_of(&s.url) == site)
+    }
+
+    /// Adds many sites with one write of the state: crawled with
+    /// `approve`, else paused to approve later. Rejected sites stay so.
+    pub fn import_sources(&self, q: &pb::ImportSourcesRequest) -> pb::ImportSourcesReply {
+        let mut r = pb::ImportSourcesReply::default();
+        let mut st = lock(&self.state);
+        for site in &q.sites {
+            let Ok(url) = site_url(site.url.trim()) else {
+                r.invalid.push(site.url.clone());
+                continue;
+            };
+            match st.sources.get_mut(&url) {
+                Some(s) if s.rejected => r.rejected += 1,
+                Some(s) => {
+                    r.known += 1;
+                    if q.approve {
+                        s.paused = false;
+                    }
+                    if s.title.is_empty() {
+                        s.title = site.title.trim().to_string();
+                    }
+                    if s.country.is_empty() {
+                        s.country = site.country.trim().to_uppercase();
+                    }
+                }
+                None => {
+                    st.sources.insert(
+                        url.clone(),
+                        SourceState {
+                            url,
+                            paused: !q.approve,
+                            title: site.title.trim().to_string(),
+                            country: site.country.trim().to_uppercase(),
+                            ..Default::default()
+                        },
+                    );
+                    if q.approve {
+                        r.active += 1;
+                    } else {
+                        r.paused += 1;
+                    }
+                }
+            }
+        }
+        self.save_state(&st);
+        drop(st);
+        metrics::add("daemon.sources_imported", (r.active + r.paused) as u64);
+        self.changed.notify_all();
+        r
+    }
+
+    /// Marks a site invalid: kept, but never crawled, its feeds no longer
+    /// read, and never added again (by imports or articles clients send)
+    /// until approved. `purge` deletes its stored articles too. False if
+    /// the server did not have it; it is rejected all the same.
+    pub fn reject_source(
+        &self,
+        url: &str,
+        reason: &str,
+        purge: bool,
+    ) -> Result<pb::RejectSourceReply> {
+        let key = site_url(url)?;
+        let mut st = lock(&self.state);
+        let had = st.sources.contains_key(&key);
+        let s = st
+            .sources
+            .entry(key.clone())
+            .or_insert_with(|| SourceState {
+                url: key.clone(),
+                ..Default::default()
+            });
+        s.rejected = true;
+        s.paused = true;
+        s.reason = reason.trim().to_string();
+        self.save_state(&st);
+        drop(st);
+        let site = site_of(&key);
+        for f in self.store.feeds(Some(&site), 10_000).unwrap_or_default() {
+            let _ = self.store.disable_feed(&f.url);
+        }
+        lock(&self.pending).remove(&key);
+        let mut purged = 0;
+        if purge {
+            loop {
+                let page = self.store.search(&crate::db::Query {
+                    site: Some(site.clone()),
+                    limit: Some(500),
+                    ..Default::default()
+                })?;
+                if page.is_empty() {
+                    break;
+                }
+                for a in page {
+                    self.store.delete(a.id)?;
+                    purged += 1;
+                }
+            }
+        }
+        metrics::incr("daemon.sources_rejected");
+        log::info!(
+            "{key} rejected{}",
+            if reason.is_empty() {
+                String::new()
+            } else {
+                format!(": {reason}")
+            }
+        );
+        Ok(pb::RejectSourceReply {
+            rejected: had,
+            purged,
+        })
+    }
+
+    /// Crawls a site again: undoes a rejection, or resumes one imported
+    /// paused. False if the server does not have it.
+    pub fn approve_source(&self, url: &str) -> Result<bool> {
+        let key = site_url(url)?;
+        let mut st = lock(&self.state);
+        let Some(s) = st.sources.get_mut(&key) else {
+            return Ok(false);
+        };
+        s.rejected = false;
+        s.reason.clear();
+        s.paused = false;
+        self.save_state(&st);
+        self.changed.notify_all();
+        Ok(true)
+    }
+
     /// Reads a feed on its own schedule from now on (and right away);
     /// a feed removed before is read again.
     pub fn add_feed(&self, url: &str) -> Result<crate::db::Feed> {
         let url = crate::urls::prepare_url(url.trim(), None);
         if !url.starts_with("http") {
             return Err(crate::Error::Url(url));
+        }
+        if self.is_rejected(&url) {
+            return Err(crate::Error::Daemon(format!(
+                "{} is rejected",
+                site_of(&url)
+            )));
         }
         let f = crate::db::NewFeed {
             site: site_of(&url),
@@ -2005,7 +2210,7 @@ impl Daemon {
     pub fn crawl_now(&self, url: &str) -> Vec<String> {
         let mut st = lock(&self.state);
         let mut queued = Vec::new();
-        for s in st.sources.values_mut() {
+        for s in st.sources.values_mut().filter(|s| !s.rejected) {
             if url.is_empty() || s.url == url || site_of(&s.url) == url {
                 s.next_crawl = 0;
                 // The running crawl sets the next one when it ends.
@@ -2025,7 +2230,7 @@ impl Daemon {
         if url.is_empty() {
             st.paused = paused;
         } else {
-            for s in st.sources.values_mut() {
+            for s in st.sources.values_mut().filter(|s| !s.rejected) {
                 if s.url == url || site_of(&s.url) == url {
                     s.paused = paused;
                 }
@@ -2541,6 +2746,17 @@ pub fn router(daemon: Arc<Daemon>, local: bool) -> Router {
         .add_source(&q.url, &options(&q))
         .map(|s| s.info())
         .map_err(|e| bad(e.to_string())));
+    let r = rpc!(r, "ImportSources", |d, q: pb::ImportSourcesRequest| Ok(
+        d.import_sources(&q)
+    ));
+    let r = rpc!(r, "RejectSource", |d, q: pb::RejectSourceRequest| Ok(
+        d.reject_source(&q.url, &q.reason, q.purge)?
+    ));
+    let r = rpc!(r, "ApproveSource", |d, q: pb::ApproveSourceRequest| Ok(
+        pb::ApproveSourceReply {
+            approved: d.approve_source(&q.url)?
+        }
+    ));
     let r = rpc!(r, "RemoveSource", |d, q: pb::RemoveSourceRequest| Ok(
         pb::RemoveSourceReply {
             removed: d.remove_source(&q.url)
@@ -2712,6 +2928,35 @@ impl pb::newspaperd_server::Newspaperd for Service {
             .add_source(&r.url, &options(&r))
             .map(|s| tonic::Response::new(s.info()))
             .map_err(|e| tonic::Status::invalid_argument(e.to_string()))
+    }
+
+    async fn import_sources(
+        &self,
+        r: tonic::Request<pb::ImportSourcesRequest>,
+    ) -> Reply<pb::ImportSourcesReply> {
+        Ok(tonic::Response::new(self.0.import_sources(&r.into_inner())))
+    }
+
+    async fn reject_source(
+        &self,
+        r: tonic::Request<pb::RejectSourceRequest>,
+    ) -> Reply<pb::RejectSourceReply> {
+        let q = r.into_inner();
+        self.0
+            .reject_source(&q.url, &q.reason, q.purge)
+            .map(tonic::Response::new)
+            .map_err(|e| tonic::Status::invalid_argument(e.to_string()))
+    }
+
+    async fn approve_source(
+        &self,
+        r: tonic::Request<pb::ApproveSourceRequest>,
+    ) -> Reply<pb::ApproveSourceReply> {
+        let approved = self
+            .0
+            .approve_source(&r.into_inner().url)
+            .map_err(|e| tonic::Status::invalid_argument(e.to_string()))?;
+        Ok(tonic::Response::new(pb::ApproveSourceReply { approved }))
     }
 
     async fn remove_source(
@@ -3157,6 +3402,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn budgets_follow_the_site_yield() {
+        let all: HashMap<String, f64> = [("a", 1.0), ("b", 3.0), ("c", 0.0), ("d", 100.0)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        // Mean 26.
+        assert_eq!(yield_budget(20, None, &all), 20);
+        assert_eq!(yield_budget(20, Some(0.0), &all), 5);
+        assert_eq!(yield_budget(20, Some(26.0), &all), 20);
+        assert_eq!(yield_budget(20, Some(100.0), &all), 60);
+        assert_eq!(yield_budget(1, Some(0.0), &all), 1);
+        assert_eq!(yield_budget(20, Some(5.0), &HashMap::new()), 20);
+    }
 
     #[test]
     fn metrics_have_a_port_unless_the_api_serves_them() {
