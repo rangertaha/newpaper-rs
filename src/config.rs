@@ -80,6 +80,9 @@ pub struct Config {
     pub ca_certificate: Option<std::path::PathBuf>,
     /// Check TLS certificates.
     pub verify_ssl: bool,
+    /// Least time between the starts of two requests to one host, raised
+    /// by the host's robots.txt `Crawl-delay` (up to 10 s).
+    pub host_delay: Duration,
     /// Follow HTTP redirects.
     pub allow_redirects: bool,
     /// Threads for downloading the articles of a source.
@@ -145,6 +148,7 @@ impl Default for Config {
             request_timeout: Duration::from_secs(7),
             proxy: None,
             verify_ssl: true,
+            host_delay: Duration::from_millis(500),
             ca_certificate: None,
             allow_redirects: true,
             number_threads: 10,

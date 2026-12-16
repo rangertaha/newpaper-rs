@@ -195,9 +195,11 @@ impl Source {
         match network::fetch(&network::FetchRequest::get(&url), &self.config) {
             Ok(r) if r.status < 400 && !self.config.honor_robots_txt => {
                 self.robots_txt = Some(r.text());
+                self.use_crawl_delay();
             }
             Ok(r) if r.status < 400 => {
                 self.robots_txt = Some(r.text());
+                self.use_crawl_delay();
                 // Rules are looked up under the crawler's own name, whatever
                 // User-Agent is sent.
                 let agent = match self.config.user_agent() {
@@ -217,6 +219,17 @@ impl Source {
             }
             Ok(r) => log::warn!("no robots.txt at {url} (status {})", r.status),
             Err(e) => log::warn!("failed to fetch robots.txt from {url}: {e}"),
+        }
+    }
+
+    /// robots.txt's `Crawl-delay`, kept even when its rules are not.
+    fn use_crawl_delay(&self) {
+        if let Some(d) = self
+            .robots_txt
+            .as_deref()
+            .and_then(|b| crate::sitemap::robots_paths(b).crawl_delay)
+        {
+            network::hosts::set_crawl_delay(&self.domain, d);
         }
     }
 

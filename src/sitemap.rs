@@ -21,6 +21,8 @@ pub struct RobotsPaths {
     pub sitemaps: Vec<String>,
     /// Section paths (`/world/`, `/news/politics`) from its rules.
     pub sections: Vec<String>,
+    /// `Crawl-delay` of the `*` group or newspaper's, in seconds.
+    pub crawl_delay: Option<f64>,
 }
 
 /// Paths that are never sections worth crawling.
@@ -83,13 +85,29 @@ const NOT_SECTIONS: &[&str] = &[
 /// Reads `body`, a robots.txt.
 pub fn robots_paths(body: &str) -> RobotsPaths {
     let mut out = RobotsPaths::default();
+    // Whether the current group is for every crawler or for newspaper.
+    let (mut ours, mut in_agents) = (false, false);
     for line in body.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
         let value = value.trim();
-        match key.trim().to_ascii_lowercase().as_str() {
+        let key = key.trim().to_ascii_lowercase();
+        if key == "user-agent" {
+            let a = value.to_ascii_lowercase();
+            let mine = a == "*" || a.starts_with("newspaper");
+            ours = if in_agents { ours || mine } else { mine };
+            in_agents = true;
+            continue;
+        }
+        in_agents = false;
+        match key.as_str() {
+            "crawl-delay" if ours => {
+                if let Ok(d) = value.parse::<f64>() {
+                    out.crawl_delay = Some(out.crawl_delay.map_or(d, |c: f64| c.max(d)));
+                }
+            }
             "sitemap" if value.starts_with("http") => {
                 if !out.sitemaps.iter().any(|s| s == value) {
                     out.sitemaps.push(value.to_string());
@@ -261,6 +279,11 @@ mod tests {
             ]
         );
         assert_eq!(r.sections, ["/world/", "/news/politics/"]);
+        assert_eq!(r.crawl_delay, None);
+        let r = robots_paths(
+            "User-agent: Googlebot\nCrawl-delay: 1\n\nUser-agent: bingbot\nUser-agent: *\nCrawl-delay: 3\n",
+        );
+        assert_eq!(r.crawl_delay, Some(3.0));
     }
 
     #[test]

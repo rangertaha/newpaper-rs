@@ -15,6 +15,10 @@ pub enum Error {
     /// robots.txt does not allow the URL.
     #[error("access denied by robots.txt: {0}")]
     Robots(String),
+    /// The host refused too many requests or showed a bot check; it is
+    /// left alone for a while.
+    #[error("{0} is left alone for {1}s after refusing requests")]
+    HostBackoff(String, u64),
     /// The language has no stop word list.
     #[error("unsupported language {0:?}; see `newspaper languages`")]
     Language(String),

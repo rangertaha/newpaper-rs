@@ -58,6 +58,8 @@ section!(
         proxy: String,
         /// PEM file of certificate authorities to trust besides the usual ones.
         ca_certificate: String,
+        /// Least milliseconds between two requests to one host.
+        host_delay_ms: u64,
         verify_ssl: bool,
         honor_robots_txt: bool,
         allow_private_hosts: bool,
@@ -460,6 +462,9 @@ impl ConfigFile {
         }
         if let Some(v) = h.verify_ssl {
             config.verify_ssl = v;
+        }
+        if let Some(ms) = h.host_delay_ms {
+            config.host_delay = Duration::from_millis(ms);
         }
         if let Some(v) = h.honor_robots_txt {
             config.honor_robots_txt = v;

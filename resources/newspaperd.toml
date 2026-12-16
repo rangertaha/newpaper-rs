@@ -63,6 +63,11 @@
 # proxy's that records or replays pages.
 # ca_certificate = "/etc/newspaper/proxy-ca.pem"
 # verify_ssl = true
+# Least milliseconds between two requests to one site; a site's robots.txt
+# Crawl-delay raises it (up to 10 s). Sites that answer 429 or 503 are left
+# alone for their Retry-After (up to 2 minutes), those showing a bot check
+# for 10 minutes, and those refusing 4 times in a row for 30 minutes.
+# host_delay_ms = 500
 # robots.txt is always read for the site's sitemaps; its rules are obeyed
 # only when this is true. In the EU a site's robots.txt can be its opt-out
 # from text and data mining (Directive 2019/790, art. 4): where that

@@ -72,6 +72,13 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- Downloads are paced per site (`[http] host_delay_ms`, 500 by default,
+  raised by robots.txt's Crawl-delay up to 10 s). A site that answers 429
+  or 503 is left alone for its Retry-After (up to 2 minutes), one that
+  shows a bot check for 10 minutes, and one that refuses 4 times in a row
+  for 30 minutes. With a browser User-Agent, the browser's Accept and
+  Accept-Language headers are sent too.
+
 - Files follow the XDG Base Directory layout: caches (seen URLs, category
   lists) moved from `/tmp/.newspaper_scraper` to `~/.cache/newspaper`, data
   stays in `~/.local/share/newspaper`. Under systemd the service uses its
