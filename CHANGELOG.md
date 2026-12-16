@@ -193,6 +193,8 @@ All notable changes to this project are kept here. The format follows
   errors go to the log and the metrics.
 
 ### Fixed
+- Links into another language's edition of a site (a French site's `/en/` pages) go after the site's own language.
+- When watching, a site whose leftover links have titles naming a watched term is crawled again soon, even when its last pass found no match.
 - One bot check on one URL (a guarded sitemap, say) no longer stops a whole site for ten minutes; a second one does.
 - Links of section pages to other hosts (app stores, other companies, sister subdomains) are no longer downloaded as articles.
 - Elements a page hides (`display: none`, `visibility: hidden`, `hidden`) are left out of the article text.
