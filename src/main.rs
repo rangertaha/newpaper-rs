@@ -491,6 +491,10 @@ enum DbCmd {
         /// pending, reviewed or rejected.
         #[arg(long)]
         status: Option<String>,
+        /// Articles naming this person, organization, place or event
+        /// ("Jane Doe", or "PERSON:Jane Doe" for one type).
+        #[arg(long)]
+        entity: Option<String>,
         #[arg(short = 'n', long, default_value_t = 20)]
         limit: u64,
         #[arg(long, default_value_t = 0)]
@@ -503,6 +507,9 @@ enum DbCmd {
         words: Vec<String>,
         #[arg(long)]
         site: Option<String>,
+        /// Only articles naming this entity.
+        #[arg(long)]
+        entity: Option<String>,
         #[arg(short = 'n', long, default_value_t = 20)]
         limit: u64,
         #[arg(long, value_enum, default_value_t = Format::Text)]
@@ -527,6 +534,74 @@ enum DbCmd {
     },
     /// Counts.
     Stats,
+    /// Downloads and stores a site's articles of past dates, found in its
+    /// archive sitemaps (and the Wayback Machine's index with `[backfill]
+    /// wayback = true`). Progress is saved: --resume ID goes on.
+    Backfill {
+        /// The site, as a home page or domain (example.com).
+        site: Option<String>,
+        /// First day (YYYY-MM-DD).
+        #[arg(long)]
+        from: Option<chrono::NaiveDate>,
+        /// Day after the last (YYYY-MM-DD); default: today.
+        #[arg(long)]
+        to: Option<chrono::NaiveDate>,
+        /// Only find the URLs; download nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Go on with this job.
+        #[arg(long, conflicts_with_all = ["site", "from", "to"])]
+        resume: Option<i64>,
+    },
+    /// Named entities (people, organizations, places, events) named by the
+    /// most articles. See their articles with `db list --entity NAME`.
+    Entities {
+        /// PERSON, ORG, LOCATION or MISC.
+        #[arg(long = "type")]
+        entity_type: Option<String>,
+        #[arg(short = 'n', long, default_value_t = 30)]
+        limit: u64,
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
+    /// Backfill jobs, the newest first.
+    Backfills {
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: u64,
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
+    /// AI-written stories, the newest first.
+    Stories {
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: u64,
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
+    /// IPTC Media Topics: an article's, or how many articles each has.
+    Topics {
+        /// An article id; without it, the topics with the most articles.
+        id: Option<i64>,
+        #[arg(short = 'n', long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// One story with its sources.
+    Story {
+        id: i64,
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
+    /// Embed new articles, group those about the same thing and have a
+    /// local model (Ollama) write a story of each group. Slow on a CPU: run
+    /// it when the machine is idle.
+    /// Embeds new articles, groups those about the same thing and has a
+    /// local Ollama write their stories. Settings: `[stories]` and
+    /// `[watch]` of newspaperd's config file.
+    MakeStories {
+        /// Only embed and show the groups; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 fn main() {
@@ -794,7 +869,7 @@ fn model_cmd(m: ModelCmd, g: &Global, profiles: &Profiles) -> Res<()> {
         ModelCmd::Blocks { url, html, json } => {
             let c = config(&ParseOpts::default(), profiles)?;
             let html = match html {
-                Some(p) => std::fs::read_to_string(p)?,
+                Some(p) => newspaper::network::decode_html(&std::fs::read(p)?, None),
                 None => {
                     let mut a = newspaper::Article::with_config(&url, c.clone())?;
                     a.download();
@@ -951,7 +1026,8 @@ fn articles(a: &ArticleArgs, g: &Global, profiles: &Profiles) -> Res<()> {
             if urls.is_empty() {
                 urls.push("http://localhost/article.html".into());
             }
-            Some(std::fs::read_to_string(f)?)
+            // Any encoding: the page's charset decides, as for downloads.
+            Some(newspaper::network::decode_html(&std::fs::read(f)?, None))
         }
         None => None,
     };
@@ -1321,6 +1397,7 @@ fn db_cmd(c: DbCmd, g: &Global) -> Res<()> {
             site,
             kind,
             status,
+            entity,
             limit,
             offset,
             format,
@@ -1329,6 +1406,7 @@ fn db_cmd(c: DbCmd, g: &Global) -> Res<()> {
                 site,
                 kind,
                 review_status: status,
+                entity,
                 limit: Some(limit),
                 offset: Some(offset),
                 ..Default::default()
@@ -1338,12 +1416,14 @@ fn db_cmd(c: DbCmd, g: &Global) -> Res<()> {
         DbCmd::Search {
             words,
             site,
+            entity,
             limit,
             format,
         } => {
             let q = Query {
                 text: words.join(" "),
                 site,
+                entity,
                 limit: Some(limit),
                 ..Default::default()
             };
@@ -1395,6 +1475,238 @@ fn db_cmd(c: DbCmd, g: &Global) -> Res<()> {
         }
         DbCmd::Stats => {
             println!("{}", serde_json::to_string_pretty(&s.stats()?)?);
+            Ok(())
+        }
+        DbCmd::Backfill {
+            site,
+            from,
+            to,
+            dry_run,
+            resume,
+        } => {
+            use newspaper::backfill;
+            let mut cfg = Config::default();
+            file().apply(&mut cfg)?;
+            let wayback = file().backfill.wayback.unwrap_or(false);
+            let limit = file().backfill.pages_per_run.unwrap_or(1000);
+            let job = match resume {
+                Some(id) => s.backfill(id)?.ok_or(format!("no backfill job {id}"))?,
+                None => {
+                    let site = site.ok_or("give a site, or --resume ID")?;
+                    let site = if site.contains("://") {
+                        site
+                    } else {
+                        format!("https://{site}")
+                    };
+                    let from = backfill::day_start(from.ok_or("give --from YYYY-MM-DD")?);
+                    let to = to.map_or_else(chrono::Utc::now, backfill::day_start);
+                    if from >= to {
+                        return Err("--from must be before --to".into());
+                    }
+                    if dry_run {
+                        let mut urls = backfill::sitemap_urls(&site, from, to, &cfg);
+                        if wayback {
+                            let domain = newspaper::feedback::site_of(&site);
+                            urls.extend(backfill::wayback_urls(&domain, from, to, 10_000, &cfg));
+                        }
+                        for u in &urls {
+                            println!("{u}");
+                        }
+                        eprintln!("{} URLs", urls.len());
+                        return Ok(());
+                    }
+                    s.create_backfill(&site, from, to, wayback)?
+                }
+            };
+            eprintln!("backfill {} of {}", job.id, job.site);
+            let job = backfill::run(&s, job, &cfg, limit, &mut |j| {
+                eprintln!(
+                    "  {}/{} pages: {} saved, {} known, {} failed",
+                    j.done, j.found, j.saved, j.skipped, j.failed
+                );
+            })?;
+            println!(
+                "backfill {}: {} ({} of {} pages; {} saved)",
+                job.id, job.status, job.done, job.found, job.saved
+            );
+            Ok(())
+        }
+        DbCmd::Entities {
+            entity_type,
+            limit,
+            format,
+        } => {
+            let rows = s.top_entities(entity_type.as_deref(), limit)?;
+            if format == Format::Json {
+                let v: Vec<_> = rows.iter().map(newspaper::db::entity_json).collect();
+                println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(());
+            }
+            for e in rows {
+                let title = if e.title.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", e.title)
+                };
+                println!("{:>6}  {:<8} {}{title}", e.articles, e.entity_type, e.name);
+            }
+            Ok(())
+        }
+        DbCmd::Backfills { limit, format } => {
+            let jobs = s.backfills(limit)?;
+            if format == Format::Json {
+                println!("{}", serde_json::to_string_pretty(&jobs)?);
+                return Ok(());
+            }
+            for j in jobs {
+                println!(
+                    "{:>4}  {:<8} {} {}..{}  {}/{} pages, {} saved",
+                    j.id,
+                    j.status,
+                    j.site,
+                    j.from_date.format("%Y-%m-%d"),
+                    j.to_date.format("%Y-%m-%d"),
+                    j.done,
+                    j.found,
+                    j.saved
+                );
+            }
+            Ok(())
+        }
+        DbCmd::Stories { limit, format } => {
+            let stories = s.stories(limit)?;
+            if format == Format::Json {
+                println!("{}", serde_json::to_string_pretty(&stories)?);
+                return Ok(());
+            }
+            for st in stories {
+                println!(
+                    "{:>5}  {}  {} sources, {} sites  {}",
+                    st.id,
+                    st.updated_at.format("%Y-%m-%d %H:%M"),
+                    st.sources,
+                    st.sites,
+                    st.title
+                );
+            }
+            Ok(())
+        }
+        DbCmd::Topics { id, limit } => {
+            let names: std::collections::HashMap<String, String> = newspaper::topics::vocabulary()
+                .into_iter()
+                .map(|t| (t.code, t.label))
+                .collect();
+            let label = |c: &str| names.get(c).cloned().unwrap_or_else(|| c.to_string());
+            match id {
+                Some(id) => {
+                    for t in s.article_topics(id)? {
+                        println!(
+                            "{:.3}  {}  {}  ({})",
+                            t.score,
+                            t.code,
+                            label(&t.code),
+                            t.source
+                        );
+                    }
+                }
+                None => {
+                    let mut counts: std::collections::HashMap<String, usize> = Default::default();
+                    for a in s.search(&newspaper::db::Query {
+                        limit: Some(100_000),
+                        ..Default::default()
+                    })? {
+                        for t in s.article_topics(a.id)? {
+                            *counts.entry(t.code).or_default() += 1;
+                        }
+                    }
+                    let mut counts: Vec<_> = counts.into_iter().collect();
+                    counts.sort_by_key(|c| std::cmp::Reverse(c.1));
+                    for (code, n) in counts.into_iter().take(limit) {
+                        println!("{n:>6}  {code}  {}", label(&code));
+                    }
+                }
+            }
+            Ok(())
+        }
+        DbCmd::Story { id, format } => {
+            let Some((st, sources)) = s.story(id)? else {
+                return Err(format!("no story {id}").into());
+            };
+            if format == Format::Json {
+                let src: Vec<_> = sources
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| {
+                        serde_json::json!({"n": i + 1, "id": a.id, "url": a.url, "site": a.site, "title": a.title})
+                    })
+                    .collect();
+                let mut v = serde_json::to_value(&st)?;
+                v["sources_list"] = src.into();
+                v["topics"] = serde_json::to_value(s.story_topics(id)?)?;
+                println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(());
+            }
+            println!("{}\n\n{}\n", st.title, st.summary);
+            let names: std::collections::HashMap<String, String> = newspaper::topics::vocabulary()
+                .into_iter()
+                .map(|t| (t.code, t.label))
+                .collect();
+            let topics: Vec<String> = s
+                .story_topics(id)?
+                .into_iter()
+                .map(|t| names.get(&t.code).cloned().unwrap_or(t.code))
+                .collect();
+            if !topics.is_empty() {
+                println!("Topics: {}\n", topics.join("; "));
+            }
+            println!("AI-generated by {} from {} sources:", st.model, st.sources);
+            for (i, a) in sources.iter().enumerate() {
+                println!("[{}] {} ({})\n    {}", i + 1, a.title, a.site, a.url);
+            }
+            Ok(())
+        }
+        DbCmd::MakeStories { dry_run } => {
+            use newspaper::stories;
+            // The service's own settings, so both make the same stories.
+            let path = newspaper::paths::daemon_config();
+            let d = if path.exists() {
+                newspaper::config_file::ConfigFile::read(&path)?
+            } else {
+                Default::default()
+            };
+            let mut opts = d.stories.options();
+            opts.watch = newspaper::watch::Watch::new(
+                d.watch.keywords.iter().flatten(),
+                d.watch.patterns.iter().flatten(),
+            )?;
+            let (hours, threshold, min_sites) = (opts.hours, opts.threshold, opts.min_sites);
+            let embed_model = opts.ollama.embed_model.clone();
+            if !dry_run {
+                let r = stories::run(&s, &opts)?;
+                eprintln!(
+                    "{} embedded, {} tagged, {} groups",
+                    r.embedded, r.tagged, r.groups
+                );
+                for id in r.written {
+                    match r.matched.iter().find(|m| m.id == id) {
+                        Some(m) => println!("story {id}: matches {}", m.rules.join(", ")),
+                        None => println!("story {id}"),
+                    }
+                }
+                return Ok(());
+            }
+            let n = stories::embed_new(&s, &opts.ollama, 10_000, 16)?;
+            eprintln!("embedded {n} new articles");
+            let since = chrono::Utc::now() - chrono::Duration::hours(hours);
+            let arts = s.vectors_since(since, &embed_model, 5_000)?;
+            let groups = stories::group(&arts, threshold, min_sites);
+            eprintln!("{} articles, {} groups", arts.len(), groups.len());
+            for g in &groups {
+                println!("group of {}:", g.len());
+                for &i in g {
+                    println!("    {}  {}", arts[i].0.site, arts[i].0.title);
+                }
+            }
             Ok(())
         }
     }

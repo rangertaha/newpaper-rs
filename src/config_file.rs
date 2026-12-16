@@ -69,6 +69,13 @@ section!(
         /// Extra request headers.
         headers: BTreeMap<String, String>,
         cookies: BTreeMap<String, String>,
+        /// Keep downloaded pages in the cache directory (default true).
+        cache: bool,
+        /// Seconds a cached page is used without asking the site (default
+        /// 0: always ask, and use the copy when it has not changed).
+        cache_ttl: u64,
+        /// Most megabytes the cache keeps (default 1024).
+        cache_max_mb: u64,
     }
 );
 
@@ -159,6 +166,62 @@ section!(
     }
 );
 
+section!(
+    /// `[backfill]`: downloading a site's articles of past dates.
+    Backfill {
+        /// Also find URLs in the Wayback Machine's index (web.archive.org).
+        wayback: bool,
+        /// Most pages a run handles.
+        pages_per_run: usize,
+    }
+);
+
+section!(
+    /// `[stories]`: AI-written stories of groups of articles about the same
+    /// thing, by a local Ollama.
+    Stories {
+        /// Write stories in newspaperd (off by default).
+        enabled: bool,
+        /// Minutes between runs.
+        interval: u64,
+        /// Ollama's URL.
+        ollama: String,
+        embed_model: String,
+        chat_model: String,
+        /// Group articles fetched in the last hours.
+        hours: i64,
+        /// How similar articles must be to share a story (0 to 1).
+        threshold: f32,
+        /// Sites a group needs to become a story.
+        min_sites: usize,
+        /// Most stories written in one run.
+        per_run: usize,
+        /// IPTC topics each story is tagged with.
+        topics: usize,
+    }
+);
+
+#[cfg(feature = "db")]
+impl Stories {
+    /// The settings, with defaults for those not set.
+    pub fn options(&self) -> crate::stories::Options {
+        let d = crate::stories::Options::default();
+        crate::stories::Options {
+            ollama: crate::stories::Ollama::new(
+                self.ollama.as_deref().unwrap_or(&d.ollama.url),
+                self.embed_model.as_deref().unwrap_or(&d.ollama.embed_model),
+                self.chat_model.as_deref().unwrap_or(&d.ollama.chat_model),
+            ),
+            hours: self.hours.unwrap_or(d.hours),
+            threshold: self.threshold.unwrap_or(d.threshold),
+            min_sites: self.min_sites.unwrap_or(d.min_sites),
+            per_run: self.per_run.unwrap_or(d.per_run),
+            topics: self.topics.unwrap_or(d.topics),
+            watch: crate::watch::Watch::default(),
+        }
+    }
+}
+
 /// `[[servers]]`: a newspaperd the client connects to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -224,6 +287,10 @@ pub struct ConfigFile {
     pub notifications: Notifications,
     #[serde(default, skip_serializing_if = "is_default")]
     pub watch: Watch,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub stories: Stories,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub backfill: Backfill,
 }
 
 /// `addr` as a full URL: `grpc://` for a bare loopback `host:port`,
@@ -313,6 +380,8 @@ impl ConfigFile {
         self.daemon.merge(other.daemon);
         self.notifications.merge(other.notifications);
         self.watch.merge(other.watch);
+        self.stories.merge(other.stories);
+        self.backfill.merge(other.backfill);
         if !other.servers.is_empty() {
             self.servers = other.servers;
         }
@@ -323,10 +392,13 @@ impl ConfigFile {
 
     /// Errors if a client's file has sections of the service.
     fn check_client(&self, path: &Path) -> Result<()> {
-        if !is_default(&self.daemon) || !is_default(&self.notifications) || !is_default(&self.watch)
+        if !is_default(&self.daemon)
+            || !is_default(&self.notifications)
+            || !is_default(&self.watch)
+            || !is_default(&self.stories)
         {
             return Err(Error::Config(format!(
-                "{}: [daemon], [notifications] and [watch] belong in newspaperd's own file, {}",
+                "{}: [daemon], [notifications], [watch] and [stories] belong in newspaperd's own file, {}",
                 path.display(),
                 crate::paths::daemon_config().display()
             )));
@@ -467,6 +539,16 @@ impl ConfigFile {
         }
         if let Some(v) = h.verify_ssl {
             config.verify_ssl = v;
+        }
+        config.http_cache = match h.cache {
+            Some(false) => None,
+            _ => Some(crate::paths::cache_dir().join("http")),
+        };
+        if let Some(s) = h.cache_ttl {
+            config.cache_ttl = Duration::from_secs(s);
+        }
+        if let Some(mb) = h.cache_max_mb {
+            config.cache_max_bytes = mb.saturating_mul(1 << 20);
         }
         if let Some(ms) = h.host_delay_ms {
             config.host_delay = Duration::from_millis(ms);

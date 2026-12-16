@@ -123,6 +123,8 @@ pub struct ArticleQuery {
     pub kind: Option<String>,
     /// `pending`, `reviewed` or `rejected`.
     pub review_status: Option<String>,
+    /// Articles naming this entity ("Jane Doe", "PERSON:Jane Doe").
+    pub entity: Option<String>,
     /// 0 for the server's default (50); at most 1000.
     pub limit: u64,
     pub offset: u64,
@@ -533,6 +535,7 @@ impl Client {
             site: q.site.clone().unwrap_or_default(),
             kind: q.kind.clone().unwrap_or_default(),
             review_status: q.review_status.clone().unwrap_or_default(),
+            entity: q.entity.clone().unwrap_or_default(),
             limit: q.limit,
             offset: q.offset,
         };

@@ -164,6 +164,9 @@ message ListArticlesRequest {
   // 0 for 50; at most 1000.
   uint64 limit = 5;
   uint64 offset = 6;
+  // Articles naming this person, organization, place or event: "Jane Doe",
+  // or "PERSON:Jane Doe" for one kind.
+  string entity = 7;
 }
 
 message ReviewQueueRequest {

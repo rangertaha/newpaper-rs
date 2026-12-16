@@ -102,6 +102,15 @@ pub struct Config {
     pub ignored_content_types_defaults: BTreeMap<String, String>,
     /// Check robots.txt before downloading the pages of a source.
     pub honor_robots_txt: bool,
+    /// Keeps downloaded pages here ([`crate::http_cache`]); none when
+    /// `None`, the library's default. The command line and newspaperd use
+    /// `~/.cache/newspaper/http` unless `[http] cache = false`.
+    pub http_cache: Option<std::path::PathBuf>,
+    /// A cached page younger than this is used without asking the site;
+    /// zero, the default, checks every time (a `304` uses the copy).
+    pub cache_ttl: Duration,
+    /// Most bytes the cache keeps.
+    pub cache_max_bytes: u64,
     /// Downloads pages; [`crate::network::HttpFetcher`] when `None`.
     pub fetcher: Option<Arc<dyn Fetcher>>,
     /// What has been learned per site; shared by clones of the config.
@@ -159,6 +168,9 @@ impl Default for Config {
             proxy: None,
             verify_ssl: true,
             host_delay: Duration::from_millis(500),
+            http_cache: None,
+            cache_ttl: Duration::ZERO,
+            cache_max_bytes: 1 << 30,
             ca_certificate: None,
             allow_redirects: true,
             number_threads: 10,

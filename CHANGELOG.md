@@ -8,6 +8,36 @@ All notable changes to this project are kept here. The format follows
 
 ### Added
 
+- Stories: articles about the same thing, from at least two sites, are
+  grouped by their vectors (a local Ollama's `nomic-embed-text`) and
+  written up by a local chat model (`qwen3:4b`) as one cited, AI-marked
+  story. Stories, their sources, IPTC topics and metrics (articles, sites,
+  velocity, cohesion) have their own tables (`stories`, `story_articles`,
+  `story_topics`, `story_metrics`, `article_vectors`); metrics follow the
+  group as articles join, with their history. `newspaper db make-stories`,
+  `stories` and `story`; newspaperd writes them when `[stories] enabled`
+  (off by default). Watch rules match stories, and users are notified of
+  matching stories rather than articles.
+- IPTC Media Topics (CC BY 4.0, (c) IPTC): articles and stories are tagged
+  with topics of the vocabulary (`topics`, `article_topics`);
+  `newspaper db topics`.
+- Named entities: `entities` and `article_entities` tables, the schema
+  shared with the Go port (type PERSON, ORG, LOCATION or MISC; name, title,
+  description, aliases, meta; counts and first and last seen). Articles can
+  be searched by the entities they name (`db list --entity`, the API's
+  `entity`, MCP `search_articles`); `newspaper db entities`.
+- Backfill: `newspaper db backfill SITE --from DAY` downloads and stores a
+  site's articles of past dates, found in its archive sitemaps (and the
+  Wayback Machine's index with `[backfill] wayback`); jobs resume.
+- An HTTP cache (`[http] cache`, `cache_ttl`, `cache_max_mb`): pages are
+  kept in the cache directory and asked for again with conditional
+  requests, so unchanged pages are not downloaded twice.
+- MCP: every tool has an output schema and returns structured content;
+  resources (a guide, the topic vocabulary, stats, stories, articles,
+  stories and site profiles by URI) and prompts (review an article, work
+  the review queue, news briefing, research a topic, add a news site, fix
+  a site's extraction).
+
 - Feeds: newspaperd keeps every feed it finds while crawling (RSS, Atom,
   JSON Feed and news sitemaps, linked from the home, section and article
   pages or listed by robots.txt) in a `feeds` table, and reads each on its
@@ -142,6 +172,10 @@ All notable changes to this project are kept here. The format follows
   errors go to the log and the metrics.
 
 ### Fixed
+
+- `--html-from-file` read only UTF-8 files; pages are now decoded by their
+  charset as downloads are.
+- A page whose meta refresh held non-ASCII text could crash extraction.
 
 - A site given by a page other than its root (`https://www.dw.com/en`)
   lost that page when its root (`/`) was another one, such as a language

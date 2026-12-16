@@ -47,6 +47,14 @@ url = "grpc://127.0.0.1:7171"
 # How articles are downloaded and extracted on this machine (`newspaper -u`,
 # `newspaper source`, the MCP extract tools).
 [http]
+# Keep downloaded pages in the cache directory (~/.cache/newspaper/http)
+# and ask sites only whether they changed (If-None-Match), so unchanged
+# pages are not downloaded twice.
+# cache = true
+# Seconds a cached page is used without asking the site at all (0: ask
+# every time). Backfills use their copies for 30 days.
+# cache_ttl = 0
+# cache_max_mb = 1024
 # "random" (the default): a browser's from uagent's list, one per site (a
 # site that answers 403 is asked once more under the "named" one);
 # "named": newspaper-rs/VERSION (+https://github.com/rangertaha/newspaper-rs);
@@ -98,6 +106,15 @@ url = "grpc://127.0.0.1:7171"
 # Learn from every run and from reviews, and use what was learned.
 # enabled = true
 # profiles = "~/.local/share/newspaper/profiles.json"
+
+[backfill]
+# `newspaper db backfill SITE --from DAY`: a site's articles of past dates,
+# found in its archive sitemaps.
+# Also look in the Wayback Machine's index (web.archive.org) for sites
+# without archive sitemaps.
+# wayback = false
+# Most pages a run handles; --resume ID goes on.
+# pages_per_run = 1000
 
 [storage]
 # Database of `--save` and `newspaper db` on this machine.

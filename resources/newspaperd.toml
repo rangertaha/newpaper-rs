@@ -54,9 +54,39 @@
 # Regular expressions (Rust syntax), any case; (?-i) to match case.
 # patterns = ['\bCVE-\d{4}-\d+\b', '(?-i)\bNASA\b']
 
+[stories]
+# AI-written stories: articles about the same thing, from at least
+# min_sites sites, are grouped by their vectors and a local Ollama writes
+# one article from them, citing each source. Every story is marked with
+# the model that wrote it. Off by default: writing a story takes a CPU a
+# minute or two.
+# enabled = false
+# Minutes between runs.
+# interval = 30
+# ollama = "http://127.0.0.1:11434"
+# embed_model = "nomic-embed-text"
+# chat_model = "qwen3:4b"
+# Group articles fetched in the last hours.
+# hours = 48
+# How similar articles must be to share a story (0 to 1).
+# threshold = 0.8
+# min_sites = 2
+# Most stories written in one run.
+# per_run = 5
+# IPTC Media Topics each story is tagged with.
+# topics = 5
+
 # How the service downloads, extracts, learns and stores. Under systemd its
 # data is in /var/lib/newspaper, its caches in /var/cache/newspaper.
 [http]
+# Keep downloaded pages in the cache directory (~/.cache/newspaper/http)
+# and ask sites only whether they changed (If-None-Match), so unchanged
+# pages are not downloaded twice.
+# cache = true
+# Seconds a cached page is used without asking the site at all (0: ask
+# every time). Backfills use their copies for 30 days.
+# cache_ttl = 0
+# cache_max_mb = 1024
 # "random" (the default): a browser's from uagent's list, one per site (a
 # site that answers 403 is asked once more under the "named" one);
 # "named": newspaper-rs/VERSION (+https://github.com/rangertaha/newspaper-rs);
@@ -110,6 +140,15 @@
 # enabled = true
 # File of the profiles; default DATA_DIR/profiles.json.
 # profiles = "~/.local/share/newspaper/profiles.json"
+
+[backfill]
+# `newspaper db backfill SITE --from DAY`: a site's articles of past dates,
+# found in its archive sitemaps.
+# Also look in the Wayback Machine's index (web.archive.org) for sites
+# without archive sitemaps.
+# wayback = false
+# Most pages a run handles; --resume ID goes on.
+# pages_per_run = 1000
 
 [storage]
 # Default DATA_DIR/articles.db.

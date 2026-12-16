@@ -135,6 +135,13 @@ fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
     if !s.watch.is_empty() {
         log::info!("watching for {}", s.watch.rules().join(", "));
     }
+    if file.stories.enabled == Some(true) {
+        let every = Duration::from_secs(60 * file.stories.interval.unwrap_or(30).max(1));
+        let mut opts = file.stories.options();
+        opts.watch = s.watch.clone();
+        s.stories = Some((opts, every));
+        log::info!("writing stories every {}m", every.as_secs() / 60);
+    }
     let listen: std::net::SocketAddr = match a.listen {
         Some(l) => l,
         None => fd

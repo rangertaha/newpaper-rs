@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 
 use crate::{Article, Config, Feedback, Profiles};
 
+mod spec;
+
 /// Protocol versions this server speaks, newest first.
 const VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -102,9 +104,10 @@ fn tools(with_db: bool, with_servers: bool, providers: &[String]) -> Vec<Value> 
         t.extend([
             json!({"name": "list_servers", "description": "The newspaperd servers of the configuration: whether each answers, its stored articles and the sites it crawls.",
                    "inputSchema": schema(json!({}), &[])}),
-            json!({"name": "search_articles", "description": "Search the stored articles of the servers, newest first, each article once even when several servers store it.",
+            json!({"name": "search_articles", "description": "Search the stored articles of the servers, newest first, each article once even when several servers store it; entity finds those naming a person, organization, place or event.",
                    "inputSchema": schema(json!({
                        "text": {"type": "string"}, "site": {"type": "string"}, "kind": {"type": "string"},
+                       "entity": {"type": "string", "description": "A person, organization, place or event the articles name, e.g. \"Jane Doe\" or \"PERSON:Jane Doe\"."},
                        "review_status": {"type": "string", "enum": ["pending", "reviewed", "rejected"]},
                        "limit": {"type": "integer"}, "offset": {"type": "integer"}, "server": server}), &[])}),
             json!({"name": "get_article", "description": "A stored article with its full text, by URL (or by id with server).",
@@ -123,18 +126,33 @@ fn tools(with_db: bool, with_servers: bool, providers: &[String]) -> Vec<Value> 
         ]);
     } else if with_db {
         t.extend([
-            json!({"name": "search_articles", "description": "Search stored articles by words, site, kind or review status.",
+            json!({"name": "search_articles", "description": "Search stored articles by words, site, kind, review status or a named entity they mention.",
                    "inputSchema": schema(json!({
                        "text": {"type": "string"}, "site": {"type": "string"}, "kind": {"type": "string"},
+                       "entity": {"type": "string", "description": "A person, organization, place or event the articles name, e.g. \"Jane Doe\" or \"PERSON:Jane Doe\" (see list_entities)."},
                        "review_status": {"type": "string", "enum": ["pending", "reviewed", "rejected"]},
                        "limit": {"type": "integer"}, "offset": {"type": "integer"}}), &[])}),
             json!({"name": "get_article", "description": "A stored article by id or URL, with its revisions.",
                    "inputSchema": schema(json!({"id": {"type": "integer"}, "url": {"type": "string"}}), &[])}),
             json!({"name": "review_queue", "description": "Stored articles waiting for review, those the classifier is least sure of first. Review each with submit_review.",
                    "inputSchema": schema(json!({"limit": {"type": "integer"}}), &[])}),
+            json!({"name": "list_entities", "description": "Named entities (people, organizations, places, events) named by the most stored articles. Find their articles with search_articles and entity.",
+                   "inputSchema": schema(json!({
+                       "type": {"type": "string", "enum": ["PERSON", "ORG", "LOCATION", "MISC"]},
+                       "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Most entities (default 30)."}}), &[])}),
+            json!({"name": "list_stories", "description": "AI-written stories of groups of articles about the same thing, the newest first, with their metrics.",
+                   "inputSchema": schema(json!({"limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Most stories (default 20)."}}), &[])}),
+            json!({"name": "get_story", "description": "A story with its cited sources, IPTC topics and metrics over time.",
+                   "inputSchema": schema(json!({"id": {"type": "integer"}}), &["id"])}),
             json!({"name": "db_stats", "description": "Counts of stored articles, reviews and crawls.",
                    "inputSchema": schema(json!({}), &[])}),
         ]);
+    }
+    for tool in &mut t {
+        let name = tool["name"].as_str().unwrap_or_default().to_string();
+        tool["title"] = json!(name.replace('_', " "));
+        tool["outputSchema"] = spec::output_schema(&name);
+        tool["annotations"] = spec::annotations(&name);
     }
     t
 }
@@ -351,6 +369,61 @@ impl Server {
                 Ok(json!({"site": key, "profile": self.profiles().get(&key)}))
             }
             #[cfg(feature = "db")]
+            "list_entities" => {
+                let s = self.store.as_ref().ok_or("no database")?;
+                let n = a
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(30)
+                    .clamp(1, 200);
+                let rows = s.top_entities(arg_str(a, "type"), n).map_err(e)?;
+                Ok(json!({"entities": rows.iter().map(crate::db::entity_json).collect::<Vec<_>>()}))
+            }
+            #[cfg(feature = "db")]
+            "list_stories" | "get_story" => {
+                let s = self.store.as_ref().ok_or("no database")?;
+                if name == "list_stories" {
+                    let n = a
+                        .get("limit")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(20)
+                        .clamp(1, 100);
+                    let rows = s.stories(n).map_err(e)?;
+                    return Ok(json!({"stories": rows}));
+                }
+                let id = a
+                    .get("id")
+                    .and_then(Value::as_i64)
+                    .ok_or("id is required")?;
+                let (st, sources) = s.story(id).map_err(e)?.ok_or("not found")?;
+                let labels: std::collections::HashMap<String, String> = crate::topics::vocabulary()
+                    .into_iter()
+                    .map(|t| (t.code, t.label))
+                    .collect();
+                let topics: Vec<Value> = s
+                    .story_topics(id)
+                    .map_err(e)?
+                    .into_iter()
+                    .map(
+                        |t| json!({"label": labels.get(&t.code), "code": t.code, "score": t.score}),
+                    )
+                    .collect();
+                let mut v = serde_json::to_value(&st).map_err(|x| x.to_string())?;
+                v["sources"] = sources
+                    .iter()
+                    .map(|m| {
+                        let mut a = serde_json::to_value(crate::db::StoredArticleView::from(m))
+                            .unwrap_or_default();
+                        short(&mut a, 600);
+                        a
+                    })
+                    .collect();
+                v["topics"] = Value::Array(topics);
+                v["history"] = serde_json::to_value(s.story_metrics(id).map_err(e)?)
+                    .map_err(|x| x.to_string())?;
+                Ok(v)
+            }
+            #[cfg(feature = "db")]
             "search_articles" | "get_article" | "review_queue" | "db_stats" => {
                 let s = self.store.as_ref().ok_or("no database")?;
                 let views = |rows: Vec<crate::db::StoredArticle>| -> Value {
@@ -399,6 +472,28 @@ impl Server {
         }
     }
 
+    /// A resource's MIME type and text.
+    fn read_resource(&self, uri: &str) -> Result<(&'static str, String), String> {
+        match uri {
+            "newspaper://guide" => return Ok(("text/markdown", spec::GUIDE.to_string())),
+            #[cfg(feature = "db")]
+            "newspaper://topics" => {
+                return Ok((
+                    "text/tab-separated-values",
+                    crate::topics::VOCABULARY.to_string(),
+                ));
+            }
+            _ => {}
+        }
+        let (tool, args) =
+            spec::resource_call(uri).ok_or_else(|| format!("no such resource: {uri}"))?;
+        let v = spec::normalize(tool, self.call(tool, &args)?);
+        Ok((
+            "application/json",
+            serde_json::to_string_pretty(&v).unwrap_or_default(),
+        ))
+    }
+
     /// Answers one JSON-RPC message; `None` for notifications.
     pub fn handle(&self, msg: &Value) -> Option<Value> {
         let id = msg.get("id").cloned();
@@ -418,10 +513,32 @@ impl Server {
                 };
                 Ok(json!({
                     "protocolVersion": version,
-                    "capabilities": {"tools": {"listChanged": false}},
-                    "serverInfo": {"name": "newspaper", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "Extract news articles and review them. Reviews (submit_review) train the extraction engine: say whether a page is an article, correct wrong fields, and suggest site cleaning rules."
+                    "capabilities": {
+                        "tools": {"listChanged": false},
+                        "resources": {"listChanged": false, "subscribe": false},
+                        "prompts": {"listChanged": false}
+                    },
+                    "serverInfo": {"name": "newspaper", "title": "newspaper", "version": env!("CARGO_PKG_VERSION")},
+                    "instructions": "News collection: extract articles, search stored ones, read AI-written stories of the same event, and review extractions (submit_review trains the engine). Every tool returns one JSON object described by its outputSchema. Read newspaper://guide first; prompts give ready workflows (review_article, research_topic, news_briefing, add_news_site, fix_site_extraction)."
                 }))
+            }
+            "resources/list" => {
+                Ok(json!({"resources": spec::resources(self.has_db(), self.has_servers())}))
+            }
+            "resources/templates/list" => {
+                Ok(json!({"resourceTemplates": spec::templates(self.has_db(), self.has_servers())}))
+            }
+            "resources/read" => {
+                let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+                self.read_resource(uri)
+                    .map(|(mime, text)| json!({"contents": [{"uri": uri, "mimeType": mime, "text": text}]}))
+                    .map_err(|m| json!({"code": -32002, "message": m, "data": {"uri": uri}}))
+            }
+            "prompts/list" => Ok(json!({"prompts": spec::prompts(self.has_db())})),
+            "prompts/get" => {
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                spec::get_prompt(name, &args).map_err(|m| json!({"code": -32602, "message": m}))
             }
             "ping" => Ok(json!({})),
             "tools/list" => {
@@ -439,8 +556,12 @@ impl Server {
                 crate::metrics::incr(&format!("mcp.{name}"));
                 Ok(match self.call(name, &args) {
                     Ok(v) => {
+                        // Structured content, and the same JSON as text for
+                        // clients without it.
+                        let v = spec::normalize(name, v);
                         let text = serde_json::to_string_pretty(&v).unwrap_or_default();
-                        json!({"content": [{"type": "text", "text": text}], "isError": false})
+                        json!({"content": [{"type": "text", "text": text}],
+                               "structuredContent": v, "isError": false})
                     }
                     Err(m) => json!({"content": [{"type": "text", "text": m}], "isError": true}),
                 })
@@ -540,6 +661,7 @@ mod remote {
             site: s("site"),
             kind: s("kind"),
             review_status: s("review_status"),
+            entity: s("entity"),
             limit: 0,
             offset: 0,
         }
@@ -765,6 +887,69 @@ mod tests {
                 .contains("council voted")
         );
         assert_eq!(lines[3]["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn structured_output_resources_and_prompts() {
+        let s = server();
+        let ask = |m: Value| s.handle(&m).unwrap();
+        // Every tool says what it returns, and results are objects.
+        let tools = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+        for t in tools["result"]["tools"].as_array().unwrap() {
+            assert_eq!(t["outputSchema"]["type"], "object", "{}", t["name"]);
+            assert!(t["annotations"].is_object());
+        }
+        let r = ask(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                           "params": {"name": "fulltext", "arguments": {"html": "<p>Hello there, a sentence of text.</p>"}}}));
+        assert!(r["result"]["structuredContent"]["text"].is_string(), "{r}");
+        // Context for agents.
+        let list = ask(json!({"jsonrpc": "2.0", "id": 3, "method": "resources/list"}));
+        assert!(
+            list["result"]["resources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["uri"] == "newspaper://guide")
+        );
+        let guide = ask(
+            json!({"jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": "newspaper://guide"}}),
+        );
+        assert!(
+            guide["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("submit_review")
+        );
+        let missing = ask(
+            json!({"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {"uri": "newspaper://nope"}}),
+        );
+        assert_eq!(missing["error"]["code"], -32002);
+        assert!(
+            ask(json!({"jsonrpc": "2.0", "id": 6, "method": "resources/templates/list"}))["result"]
+                ["resourceTemplates"]
+                .is_array()
+        );
+        // Prompts.
+        let prompts = ask(json!({"jsonrpc": "2.0", "id": 7, "method": "prompts/list"}));
+        assert!(
+            prompts["result"]["prompts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "review_article")
+        );
+        let p = ask(json!({"jsonrpc": "2.0", "id": 8, "method": "prompts/get",
+                           "params": {"name": "review_article", "arguments": {"url": "https://x.com/a"}}}));
+        assert!(
+            p["result"]["messages"][0]["content"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("https://x.com/a")
+        );
+        let bad = ask(
+            json!({"jsonrpc": "2.0", "id": 9, "method": "prompts/get", "params": {"name": "review_article"}}),
+        );
+        assert_eq!(bad["error"]["code"], -32602);
     }
 
     #[cfg(feature = "daemon")]

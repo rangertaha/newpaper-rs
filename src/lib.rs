@@ -32,6 +32,7 @@ pub mod eval;
 pub mod extractors;
 pub mod feedback;
 pub mod feeds;
+pub mod http_cache;
 pub mod languages;
 pub mod learn;
 pub mod mcp;
@@ -54,7 +55,13 @@ pub mod urls;
 pub mod watch;
 
 #[cfg(feature = "db")]
+pub mod backfill;
+#[cfg(feature = "db")]
 pub mod db;
+#[cfg(feature = "db")]
+pub mod stories;
+#[cfg(feature = "db")]
+pub mod topics;
 
 pub use article::{Article, DownloadState, LearnReport};
 pub use classifier::{Assessment, Features, Model, PageKind};

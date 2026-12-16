@@ -34,6 +34,9 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("newspaperd: {0}")]
     Daemon(String),
+    /// The local language model (Ollama) failed or answered nothing useful.
+    #[error("ollama: {0}")]
+    Llm(String),
     #[cfg(feature = "db")]
     #[error("database error: {0}")]
     Db(#[from] sea_orm::DbErr),
