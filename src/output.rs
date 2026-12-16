@@ -379,6 +379,12 @@ impl<'a> OutputFormatter<'a> {
             if doc.text(n).chars().count() * 2 >= total && total > 0 {
                 continue;
             }
+            // A block of real text that is not scored (lists, a recipe's
+            // ingredients and steps, a table of facts): it stays unless
+            // mostly links or named like boilerplate.
+            if self.substantial_block(doc, n, total) {
+                continue;
+            }
             let g = gravity_score(doc, n);
             let d = doc.depth(n) as f64;
             if d > (div.depth + div.depth_std).round_ties_even()
@@ -389,6 +395,21 @@ impl<'a> OutputFormatter<'a> {
                 doc.remove(n, &[]);
             }
         }
+    }
+
+    /// True if `n` holds a good share of the text (at least 60 words and a
+    /// sixth of the top node's characters), is not mostly links and is not
+    /// named like comments, share boxes, related stories and the like.
+    fn substantial_block(&self, doc: &Document, n: NodeId, total: usize) -> bool {
+        let text = doc.text(n);
+        if text.split_whitespace().count() < 60 || text.chars().count() * 6 < total {
+            return false;
+        }
+        let named = ["id", "class"].iter().any(|a| {
+            doc.attr(n, a)
+                .is_some_and(|v| crate::extractors::body::BOILERPLATE.is_match(v))
+        });
+        !named && !self.highlink(doc, n)
     }
 
     fn remove_empty_tags(&self, doc: &mut Document, top: NodeId) {
@@ -428,6 +449,35 @@ impl<'a> OutputFormatter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn substantial_unscored_blocks_are_kept_unless_boilerplate() {
+        let steps =
+            "<li>Heat the oil in a large pot and cook the garlic until soft and golden</li>"
+                .repeat(8);
+        let html = format!(
+            r#"<html><body><div id="top"><div class="recipe">{steps}</div>
+            <div class="related-posts">{steps}</div><div class="tiny"><p>Short.</p></div></div></body></html>"#
+        );
+        let doc = Document::parse(&html);
+        let sw = StopWords::new("en").unwrap();
+        let f = OutputFormatter::new(&sw, false);
+        let top = doc.find_all(doc.root(), "div")[0];
+        let total = doc.text(top).chars().count();
+        let divs = doc.find_all(top, "div");
+        assert!(
+            f.substantial_block(&doc, divs[0], total),
+            "the recipe stays"
+        );
+        assert!(
+            !f.substantial_block(&doc, divs[1], total),
+            "related posts go"
+        );
+        assert!(
+            !f.substantial_block(&doc, divs[2], total),
+            "a short block is judged as before"
+        );
+    }
 
     #[test]
     fn sanitizes() {

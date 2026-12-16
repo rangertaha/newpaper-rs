@@ -318,7 +318,7 @@ impl<'a> BodyExtractor<'a> {
 /// Names of containers that hold what is not the article: comments, share
 /// and follow boxes, lists of other stories, the site's about box, hidden
 /// messages.
-static BOILERPLATE: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static BOILERPLATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)(^|[-_\s])(comments?|captcha|share|sharing|social|related|recent|more-stories|popular|trending|sidebar|widget|footer|about|bio|promo|newsletter|subscribe|hidden|hiddenbox|hide)([-_\s]|$)",
     )
