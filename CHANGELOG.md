@@ -18,6 +18,11 @@ All notable changes to this project are kept here. The format follows
   - feed items left for a later read are no longer hidden by a 304 reply;
   - /sitemap-google-news.xml and /sitemap_news.xml are tried when robots.txt names no sitemap.
   - comment feeds (`/comments/feed/`) are no longer read as news feeds; those kept before are dropped.
+- Extraction cleanup (a `cleanup` pipeline step), from an audit of top sites with the Go port:
+  - authors that are the site, the publisher, the domain or a section of the URL ("Nekrolog", "24sata", "البيان") are dropped; "&amp;amp;" is unescaped and "A & B" split;
+  - a title cut short at a parenthesis takes og:title without the site's brand;
+  - a publication time without a zone takes the zone of the modification time when they are the same moment;
+  - section labels, a kicker repeating the title, datelines and bylines ("بقلم: …") at the head of the body, and "read also" links, paywall notes ("Les hele saken med abonnement"), trailing tags and promotions ("Suivez-nous…") at its end are removed.
 - Two-word phrases that the text also writes in lower case ("Roll Call", "House Clerk") are no longer people; "U.S. House" and the like are organizations; capitalized datelines ("LONDON") are written as names.
 
 ### Changed
