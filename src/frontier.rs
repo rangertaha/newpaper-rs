@@ -153,7 +153,8 @@ impl Frontier {
             let mut open: HashMap<&str, usize> = HashMap::new();
             let mut best: Option<usize> = None;
             for (i, j) in q.0.iter().enumerate() {
-                let max = j.config.max_per_site;
+                let max =
+                    network::hosts::limit(&crate::urls::get_domain(&j.url), j.config.max_per_site);
                 let n = *open
                     .entry(j.site.as_str())
                     .or_insert_with(|| network::hosts::open_requests(&j.site));

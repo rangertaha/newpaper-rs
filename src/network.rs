@@ -403,7 +403,7 @@ pub fn fetch(req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
     let host = urls::get_domain(&req.url);
     // One of the site's few slots, held until the answer (and its retry
     // under the tool's name) is in.
-    let _slot = polite.then(|| hosts::slot(&host, config.max_per_site));
+    let _slot = polite.then(|| hosts::slot(&host, hosts::limit(&host, config.max_per_site)));
     if polite {
         let _t = crate::spans::Timer::new(&asked.url, "throttle_wait");
         hosts::wait_turn_jittered(&host, config.host_delay, config.host_delay_jitter)?;
@@ -539,6 +539,10 @@ pub mod hosts {
         /// Requests in a row the host did not answer, or answered with a
         /// server error.
         down: u32,
+        /// The share of `max_per_site` the site gets now, from 1/4 to 1:
+        /// halved when it refuses, errs or times out, back by a tenth a
+        /// clean answer.
+        health: f64,
     }
 
     /// Requests open per site, and a signal when one closes.
@@ -574,6 +578,20 @@ pub mod hosts {
         } else {
             format!("{}.{}", t.domain, t.suffix).to_ascii_lowercase()
         }
+    }
+
+    const MIN_HEALTH: f64 = 0.25;
+
+    /// The requests the site of `host` may have open now: `configured`
+    /// times the site's health and the machine's share (up to twice it),
+    /// at least one; 0 for no limit.
+    pub fn limit(host: &str, configured: usize) -> usize {
+        if configured == 0 {
+            return 0;
+        }
+        let health = with(host, |h| h.health);
+        let share = crate::load::share().min(2.0);
+        ((configured as f64 * health * share).round() as usize).max(1)
     }
 
     /// Waits until the site of `host` has fewer than `max` requests open,
@@ -639,6 +657,7 @@ pub mod hosts {
             name_tried: false,
             sent: std::collections::VecDeque::new(),
             down: 0,
+            health: 1.0,
         });
         f(h)
     }
@@ -738,6 +757,7 @@ pub mod hosts {
         let now = Instant::now();
         with(host, |h| {
             h.down += 1;
+            h.health = (h.health / 2.0).max(MIN_HEALTH);
             if let Some(p) = down_pause(h.down) {
                 if h.down == DOWN_AFTER {
                     log::warn!("{host} seems down; trying again in {}s", p.as_secs());
@@ -778,9 +798,13 @@ pub mod hosts {
         };
         let now = Instant::now();
         with(host, |h| match pause {
-            None => h.refusals = 0,
+            None => {
+                h.refusals = 0;
+                h.health = (h.health + 0.1).min(1.0);
+            }
             Some(p) => {
                 h.refusals += 1;
+                h.health = (h.health / 2.0).max(MIN_HEALTH);
                 // One bot check is often one guarded URL (a sitemap, say):
                 // the site is left alone only when it checks again.
                 let p = if p == BOT_CHECK_PAUSE && h.refusals < 2 {

@@ -153,6 +153,7 @@ pub fn step(r: Reading) {
     let mut s = state();
     next(&mut s, r, waiting);
     crate::metrics::set_gauge("load.share", s.share);
+    set_limits_gauges(&s);
     crate::metrics::set_gauge("load.average", r.load);
     crate::metrics::set_gauge("memory.available_bytes", r.available as f64);
 }
@@ -179,6 +180,34 @@ fn next(s: &mut State, r: Reading, waiting: bool) {
     let target = target.clamp(MIN_SHARE, l.max_scale.max(1.0));
     s.share += GAIN * (target - s.share);
     s.paused = false;
+}
+
+/// The share now: 1 is the configured counts.
+pub fn share() -> f64 {
+    state().share
+}
+
+/// The configured counts reported as `concurrency.limit{kind=...}`.
+static KINDS: LazyLock<Mutex<Vec<(&'static str, usize)>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Reports the limit of `kind` ("requests", "sites", "feeds", "per_host")
+/// at each reading, from its configured count.
+pub fn report(kind: &'static str, configured: usize) {
+    let mut k = KINDS.lock().unwrap_or_else(|e| e.into_inner());
+    k.retain(|(n, _)| *n != kind);
+    k.push((kind, configured));
+}
+
+fn set_limits_gauges(s: &State) {
+    for (kind, n) in KINDS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        let v = if *kind == "per_host" {
+            ((*n as f64 * s.share.min(2.0)).round() as usize).max(1)
+        } else {
+            slots_of(s, *n)
+        };
+        crate::metrics::set_gauge(&format!("concurrency.limit{{kind=\"{kind}\"}}"), v as f64);
+    }
 }
 
 /// How many of `configured` workers may take new work now: 0 while
