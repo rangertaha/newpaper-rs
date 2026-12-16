@@ -8,7 +8,7 @@ and small focused pull requests are welcome.
 ```bash
 make build        # cargo build --release
 make test         # unit and integration tests
-make check        # fmt, clippy, tests: run before every PR (CI runs only for release tags)
+make check        # fmt, clippy, tests: run before every PR (CI runs only by hand; releases run it in Release)
 make bench        # extraction scores on held-out sites
 ```
 
