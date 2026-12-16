@@ -131,6 +131,19 @@ pub struct Source {
     pub unchecked_feeds: Vec<String>,
 }
 
+/// Whether a section's path names a year before this one
+/// (`/rugby-world-cup-2023/`): its articles are old.
+fn past_year_section(url: &str) -> bool {
+    use chrono::Datelike;
+    static YEAR: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?:^|[^0-9])(20[0-9]{2})(?:[^0-9]|$)").unwrap());
+    let this = chrono::Utc::now().year();
+    let path = urls::split(url, false).path;
+    YEAR.captures_iter(&path)
+        .filter_map(|c| c[1].parse::<i32>().ok())
+        .any(|y| y < this)
+}
+
 /// The common feed paths to try on a site: none when its home page
 /// (`doc`) links a feed already, since a site that links its feeds rarely
 /// has others there, and each guess is a request.
@@ -472,11 +485,13 @@ impl Source {
     }
 
     pub fn set_categories(&mut self) {
-        // Sections on service subdomains (help., licensing.) list no news.
+        // Sections on service subdomains (help., licensing.) list no news,
+        // nor those of a past year's event (`/paris-olympics-2024/`).
         let urls: Vec<String> = self
             .category_urls_cached()
             .into_iter()
             .filter(|u| extractors::categories::news_subdomain(&urls::tld_extract(u).subdomain))
+            .filter(|u| !past_year_section(u))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -977,6 +992,21 @@ impl std::fmt::Display for Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sections_of_past_years_are_left_out() {
+        use chrono::Datelike;
+        let this = chrono::Utc::now().year();
+        assert!(past_year_section(
+            "https://www.lemonde.fr/en/paris-olympics-2024/"
+        ));
+        assert!(!past_year_section(&format!(
+            "https://x.example/us-midterm-elections-{this}"
+        )));
+        assert!(!past_year_section(
+            "https://www.dw.com/en/top-stories/s-9097"
+        ));
+    }
 
     #[test]
     fn feeds_are_guessed_only_when_none_is_linked() {

@@ -257,6 +257,9 @@ pub fn site_url(input: &str) -> Result<String> {
 /// Shortest wait between two crawls of a site, whatever the settings.
 const MIN_WAIT: Duration = Duration::from_secs(60);
 
+/// How long the links a crawl left stay pending for the next pass.
+const PENDING_TTL: i64 = 600;
+
 /// How soon a site or feed is read again when its last pass stored new
 /// articles and left more new links than its share: the rest are taken in
 /// short passes, not after the whole interval.
@@ -327,6 +330,10 @@ pub struct Daemon {
     learner: Mutex<Option<Arc<Learner>>>,
     /// The body model crawls extract with; the learner replaces it.
     model: Arc<RwLock<Option<Arc<BlockModel>>>>,
+    /// Ranked links a site's last crawl left, by source URL, with when:
+    /// a follow-up pass takes the next of them without fetching the home
+    /// page and sections again.
+    pending: Mutex<BTreeMap<String, (i64, Vec<crate::Article>)>>,
 }
 
 fn now() -> i64 {
@@ -355,6 +362,7 @@ impl Daemon {
             settings,
             config,
             learner: Mutex::new(None),
+            pending: Mutex::new(BTreeMap::new()),
             model,
             store,
             state: Mutex::new(State {
@@ -1061,11 +1069,22 @@ impl Daemon {
                 .store
                 .feeds(Some(&site_of(&spec.url)), 1)
                 .map_or(true, |f| f.is_empty());
-        let mut src = Source::new(&spec.url, c)?;
-        src.build(None, spec.only_homepage, false)?;
         let site = site_of(&spec.url);
-        self.keep_feeds(&src.feeds, &src.news_sitemaps, &[], &site, &spec.url);
-        self.keep_unchecked_feeds(&src.unchecked_feeds, &site, &spec.url);
+        // A follow-up pass takes the links the last one left, ranked
+        // already; otherwise the home page and sections are read.
+        let pending = lock(&self.pending)
+            .remove(&spec.url)
+            .filter(|(t, _)| !first && now() - t < PENDING_TTL);
+        let resumed = pending.is_some();
+        let mut src = Source::new(&spec.url, c)?;
+        match pending {
+            Some((_, links)) => src.articles = links,
+            None => {
+                src.build(None, spec.only_homepage, false)?;
+                self.keep_feeds(&src.feeds, &src.news_sitemaps, &[], &site, &spec.url);
+                self.keep_unchecked_feeds(&src.unchecked_feeds, &site, &spec.url);
+            }
+        }
         let found = src.size() as u64;
         let mut fresh = Vec::new();
         for a in std::mem::take(&mut src.articles) {
@@ -1090,14 +1109,17 @@ impl Daemon {
         // watching, those whose titles name a watched term before all.
         let watch = &self.settings.watch;
         let profiles = &self.config.profiles;
-        if fresh.len() > limit {
+        if fresh.len() > limit && !resumed {
             profiles.rank_links(&mut fresh, !watch.is_empty());
             if !watch.is_empty() {
                 fresh.sort_by_key(|a| title_rank(watch, &a.title));
             }
         }
-        let backlog = fresh.len().saturating_sub(limit) as u64;
-        fresh.truncate(limit);
+        let left = fresh.split_off(limit.min(fresh.len()));
+        let backlog = left.len() as u64;
+        if !left.is_empty() {
+            lock(&self.pending).insert(spec.url.clone(), (now(), left));
+        }
         let new_links = fresh.len();
         src.articles = fresh;
         src.download_articles();
@@ -1105,8 +1127,13 @@ impl Daemon {
         let downloaded = src.articles.iter().filter(|a| !a.html.is_empty()).count();
         let parsed = src.articles.iter().filter(|a| a.is_parsed).count();
         log::info!(
-            "{}: {found} links, {new_links} new, {} fetched, {downloaded} downloaded, {parsed} parsed",
+            "{}: {found} links{}, {new_links} new, {} fetched, {downloaded} downloaded, {parsed} parsed",
             spec.url,
+            if resumed {
+                " (left by the last pass)"
+            } else {
+                ""
+            },
             src.articles.len()
         );
         // Article pages link feeds too (a section's, say): kept to check.
@@ -2431,6 +2458,51 @@ mod tests {
         assert_eq!(r.found, 28);
         assert!(r.new as usize <= FEED_ITEMS_PER_READ, "{r:?}");
         assert!(r.new > 0, "{r:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_follow_up_takes_the_links_the_last_pass_left() {
+        let dir = std::env::temp_dir().join(format!("np-pending-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let links: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(
+            (0..30)
+                .map(|i| {
+                    format!(
+                        "/news/2024/05/0{}/story-number-{i}-of-the-week.html",
+                        1 + i % 9
+                    )
+                })
+                .collect(),
+        ));
+        let base = site(Arc::clone(&links));
+        let settings = Settings {
+            db: dir.join("a.db"),
+            state: dir.join("sources.json"),
+            ..Default::default()
+        };
+        let mut c = Config::default();
+        c.profiles = Profiles::new();
+        c.allow_private_hosts = true;
+        let d = Daemon::new(settings, c).unwrap();
+        let spec = d
+            .add_source(
+                &base,
+                &SourceOptions {
+                    only_homepage: true,
+                    limit: 5,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let r = d.crawl(&spec).unwrap();
+        assert_eq!((r.new, r.backlog), (5, 25), "{r:?}");
+        // The follow-up reads no home page: its links are the 25 left, not
+        // the 30 the page lists.
+        let mut again = spec.clone();
+        again.crawls = 1;
+        let r = d.crawl(&again).unwrap();
+        assert_eq!((r.found, r.new, r.backlog), (25, 5, 20), "{r:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

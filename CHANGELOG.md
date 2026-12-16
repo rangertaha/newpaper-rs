@@ -181,6 +181,7 @@ All notable changes to this project are kept here. The format follows
   errors go to the log and the metrics.
 
 ### Fixed
+- A follow-up crawl takes the ranked links the last pass left (kept 10 minutes) instead of reading the home page and sections again, and sections named for a past year (`/paris-olympics-2024/`) are skipped.
 - The daemon no longer looks for a site's feeds and sitemaps again on every crawl once it has them (they are read on their own schedule), and sitemap index children named for an old month or listing pages that are not articles are skipped.
 - `/feed`, `/feeds` and `/rss` are guessed only when the home page links no feed, and sections on service subdomains (help., licensing., manage.) are no longer crawled.
 - When a page marks exactly one element as its article text (`itemprop="articleBody"`, a `post-body`, `entry-content`, `article-body` or `article-text` class) with 15 words or more, a longer block outside it (a sidebar, say) no longer wins.
