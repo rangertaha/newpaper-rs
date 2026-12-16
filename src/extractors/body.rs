@@ -98,7 +98,9 @@ impl<'a> BodyExtractor<'a> {
     /// Scores `doc` (writing the scores into attributes) and returns the
     /// top node and its complemented copy.
     pub fn extract(&self, doc: &mut Document) -> BodyResult {
-        let top = self.best_node(doc);
+        let top = self
+            .best_node(doc)
+            .map(|t| marked_body(doc, t).unwrap_or(t));
         let complemented = top.map(|t| self.add_same_level_candidates(doc, t));
         BodyResult {
             top_node: top,
@@ -395,6 +397,36 @@ fn loose_words(doc: &Document, node: NodeId) -> usize {
         .sum()
 }
 
+/// The one element the page marks as its article text (`itemprop=
+/// "articleBody"`, a `post-body` or `entry-content` class...), when `top`
+/// lies outside it: a short post loses to a long sidebar on scores, but
+/// the page says where its text is. None when the page marks none, several
+/// (a list of posts), or one with under 15 words.
+fn marked_body(doc: &Document, top: NodeId) -> Option<NodeId> {
+    let root = doc.root_element();
+    let class = parsers::ci_regex(r"\b(post-body|entry-content|article-body|article-text)\b");
+    let mut marked = parsers::by_attribs(doc, root, &[("itemprop", "articleBody")]);
+    marked.extend(parsers::get_tags_regex(
+        doc,
+        root,
+        None,
+        &[("class", &class)],
+    ));
+    // The outermost of nested marks.
+    let outer: Vec<NodeId> = marked
+        .iter()
+        .copied()
+        .filter(|&m| !doc.ancestors(m).iter().any(|a| marked.contains(a)))
+        .collect::<IndexSet<_>>()
+        .into_iter()
+        .collect();
+    let [m] = outer[..] else {
+        return None;
+    };
+    let inside = m == top || doc.ancestors(top).contains(&m) || doc.ancestors(m).contains(&top);
+    (!inside && doc.text(m).split_whitespace().count() >= 15).then_some(m)
+}
+
 /// Lines of text separated by `<br>` that make a div a body candidate.
 const MIN_BR_LINES: usize = 4;
 
@@ -471,6 +503,22 @@ mod tests {
             !text.contains("Captcha.") && !text.contains("Recent."),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_marked_post_wins_over_a_long_sidebar() {
+        let sidebar = "<p>I subscribe to the code of ethics and disclose every relationship related to this blog, as the rules require of me.</p>".repeat(4);
+        let html = format!(
+            r#"<html><body><div class="sidebar">{sidebar}</div>
+            <div class="post-body entry-content"><ul><li><p><a href="/x">A lesson plan</a></p>
+            <p>A fantastic example of how a teacher takes students through making a video.</p></li></ul></div></body></html>"#
+        );
+        let mut doc = Document::parse(&html);
+        let sw = StopWords::new("en").unwrap();
+        let r = BodyExtractor::new(&sw).extract(&mut doc);
+        let (new, body) = r.complemented.unwrap();
+        let text = new.text(body);
+        assert!(text.contains("fantastic example"), "{text}");
     }
 
     #[test]

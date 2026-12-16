@@ -181,6 +181,7 @@ All notable changes to this project are kept here. The format follows
   errors go to the log and the metrics.
 
 ### Fixed
+- When a page marks exactly one element as its article text (`itemprop="articleBody"`, a `post-body`, `entry-content`, `article-body` or `article-text` class) with 15 words or more, a longer block outside it (a sidebar, say) no longer wins.
 - A site that sent 60 requests in the last 5 minutes is not followed up soon, so one busy site no longer takes the others' turn; each site's first pass takes at least 15 links; feeds linked from articles are checked after the first wait.
 - A page whose text is written directly in a div, outside paragraphs (40 words of prose or more, not counting links), is no longer extracted as empty.
 - Tables of figures (at least 3 rows of short cells) in their own block are kept in the article text.
