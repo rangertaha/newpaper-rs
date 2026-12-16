@@ -114,7 +114,8 @@ struct ParseOpts {
     #[arg(long = "read-more-link")]
     read_more_link: Option<String>,
 
-    /// User-Agent header.
+    /// User-Agent: "random" (a browser's, one per site; the default),
+    /// "named" (newspaper-rs/VERSION), or the string to send.
     #[arg(long = "browser-user-agent", visible_alias = "ua")]
     user_agent: Option<String>,
 
@@ -150,9 +151,14 @@ struct ParseOpts {
     #[arg(long = "skip-nlp")]
     skip_nlp: bool,
 
-    /// Ignore robots.txt.
-    #[arg(long = "ignore-robots")]
+    /// Ignore robots.txt's rules (the default; it is still read for the
+    /// site's sitemaps and sections).
+    #[arg(long = "ignore-robots", conflicts_with = "honor_robots")]
     ignore_robots: bool,
+
+    /// Obey robots.txt's rules.
+    #[arg(long = "honor-robots")]
+    honor_robots: bool,
 }
 
 impl Default for ParseOpts {
@@ -265,6 +271,9 @@ enum Cmd {
     /// Configuration files and where data is kept.
     #[command(subcommand)]
     Config(ConfigCmd),
+    /// The body model learned from crawled pages: status, training, reset.
+    #[command(subcommand)]
+    Model(ModelCmd),
     /// List the supported languages.
     Languages,
     /// Home pages of popular news sites.
@@ -340,6 +349,47 @@ struct FeedbackArgs {
     /// Read the whole feedback as JSON from this file (`-` for standard input).
     #[arg(long, value_name = "FILE")]
     json: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+enum ModelCmd {
+    /// Labelled pages kept, the model in use and the last training runs.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Train now on the labelled pages kept; the new model is used only if
+    /// it extracts better on the pages of sites it was not trained on.
+    Train {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Go back to the shipped model (the labelled pages are kept).
+    Reset,
+    /// A page's text blocks with the model's scores and choice, to review
+    /// or label it.
+    Blocks {
+        /// The page's URL.
+        url: String,
+        /// Read the page from this file instead of downloading it.
+        #[arg(long)]
+        html: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Keep the stored articles whose page carries its own text as
+    /// labelled pages.
+    #[cfg(feature = "db")]
+    Import {
+        /// Article database (default: the configured one).
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// JSON lines of `{"url": ..., "text": ...}`: the article text of
+        /// stored pages, as a reviewer gave it. Without it, pages whose
+        /// structured data carries their text are kept.
+        #[arg(long)]
+        labels: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -582,6 +632,7 @@ fn run(cli: Cli) -> Res<()> {
         }
         Some(Cmd::Providers { json }) => providers_cmd(g, &profiles, json),
         Some(Cmd::Config(c)) => config_cmd(c, g, &loaded),
+        Some(Cmd::Model(m)) => model_cmd(m, g, &profiles),
         Some(Cmd::Languages) => {
             for (code, name) in newspaper::languages() {
                 println!("{code}\t{name}");
@@ -633,7 +684,6 @@ fn config(o: &ParseOpts, profiles: &Profiles) -> Res<Config> {
     let mut c = Config::default();
     // The command line's own defaults, as newspaper4k's.
     c.max_keywords = 10;
-    c.honor_robots_txt = true;
     file().apply(&mut c)?;
     if let Some(l) = &o.language {
         c.set_language(l)?;
@@ -659,6 +709,9 @@ fn config(o: &ParseOpts, profiles: &Profiles) -> Res<Config> {
     if o.follow_meta_refresh {
         c.follow_meta_refresh = true;
     }
+    if o.honor_robots {
+        c.honor_robots_txt = true;
+    }
     if o.ignore_robots {
         c.honor_robots_txt = false;
     }
@@ -670,7 +723,180 @@ fn config(o: &ParseOpts, profiles: &Profiles) -> Res<Config> {
             .collect();
     }
     c.profiles = profiles.clone();
+    // The body model learned from crawled pages, if any.
+    if profiles.is_enabled()
+        && let Some(m) =
+            newspaper::learn::Learner::new(newspaper::learn::Learner::default_dir()).current()
+    {
+        c.block_model = Some(m);
+    }
     Ok(c)
+}
+
+#[cfg_attr(not(feature = "db"), allow(unused_variables))]
+fn model_cmd(m: ModelCmd, g: &Global, profiles: &Profiles) -> Res<()> {
+    let l = newspaper::learn::Learner::new(newspaper::learn::Learner::default_dir());
+    match m {
+        ModelCmd::Status { json } => {
+            let st = l.status();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&st)?);
+                return Ok(());
+            }
+            println!("folder:   {}", st.dir.display());
+            println!("model:    {}", st.model);
+            println!(
+                "labelled: {} pages from {} sites, {} new since the last run",
+                st.examples, st.sites, st.new_since_run
+            );
+            for r in l.history().iter().rev().take(5) {
+                println!("{}", run_line(r));
+            }
+            Ok(())
+        }
+        ModelCmd::Train { json } => {
+            let c = config(&ParseOpts::default(), profiles)?;
+            let (run, _) = l.train(&c)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&run)?);
+            } else {
+                println!("{}", run_line(&run));
+            }
+            Ok(())
+        }
+        ModelCmd::Reset => {
+            l.reset()?;
+            println!("using the shipped model");
+            Ok(())
+        }
+        ModelCmd::Blocks { url, html, json } => {
+            let c = config(&ParseOpts::default(), profiles)?;
+            let html = match html {
+                Some(p) => std::fs::read_to_string(p)?,
+                None => {
+                    let mut a = newspaper::Article::with_config(&url, c.clone())?;
+                    a.download();
+                    if a.html.is_empty() {
+                        return Err(a
+                            .download_exception_msg
+                            .clone()
+                            .unwrap_or_else(|| "download failed".into())
+                            .into());
+                    }
+                    a.html
+                }
+            };
+            let model = c.block_model.clone().ok_or("no body model")?;
+            let page =
+                newspaper::blocks::page_blocks(&url, &html, &c).ok_or("cannot parse the page")?;
+            let (_, scores) = model.extract_scored(&page);
+            let mut sel = model.select(&scores);
+            newspaper::blocks::complete_selection(&page.blocks, &mut sel);
+            if json {
+                let rows: Vec<serde_json::Value> = page
+                    .blocks
+                    .iter()
+                    .zip(&scores)
+                    .zip(&sel)
+                    .enumerate()
+                    .map(|(i, ((b, s), k))| {
+                        serde_json::json!({"index": i, "score": s, "selected": k, "tag": b.tag, "text": b.text})
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+                return Ok(());
+            }
+            for (i, ((b, s), k)) in page.blocks.iter().zip(&scores).zip(&sel).enumerate() {
+                let t: String = b.text.chars().take(100).collect();
+                println!(
+                    "{i:4} {s:.3} {} {:<6} {t}",
+                    if *k { "*" } else { " " },
+                    b.tag
+                );
+            }
+            Ok(())
+        }
+        #[cfg(feature = "db")]
+        ModelCmd::Import { db, labels } => {
+            use newspaper::db::Store;
+            let path = db
+                .or_else(|| g.db.clone())
+                .unwrap_or_else(|| file().database());
+            let store = newspaper::db::SqliteStore::open(path)?;
+            let c = config(&ParseOpts::default(), profiles)?;
+            if let Some(f) = labels {
+                let (mut seen, mut kept) = (0, 0);
+                for line in std::fs::read_to_string(f)?
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                {
+                    let v: serde_json::Value = serde_json::from_str(line)?;
+                    let (Some(url), Some(text)) = (v["url"].as_str(), v["text"].as_str()) else {
+                        continue;
+                    };
+                    seen += 1;
+                    let html = match store.get_by_url(url)? {
+                        Some(m) => store.html(m.id)?,
+                        None => None,
+                    };
+                    match html {
+                        Some(h) if l.add(url, &h, text, "review", &c) => kept += 1,
+                        Some(_) => eprintln!("not kept (too short, or not on the page): {url}"),
+                        None => eprintln!("no stored page: {url}"),
+                    }
+                }
+                println!("{kept} of {seen} labels kept");
+                return Ok(());
+            }
+            let (mut seen, mut kept) = (0, 0);
+            let mut offset = 0;
+            loop {
+                let page = store.search(&newspaper::db::Query {
+                    limit: Some(200),
+                    offset: Some(offset),
+                    ..Default::default()
+                })?;
+                if page.is_empty() {
+                    break;
+                }
+                offset += page.len() as u64;
+                for m in page {
+                    let Some(html) = store.html(m.id)? else {
+                        continue;
+                    };
+                    seen += 1;
+                    let mut a = newspaper::Article::with_config(&m.url, c.clone())?;
+                    a.download_html(&html);
+                    if l.collect(&a, &c) {
+                        kept += 1;
+                    }
+                }
+            }
+            println!("{kept} of {seen} stored pages kept as labelled pages");
+            Ok(())
+        }
+    }
+}
+
+fn run_line(r: &newspaper::learn::Run) -> String {
+    let when = chrono::DateTime::from_timestamp(r.time, 0)
+        .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default();
+    if r.train_pages == 0 {
+        return format!("{when}  not trained: {}", r.note);
+    }
+    format!(
+        "{when}  trained on {} pages; F1 on {} pages of {} unseen sites {:.4} -> {:.4}, on {} newest pages {:.4} -> {:.4}: {}",
+        r.train_pages,
+        r.test_pages,
+        r.test_sites.len(),
+        r.f1_before,
+        r.f1_after,
+        r.recent_pages,
+        r.recent_before,
+        r.recent_after,
+        if r.accepted { "kept" } else { "not kept" }
+    )
 }
 
 fn read_lines(r: impl BufRead) -> Res<Vec<String>> {
@@ -1541,4 +1767,5 @@ fn article_args_given(a: &ArticleArgs) -> bool {
         || o.follow_meta_refresh
         || o.skip_nlp
         || o.ignore_robots
+        || o.honor_robots
 }

@@ -70,7 +70,8 @@ struct Args {
     #[arg(long)]
     request_timeout: Option<u64>,
 
-    /// User-Agent header.
+    /// User-Agent: "random" (a browser's, one per site; the default),
+    /// "named" (newspaper-rs/VERSION), or the string to send.
     #[arg(long)]
     user_agent: Option<String>,
 
@@ -153,8 +154,6 @@ fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let mut c = Config::default();
-    // A crawler that runs unattended keeps to robots.txt unless told not to.
-    c.honor_robots_txt = true;
     c.request_timeout = Duration::from_secs(10);
     file.apply(&mut c)?;
     if let Some(t) = a.request_timeout {
@@ -180,6 +179,13 @@ fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
         newspaper::paths::cache_dir().display()
     );
     let d = Daemon::new(s, c)?;
+    if file.learning_enabled() {
+        let l = std::sync::Arc::new(newspaper::learn::Learner::new(
+            newspaper::learn::Learner::default_dir(),
+        ));
+        log::info!("learning the body model in {}", l.dir().display());
+        d.set_learner(l);
+    }
     for u in fd.sources.iter().flatten().chain(&a.sources) {
         d.ensure_source(u)?;
     }

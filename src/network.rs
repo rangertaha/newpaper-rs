@@ -86,13 +86,18 @@ pub trait Fetcher: Send + Sync + Debug {
 #[derive(Debug, Default, Clone)]
 pub struct HttpFetcher;
 
-type ClientKey = (u128, Option<String>, bool);
+type ClientKey = (u128, Option<String>, bool, Option<std::path::PathBuf>);
 
 static CLIENTS: LazyLock<Mutex<HashMap<ClientKey, reqwest::blocking::Client>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn client(config: &Config, timeout: Duration) -> Result<reqwest::blocking::Client> {
-    let key = (timeout.as_millis(), config.proxy.clone(), config.verify_ssl);
+    let key = (
+        timeout.as_millis(),
+        config.proxy.clone(),
+        config.verify_ssl,
+        config.ca_certificate.clone(),
+    );
     let mut cache = CLIENTS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(c) = cache.get(&key) {
         return Ok(c.clone());
@@ -103,6 +108,14 @@ fn client(config: &Config, timeout: Duration) -> Result<reqwest::blocking::Clien
         .danger_accept_invalid_certs(!config.verify_ssl);
     if let Some(p) = &config.proxy {
         b = b.proxy(reqwest::Proxy::all(p)?);
+    }
+    // Also the variable most TLS clients read for extra authorities.
+    let env_ca = std::env::var_os("SSL_CERT_FILE").map(std::path::PathBuf::from);
+    if let Some(path) = config.ca_certificate.as_ref().or(env_ca.as_ref()) {
+        let pem = std::fs::read(path)?;
+        for cert in reqwest::Certificate::from_pem_bundle(&pem)? {
+            b = b.add_root_certificate(cert);
+        }
     }
     let c = b.build()?;
     cache.insert(key, c.clone());
@@ -233,7 +246,11 @@ impl Fetcher for HttpFetcher {
             ensure_public(&url, config)?;
             let mut rb = client.get(&url);
             for (k, v) in &config.headers {
-                rb = rb.header(k.as_str(), v.as_str());
+                if k.eq_ignore_ascii_case("user-agent") && v == crate::config::RANDOM_USER_AGENT {
+                    rb = rb.header(k.as_str(), browser_user_agent(&url));
+                } else {
+                    rb = rb.header(k.as_str(), v.as_str());
+                }
             }
             for (k, v) in &req.headers {
                 rb = rb.header(k.as_str(), v.as_str());
@@ -419,13 +436,40 @@ pub fn multithread_request(urls: &[String], config: &Config) -> Vec<Option<Fetch
     }
 }
 
+/// Current desktop browsers' User-Agents: Chrome, Edge, Firefox and Safari
+/// on Windows, macOS and Linux.
+const BROWSERS: &[&str] = &[
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:146.0) Gecko/20100101 Firefox/146.0",
+    "Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0",
+    "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:145.0) Gecko/20100101 Firefox/145.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+];
+
+/// The browser User-Agent sent to `url`'s host: picked at random once per
+/// host and process, so a site sees one browser, not a new one per request.
+pub fn browser_user_agent(url: &str) -> &'static str {
+    static SEED: LazyLock<u64> = LazyLock::new(rand::random);
+    let host = crate::urls::get_domain(url);
+    let h = host.bytes().fold(*SEED ^ 0xcbf29ce484222325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    });
+    BROWSERS[(h % BROWSERS.len() as u64) as usize]
+}
+
 /// A random browser User-Agent string.
 pub fn random_user_agent() -> String {
     use rand::seq::IndexedRandom;
-    static AGENTS: &str = include_str!("../resources/misc/useragents.txt");
-    let list: Vec<&str> = AGENTS.lines().filter(|l| !l.trim().is_empty()).collect();
-    list.choose(&mut rand::rng())
-        .map(|s| s.trim().to_string())
+    BROWSERS
+        .choose(&mut rand::rng())
+        .map(|s| s.to_string())
         .unwrap_or_default()
 }
 
@@ -483,8 +527,19 @@ mod tests {
     }
 
     #[test]
+    fn one_browser_per_host() {
+        let a = browser_user_agent("https://www.example.com/a");
+        assert_eq!(a, browser_user_agent("https://www.example.com/b/c"));
+        assert!(a.starts_with("Mozilla/5.0 ("));
+        let all: std::collections::HashSet<&str> = (0..200)
+            .map(|i| browser_user_agent(&format!("https://site{i}.example/")))
+            .collect();
+        assert!(all.len() > 5, "{all:?}");
+    }
+
+    #[test]
     fn user_agents() {
         let ua = random_user_agent();
-        assert!(!ua.is_empty() && include_str!("../resources/misc/useragents.txt").contains(&ua));
+        assert!(BROWSERS.contains(&ua.as_str()));
     }
 }

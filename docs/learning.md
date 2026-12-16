@@ -76,3 +76,37 @@ heuristic is more precise, the model misses less.
 The shipped model (`resources/model/blocks.json`) is trained by
 backpropagation on two public data sets; `make train` retrains it. See the
 [benchmark](benchmark.md).
+
+### Learning it from crawled pages
+
+newspaperd goes on training the block model on the pages it crawls, when
+learning is on (`[learning] enabled`, the default):
+
+1. **Labels.** A page whose structured data carries the article's own text
+   (`articleBody`) is kept as a labelled page, if the text is at least 150
+   words and at least 80% of it is on the page. So is a page whose text a
+   review corrects (`corrections.text`, from a person or an agent through
+   MCP).
+2. **Training.** Once 24 pages are kept, and again after every 12 new
+   ones, the shipped model is fine-tuned on the pages of about two thirds
+   of the sites, on a thread of its own.
+3. **The gate.** The new model is compared with the one in use on the
+   pages of the other sites, which it has not seen. It is used, by the
+   next crawls and without a restart, only if its text F1 there is
+   higher. Otherwise the model in use stays.
+
+Everything is kept in `~/.local/share/newspaper/learning` (the service's
+state folder under systemd):
+
+| | |
+|---|---|
+| `examples/` | the labelled pages, gzipped; the 2,000 newest are kept |
+| `models/blocks.json` | the learned model in use |
+| `models/blocks-TIME.json` | every model that was kept |
+| `history.jsonl` | every training run with its scores, kept or not |
+
+The command line extracts with the learned model too. `newspaper model
+status` shows the labelled pages and the last runs, `newspaper model train`
+trains now, and `newspaper model reset` goes back to the shipped model.
+The metrics `learn.examples`, `learn.runs`, `learn.accepted` and
+`learn.rejected` count what it does.

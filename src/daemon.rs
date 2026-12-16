@@ -24,15 +24,17 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Duration;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
+use crate::blocks::BlockModel;
 use crate::client::SourceOptions;
 use crate::db::{NewCrawlRun, SqliteStore, Store};
 use crate::feedback::site_of;
+use crate::learn::Learner;
 use crate::{Config, Feedback, Profiles, Result, Source, metrics};
 use axum::Router;
 use axum::body::Bytes;
@@ -209,6 +211,10 @@ pub struct Daemon {
     jobs: Mutex<Option<mpsc::Sender<String>>>,
     started: i64,
     running: AtomicBool,
+    /// Keeps labelled pages and retrains the body model from them.
+    learner: Mutex<Option<Arc<Learner>>>,
+    /// The body model crawls extract with; the learner replaces it.
+    model: Arc<RwLock<Option<Arc<BlockModel>>>>,
 }
 
 fn now() -> i64 {
@@ -232,9 +238,12 @@ impl Daemon {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e.into()),
         };
+        let model = Arc::new(RwLock::new(config.block_model.clone()));
         Ok(Arc::new(Daemon {
             settings,
             config,
+            learner: Mutex::new(None),
+            model,
             store,
             state: Mutex::new(State {
                 sources,
@@ -445,12 +454,38 @@ impl Daemon {
         self.changed.notify_all();
     }
 
+    /// Learns the body model from the pages crawled from now on, and
+    /// extracts with the model it learned before, if any.
+    pub fn set_learner(&self, learner: Arc<Learner>) {
+        if let Some(m) = learner.current() {
+            log::info!("body model: {}", m.trained_on);
+            *self.model.write().unwrap() = Some(m);
+        }
+        *self.learner.lock().unwrap() = Some(learner);
+    }
+
+    /// Retrains the body model on a thread of its own if enough new
+    /// labelled pages came in; crawls use a kept model from then on.
+    fn train_body_model(&self, l: &Arc<Learner>) {
+        let model = self.model.clone();
+        l.train_in_background(self.config.clone(), move |m| {
+            log::info!("body model replaced: {}", m.trained_on);
+            *model.write().unwrap() = Some(m);
+        });
+    }
+
+    fn learner(&self) -> Option<Arc<Learner>> {
+        self.learner.lock().unwrap().clone()
+    }
+
     /// Crawls one source and stores the articles not stored yet. The
     /// database, not the URL memo, says what was seen before.
     pub fn crawl(&self, spec: &SourceState) -> Result<CrawlResult> {
         let _t = metrics::Timer::new("daemon.crawl");
         let mut c = self.config.clone();
         c.memorize_articles = false;
+        c.block_model = self.model.read().unwrap().clone();
+        let learner = self.learner();
         let mut src = Source::new(&spec.url, c)?;
         src.build(None, spec.only_homepage, false)?;
         let found = src.size() as u64;
@@ -494,6 +529,9 @@ impl Daemon {
             if let Err(e) = a.nlp() {
                 log::debug!("nlp of {} failed: {e}", a.url);
             }
+            if let Some(l) = &learner {
+                l.collect(a, &self.config);
+            }
             // Every article checked trains the site's interest model.
             let rules = watch.matches(a);
             if !watch.is_empty() {
@@ -521,6 +559,9 @@ impl Daemon {
             }
         }
         metrics::add("daemon.articles_new", r.new);
+        if let Some(l) = &learner {
+            self.train_body_model(l);
+        }
         Ok(r)
     }
 
@@ -889,6 +930,18 @@ impl Daemon {
 
     fn submit_review(&self, fb: Feedback) -> Result<pb::ReviewReply> {
         let r = crate::db::submit(self.store.as_ref(), &self.config, &fb)?;
+        // A corrected text teaches the body model.
+        if let (Some(l), Some(text)) = (self.learner(), fb.corrections.get("text")) {
+            let html = self
+                .store
+                .get_by_url(&fb.url)?
+                .and_then(|m| self.store.html(m.id).ok().flatten());
+            if let Some(html) = html
+                && l.add(&fb.url, &html, text, "review", &self.config)
+            {
+                self.train_body_model(&l);
+            }
+        }
         if let Err(e) = self.profiles().save() {
             log::error!("cannot save the profiles: {e}");
         }

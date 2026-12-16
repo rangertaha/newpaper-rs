@@ -16,7 +16,7 @@ $ newspaper --html-from-file page.html -u URL       # a page you already have
 | option | |
 |---|---|
 | `-l`, `--language CODE` | language; detected from the page when not given |
-| `--browser-user-agent UA` | User-Agent header |
+| `--browser-user-agent UA` | User-Agent: `random` (default, a browser's per site), `named`, or the string to send |
 | `--proxy URL` | HTTP and HTTPS proxy |
 | `--request-timeout SECONDS` | default 7 |
 | `--cookies 'a=1; b=2'` | cookies to send |

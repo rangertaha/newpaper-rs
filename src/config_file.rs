@@ -56,6 +56,8 @@ section!(
         request_timeout: u64,
         /// Proxy URL for HTTP and HTTPS.
         proxy: String,
+        /// PEM file of certificate authorities to trust besides the usual ones.
+        ca_certificate: String,
         verify_ssl: bool,
         honor_robots_txt: bool,
         allow_private_hosts: bool,
@@ -451,6 +453,10 @@ impl ConfigFile {
         }
         if let Some(p) = &h.proxy {
             config.proxy = Some(p.clone()).filter(|p| !p.is_empty());
+        }
+        if let Some(p) = &h.ca_certificate {
+            config.ca_certificate =
+                Some(expand(Path::new(p))).filter(|p| !p.as_os_str().is_empty());
         }
         if let Some(v) = h.verify_ssl {
             config.verify_ssl = v;

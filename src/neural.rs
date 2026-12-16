@@ -212,6 +212,38 @@ impl Mlp {
             net.std[i] = if v.sqrt() > 1e-9 { v.sqrt() } else { 1.0 };
         }
         let std_xs: Vec<Vec<f64>> = xs.iter().map(|x| net.standardise(x)).collect();
+        net.descend(&std_xs, ys, weights, opts);
+        net
+    }
+
+    /// Goes on training from this network's weights (and its input
+    /// standardisation) on new examples: for small additions to what it
+    /// knows, with few epochs and a low learning rate.
+    pub fn fine_tune(
+        &self,
+        xs: &[Vec<f64>],
+        ys: &[f64],
+        weights: Option<&[f64]>,
+        opts: &TrainOptions,
+    ) -> Mlp {
+        let mut net = self.clone();
+        if xs.is_empty() {
+            return net;
+        }
+        let std_xs: Vec<Vec<f64>> = xs.iter().map(|x| net.standardise(x)).collect();
+        net.descend(&std_xs, ys, weights, opts);
+        net
+    }
+
+    /// Mini-batch gradient descent (Adam) on standardised inputs.
+    fn descend(
+        &mut self,
+        std_xs: &[Vec<f64>],
+        ys: &[f64],
+        weights: Option<&[f64]>,
+        opts: &TrainOptions,
+    ) {
+        let inputs = self.mean.len();
         let w = |k: usize| weights.map_or(1.0, |w| w[k]);
         let pos = (0..ys.len())
             .filter(|&k| ys[k] >= 0.5)
@@ -226,32 +258,32 @@ impl Mlp {
         let mean_w = (pos + neg) / ys.len() as f64;
         let pw = opts.positive_weight.unwrap_or(neg / pos).clamp(0.1, 10.0);
 
-        let mut adam1w = Adam::new(net.w1.len());
-        let mut adam1b = Adam::new(net.b1.len());
-        let mut adam2w = Adam::new(net.w2.len());
+        let mut adam1w = Adam::new(self.w1.len());
+        let mut adam1b = Adam::new(self.b1.len());
+        let mut adam2w = Adam::new(self.w2.len());
         let mut adam2b = Adam::new(1);
         let mut rng = Rng::new(opts.seed ^ 0xA5A5);
-        let mut order: Vec<usize> = (0..xs.len()).collect();
+        let mut order: Vec<usize> = (0..std_xs.len()).collect();
         for _epoch in 0..opts.epochs {
             rng.shuffle(&mut order);
             for batch in order.chunks(opts.batch_size.max(1)) {
-                let mut g1w = vec![0.0; net.w1.len()];
-                let mut g1b = vec![0.0; net.b1.len()];
-                let mut g2w = vec![0.0; net.w2.len()];
+                let mut g1w = vec![0.0; self.w1.len()];
+                let mut g1b = vec![0.0; self.b1.len()];
+                let mut g2w = vec![0.0; self.w2.len()];
                 let mut g2b = 0.0;
                 let bn = batch.len() as f64;
                 for &k in batch {
                     let x = &std_xs[k];
                     let y = ys[k];
-                    let (h, p) = net.forward(x);
+                    let (h, p) = self.forward(x);
                     let weight = if y >= 0.5 { pw } else { 1.0 } * weights.map_or(1.0, |w| w[k]);
                     // d(loss)/dz for sigmoid + cross-entropy.
                     let dz = (p - y) * weight / mean_w / bn;
                     g2b += dz;
-                    for j in 0..net.hidden {
+                    for j in 0..self.hidden {
                         g2w[j] += dz * h[j];
                         if h[j] > 0.0 {
-                            let dh = dz * net.w2[j];
+                            let dh = dz * self.w2[j];
                             g1b[j] += dh;
                             let row = &mut g1w[j * inputs..(j + 1) * inputs];
                             for (g, xi) in row.iter_mut().zip(x) {
@@ -260,27 +292,47 @@ impl Mlp {
                         }
                     }
                 }
-                for (g, w) in g1w.iter_mut().zip(&net.w1) {
+                for (g, w) in g1w.iter_mut().zip(&self.w1) {
                     *g += opts.weight_decay * w;
                 }
-                for (g, w) in g2w.iter_mut().zip(&net.w2) {
+                for (g, w) in g2w.iter_mut().zip(&self.w2) {
                     *g += opts.weight_decay * w;
                 }
-                adam1w.step(&mut net.w1, &g1w, opts.learning_rate);
-                adam1b.step(&mut net.b1, &g1b, opts.learning_rate);
-                adam2w.step(&mut net.w2, &g2w, opts.learning_rate);
-                let mut b2 = [net.b2];
+                adam1w.step(&mut self.w1, &g1w, opts.learning_rate);
+                adam1b.step(&mut self.b1, &g1b, opts.learning_rate);
+                adam2w.step(&mut self.w2, &g2w, opts.learning_rate);
+                let mut b2 = [self.b2];
                 adam2b.step(&mut b2, &[g2b], opts.learning_rate);
-                net.b2 = b2[0];
+                self.b2 = b2[0];
             }
         }
-        net
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fine_tuning_moves_towards_new_examples() {
+        let xs: Vec<Vec<f64>> = (0..200).map(|i| vec![(i % 10) as f64]).collect();
+        let ys: Vec<f64> = xs.iter().map(|x| f64::from(x[0] >= 5.0)).collect();
+        let net = Mlp::train(&xs, &ys, &TrainOptions::default());
+        // New examples say 3 and 4 are positive too.
+        let nx: Vec<Vec<f64>> = (0..100).map(|i| vec![3.0 + (i % 2) as f64]).collect();
+        let ny = vec![1.0; 100];
+        let tuned = net.fine_tune(
+            &nx,
+            &ny,
+            None,
+            &TrainOptions {
+                epochs: 20,
+                ..TrainOptions::default()
+            },
+        );
+        assert!(tuned.predict(&[3.0]) > net.predict(&[3.0]));
+        assert_eq!(tuned.mean, net.mean);
+    }
 
     #[test]
     fn learns_xor() {
