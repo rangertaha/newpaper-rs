@@ -61,7 +61,7 @@ pub struct Settings {
     pub workers: usize,
     /// Most articles downloaded per crawl, unless the source says.
     pub limit: u32,
-    /// Desktop notifications after crawls; off by default.
+    /// Desktop notifications of articles matching `watch`; off by default.
     pub notify: crate::notify::Notifier,
     /// What new articles are watched for: matches are notified and teach
     /// the sites' profiles what to crawl first.
@@ -399,7 +399,7 @@ impl Daemon {
                 .record_crawl_matches(&site, r.hits.len() as u64);
         }
         let notify = &self.settings.notify;
-        for n in notify.notices(url, &site, r.new, &r.titles, &r.hits, &err) {
+        if let Some(n) = notify.notice(url, &site, &r.hits) {
             metrics::incr("daemon.notifications");
             notify.send(&n);
         }
@@ -466,18 +466,26 @@ impl Daemon {
         } else {
             self.settings.limit
         } as usize;
-        // Within the limit, links like those that matched the watch rules
-        // before go first.
+        // Within the limit, the links worth most go first: likely
+        // articles, likely matches of the watch rules, fresh.
         let watch = &self.settings.watch;
         let site = site_of(&spec.url);
         let profiles = &self.config.profiles;
-        if !watch.is_empty() && fresh.len() > limit {
-            profiles.order_by_interest(&site, &mut fresh);
+        if fresh.len() > limit {
+            profiles.rank_links(&mut fresh, !watch.is_empty());
         }
         fresh.truncate(limit);
+        let new_links = fresh.len();
         src.articles = fresh;
         src.download_articles();
         src.parse_articles();
+        let downloaded = src.articles.iter().filter(|a| !a.html.is_empty()).count();
+        let parsed = src.articles.iter().filter(|a| a.is_parsed).count();
+        log::info!(
+            "{}: {found} links, {new_links} new, {} fetched, {downloaded} downloaded, {parsed} parsed",
+            spec.url,
+            src.articles.len()
+        );
         let mut r = CrawlResult {
             found,
             ..Default::default()
@@ -507,6 +515,7 @@ impl Daemon {
                 }
                 Err(e) => {
                     r.errors += 1;
+                    metrics::incr("daemon.store_errors");
                     log::warn!("cannot store {}: {e}", a.url);
                 }
             }
@@ -1558,8 +1567,9 @@ mod tests {
             enabled: true,
             ..Default::default()
         }
-        .notices(&spec.url, &site, r.new, &r.titles, &r.hits, "");
-        assert!(n.iter().any(|x| x.event == crate::notify::Event::Matches && x.title.contains("4 articles")));
+        .notice(&spec.url, &site, &r.hits)
+        .expect("matches are notified");
+        assert!(n.title.contains("4 articles"), "{}", n.title);
         let profile = d.profiles().get(&site).unwrap();
         assert_eq!(
             (profile.interest.seen.tries, profile.interest.seen.hits),

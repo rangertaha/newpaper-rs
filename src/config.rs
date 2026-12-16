@@ -97,13 +97,18 @@ pub struct Config {
     pub block_model: Option<Arc<BlockModel>>,
 }
 
+/// The crawler's name, version and where to learn about it, as sites
+/// expect a crawler to say who it is.
+pub const USER_AGENT: &str = concat!(
+    "newspaper-rs/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/rangertaha/newspaper-rs)"
+);
+
 impl Default for Config {
     fn default() -> Self {
         let mut headers = BTreeMap::new();
-        headers.insert(
-            "User-Agent".to_string(),
-            format!("newspaper/{}", env!("CARGO_PKG_VERSION")),
-        );
+        headers.insert("User-Agent".to_string(), USER_AGENT.to_string());
         Config {
             min_word_count: 300,
             min_sent_count: 7,
@@ -215,7 +220,7 @@ mod tests {
     #[test]
     fn user_agent() {
         let mut c = Config::new();
-        assert!(c.user_agent().unwrap().starts_with("newspaper/"));
+        assert!(c.user_agent().unwrap().starts_with("newspaper-rs/"));
         c.set_user_agent("x");
         assert_eq!(c.user_agent(), Some("x"));
     }

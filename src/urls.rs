@@ -374,6 +374,55 @@ pub fn is_abs_url(url: &str) -> bool {
     RE.is_match(url)
 }
 
+/// Query parameters that only tell a site where a reader came from;
+/// dropping them never changes the page.
+pub fn is_tracking_param(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("utm_")
+        || n.starts_with("at_")
+        || matches!(
+            n.as_str(),
+            "fbclid"
+                | "gclid"
+                | "dclid"
+                | "msclkid"
+                | "mc_cid"
+                | "mc_eid"
+                | "cmpid"
+                | "ocid"
+                | "smid"
+                | "traffic_source"
+                | "ito"
+                | "ns_mchannel"
+                | "ns_source"
+                | "ns_campaign"
+                | "ns_linkname"
+                | "ns_fee"
+        )
+}
+
+/// `url` without tracking parameters ([`is_tracking_param`]) and without
+/// its fragment: the address a site expects, and its robots.txt allows.
+pub fn strip_tracking(url: &str) -> String {
+    let Ok(mut u) = url::Url::parse(url) else {
+        return url.to_string();
+    };
+    u.set_fragment(None);
+    if u.query().is_some() {
+        let kept: Vec<(String, String)> = u
+            .query_pairs()
+            .filter(|(k, _)| !is_tracking_param(k))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        if kept.is_empty() {
+            u.set_query(None);
+        } else {
+            u.query_pairs_mut().clear().extend_pairs(kept);
+        }
+    }
+    u.to_string()
+}
+
 /// A key that is the same for URLs differing only in case of the host, a
 /// `www.` prefix, a trailing slash or the fragment.
 pub fn normalize_url(url: &str) -> String {
@@ -395,6 +444,23 @@ pub fn normalize_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracking_is_dropped() {
+        assert_eq!(
+            strip_tracking("https://www.aljazeera.com/news/2026/12/15/story?traffic_source=rss"),
+            "https://www.aljazeera.com/news/2026/12/15/story"
+        );
+        assert_eq!(
+            strip_tracking("https://a.example/x?id=7&utm_source=f&at_medium=rss#top"),
+            "https://a.example/x?id=7"
+        );
+        assert_eq!(
+            strip_tracking("https://a.example/x?page=2"),
+            "https://a.example/x?page=2"
+        );
+        assert_eq!(strip_tracking("not a url"), "not a url");
+    }
 
     #[test]
     fn splits() {

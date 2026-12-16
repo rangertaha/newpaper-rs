@@ -30,8 +30,8 @@ command line and its JSON output, and adds:
 * `newspaper mcp`, a Model Context Protocol server for AI agents
 * `newspaperd`, a systemd service that crawls sites on an adaptive
   schedule, watches new articles for keywords and regular expressions,
-  learns which links and sections lead to matches, and sends desktop
-  notifications. Clients on the machine use gRPC; remote ones HTTP/JSON
+  learns which links and sections lead to matches, and notifies users of
+  matches only. Clients on the machine use gRPC; remote ones HTTP/JSON
 * a client for several servers at once (`[[servers]]`), with the
   articles merged and each shown once
 * search providers on the client, Google News built in and plugins, to find

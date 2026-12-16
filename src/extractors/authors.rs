@@ -177,8 +177,19 @@ pub fn extract(doc: &Document) -> Vec<String> {
 
     let mut unique: IndexMap<String, String> = IndexMap::new();
     for a in authors {
-        let a = STOPWORDS_RE.replace_all(&a, "");
-        let a = a.trim_matches(|c| " .,-/".contains(c)).trim().to_string();
+        let stripped = STOPWORDS_RE.replace_all(&a, "");
+        let stripped = stripped.trim_matches(|c| " .,-/".contains(c)).trim();
+        // A role word that is a surname ("Jane Reporter") stays: stripping
+        // it would leave a lone first name.
+        let words = |s: &str| WORD_RE.find_iter(s).count();
+        let a = if words(stripped) == 1
+            && words(&a) == 2
+            && a.chars().next().is_some_and(char::is_uppercase)
+        {
+            a.trim().to_string()
+        } else {
+            stripped.to_string()
+        };
         if !a.is_empty() {
             // The last spelling wins, at the position of the first.
             unique.insert(a.to_lowercase(), a);
@@ -198,6 +209,12 @@ mod tests {
             vec!["Jane Doe", "John Smith"]
         );
         assert!(parse_byline("Updated 10:30 AM").is_empty());
+        let doc = Document::parse(
+            r#"<meta name="author" content="Jane Reporter"><p class="byline">By Jane Reporter</p>"#,
+        );
+        assert_eq!(extract(&doc), vec!["Jane Reporter"]);
+        let doc = Document::parse(r#"<meta name="author" content="Jane Doe, Senior Reporter">"#);
+        assert_eq!(extract(&doc), vec!["Jane Doe"]);
     }
 
     #[test]

@@ -278,8 +278,59 @@ pub const FEEDBACK_FIELDS: &[&str] = &[
 ];
 
 /// The shape of a URL for [`SiteProfile::url_patterns`]: its first path
-/// segment, with `#` for numbers and a mark for a date in the path.
+/// segment, with `#` for numbers, a mark for a date in the path, and the
+/// shape of its last segment (`:id` for one ending in a number, `:slug`
+/// for several words, `:page` otherwise), which tells articles from
+/// section and video pages on sites whose URLs all start alike.
 pub fn url_pattern(url: &str) -> String {
+    format!("{}{}", url_pattern_head(url), last_segment_shape(url))
+}
+
+fn last_segment_shape(url: &str) -> String {
+    static WORD_ID: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^([a-z]{1,8})-\d{5,}$").unwrap());
+    let path = urls::get_path(url);
+    let last = path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(".html")
+        .trim_end_matches(".htm")
+        .to_lowercase();
+    // "a-80229498", "video-80231559": the word tells the kind of page.
+    if let Some(c) = WORD_ID.captures(&last) {
+        return format!(":{}-#", &c[1]);
+    }
+    let tail_digits = last
+        .rsplit(['-', '_', '.'])
+        .next()
+        .is_some_and(|t| t.len() >= 5 && t.chars().all(|c| c.is_ascii_digit()));
+    let words = last
+        .split(['-', '_'])
+        .filter(|w| w.chars().any(char::is_alphabetic))
+        .count();
+    if tail_digits || (last.len() >= 6 && last.chars().all(|c| c.is_ascii_digit())) {
+        ":id".into()
+    } else if words >= 3 {
+        ":slug".into()
+    } else {
+        ":page".into()
+    }
+}
+
+/// Video, audio, gallery, live and puzzle pages: rarely articles to read.
+fn media_link(url: &str) -> bool {
+    static MEDIA: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)/(?:videos?|live|gallery|galleries|photos?|pictures|podcasts?|audio|watch|programs?|puzzles?(?:-and-games)?|crosswords?|quiz(?:zes)?|newsletters?)(?:[/-]|$)",
+        )
+        .unwrap()
+    });
+    MEDIA.is_match(&urls::get_path(url))
+}
+
+fn url_pattern_head(url: &str) -> String {
     let path = urls::get_path(url);
     let first = path.split('/').find(|s| !s.is_empty()).unwrap_or("");
     let first: String = if !first.is_empty() && first.chars().all(|c| c.is_ascii_digit()) {
@@ -418,6 +469,59 @@ impl Profiles {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .train(f, is_article);
+    }
+
+    /// How much a link is worth downloading first, from 0 to 1: how likely
+    /// it is an article (the rate of its URL shape on the site once known,
+    /// else a prior from the shape), how likely it matches the watch rules
+    /// (the site's interest model, once trained) and how fresh it is (a
+    /// date in the URL).
+    pub fn link_value(&self, url: &str, source: &str, watching: bool) -> f64 {
+        let site = site_of(url);
+        let pattern = url_pattern(url);
+        let known = self
+            .read(&site, |p| p.url_patterns.get(&pattern).copied())
+            .flatten()
+            .filter(|y| y.tries >= 3);
+        let article = match known {
+            // Smoothed towards the prior.
+            Some(y) => (y.hits as f64 + 1.0) / (y.tries as f64 + 2.0),
+            None if media_link(url) => 0.15,
+            None => match last_segment_shape(url).as_str() {
+                ":id" | ":slug" => 0.7,
+                ":a-#" | ":article-#" | ":story-#" | ":news-#" => 0.8,
+                s if s.ends_with("-#") => 0.4,
+                _ if urls::DATE_RE.is_match(url) => 0.8,
+                _ => 0.25,
+            },
+        };
+        let interest = if watching {
+            self.read(&site, |p| {
+                p.interest
+                    .trained()
+                    .then(|| p.interest.score(&interest_features(url, source)))
+            })
+            .flatten()
+            .unwrap_or(0.5)
+        } else {
+            1.0
+        };
+        article * interest * freshness(url, chrono::Utc::now().date_naive())
+    }
+
+    /// Orders `articles` (links not downloaded yet) by [`Profiles::link_value`],
+    /// best first; ties keep their order.
+    pub fn rank_links(&self, articles: &mut Vec<crate::Article>, watching: bool) {
+        let mut keyed: Vec<(f64, usize, crate::Article)> = std::mem::take(articles)
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let from = a.discovered_from.as_deref().unwrap_or_default();
+                (self.link_value(&a.url, from, watching), i, a)
+            })
+            .collect();
+        keyed.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        *articles = keyed.into_iter().map(|(_, _, a)| a).collect();
     }
 
     /// Article rate of the URL's shape on its site, 0.5 when unknown.
@@ -822,8 +926,8 @@ mod tests {
 
     #[test]
     fn patterns() {
-        assert_eq!(url_pattern("http://a.com/News/x.html"), "/news");
-        assert_eq!(url_pattern("http://a.com/2013/12/17/x"), "/#+date");
+        assert_eq!(url_pattern("http://a.com/News/x.html"), "/news:page");
+        assert_eq!(url_pattern("http://a.com/2013/12/17/x"), "/#+date:page");
         assert_eq!(site_of("http://www.bbc.co.uk/x"), "bbc.co.uk");
     }
 
@@ -1079,5 +1183,125 @@ mod tests {
         assert_eq!(q.model().trained, 1);
         assert_eq!(q.path(), Some(path.as_path()));
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// How fresh a link looks from a date in its URL (`2026/12/15`,
+/// `2026/dec/15`, `2026-12-15`, `20261215`): 1 within two days of `today`,
+/// falling to 0.1 at a week and after; 0.6 without a date.
+pub fn freshness(url: &str, today: chrono::NaiveDate) -> f64 {
+    use chrono::NaiveDate;
+    static DATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)(?:^|[/_-])(20\d{2})[/_-]?(0[1-9]|1[0-2]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[/_-]?(0[1-9]|[12]\d|3[01])(?:$|[/_.-])",
+        )
+        .unwrap()
+    });
+    let path = urls::get_path(url);
+    let Some(c) = DATE.captures(&path) else {
+        return 0.6;
+    };
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let y: i32 = c[1].parse().unwrap_or(0);
+    let m = c[2].parse::<u32>().ok().or_else(|| {
+        MONTHS
+            .iter()
+            .position(|x| x.eq_ignore_ascii_case(&c[2]))
+            .map(|i| i as u32 + 1)
+    });
+    let d: u32 = c[3].parse().unwrap_or(0);
+    let Some(date) = m.and_then(|m| NaiveDate::from_ymd_opt(y, m, d)) else {
+        return 0.6;
+    };
+    let age = (today - date).num_days();
+    match age {
+        ..=2 => 1.0,
+        3..=6 => 1.0 - 0.15 * (age - 2) as f64,
+        _ => 0.1,
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn shapes() {
+        assert_eq!(
+            url_pattern("https://www.dw.com/en/germany-afd-rise-democray-test/a-80229498"),
+            "/en:a-#"
+        );
+        assert_eq!(
+            url_pattern("https://www.dw.com/en/trump-sidelines-the-global-south/video-80231559"),
+            "/en:video-#"
+        );
+        assert_eq!(
+            url_pattern("https://www.dw.com/en/top-stories/s-9097"),
+            "/en:page"
+        );
+        assert_eq!(
+            url_pattern("https://www.theguardian.com/world/2026/dec/15/trump-g20-speeches"),
+            "/world+date:slug"
+        );
+        assert_eq!(
+            url_pattern("https://www.theguardian.com/world/ukraine"),
+            "/world:page"
+        );
+    }
+
+    #[test]
+    fn fresh_links_first() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        assert_eq!(
+            freshness("https://a.example/world/2026/dec/15/x-y-z", today),
+            1.0
+        );
+        assert_eq!(freshness("https://a.example/2026/12/16/story", today), 1.0);
+        assert_eq!(
+            freshness("https://a.example/news/20261201-story", today),
+            0.1
+        );
+        assert!((freshness("https://a.example/2026-12-11/story", today) - 0.55).abs() < 1e-9);
+        assert_eq!(freshness("https://a.example/news/story", today), 0.6);
+    }
+
+    #[test]
+    fn articles_before_section_pages() {
+        let p = Profiles::new();
+        let mut v: Vec<crate::Article> = [
+            "https://www.dw.com/en/top-stories/s-9097",
+            "https://www.dw.com/en/trump-sidelines-the-global-south/video-80231559",
+            "https://www.theguardian.com/puzzles-and-games/logic-puzzles/sudoku-easy/2026-12-16",
+            "https://www.dw.com/en/germany-afd-rise-democray-test/a-80229498",
+            "https://www.dw.com/en/europe/s-1433",
+        ]
+        .iter()
+        .map(|u| crate::Article::new(u).unwrap())
+        .collect();
+        p.rank_links(&mut v, false);
+        assert!(
+            v[0].url.ends_with("a-80229498"),
+            "{:?}",
+            v.iter().map(|a| &a.url).collect::<Vec<_>>()
+        );
+        // Once the site shows that its `:page` links are articles, they rise.
+        for i in 0..6 {
+            p.record_link(
+                "dw.com",
+                "",
+                &format!("https://www.dw.com/en/x/s-{i}"),
+                true,
+            );
+            p.record_link(
+                "dw.com",
+                "",
+                &format!("https://www.dw.com/en/a-b-c/a-{}", 10000 + i),
+                false,
+            );
+        }
+        p.rank_links(&mut v, false);
+        assert!(v[0].url.contains("/s-"), "learned");
     }
 }

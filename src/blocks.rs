@@ -754,6 +754,35 @@ impl BlockModel {
     }
 }
 
+/// Completes a selection: the rest of a paragraph part of which was
+/// selected (lines after a `<br>`), and a heading just before selected text
+/// under the same parent (a section or list item heading).
+fn complete(blocks: &[Block], sel: &mut [bool]) {
+    let n = blocks.len().min(sel.len());
+    let chosen: std::collections::HashSet<NodeId> =
+        (0..n).filter(|&i| sel[i]).map(|i| blocks[i].node).collect();
+    for i in 0..n {
+        if !sel[i]
+            && chosen.contains(&blocks[i].node)
+            && blocks[i].link_chars * 2 < blocks[i].text.len()
+        {
+            sel[i] = true;
+        }
+    }
+    for i in 0..n.saturating_sub(1) {
+        let b = &blocks[i];
+        let heading = matches!(b.tag.as_str(), "h2" | "h3" | "h4" | "h5" | "h6");
+        if heading
+            && !sel[i]
+            && sel[i + 1]
+            && blocks[i + 1].parent == b.parent
+            && b.link_chars * 2 < b.text.len()
+        {
+            sel[i] = true;
+        }
+    }
+}
+
 /// The blocks of a page and their features.
 pub struct PageBlocks {
     pub blocks: Vec<Block>,
@@ -793,7 +822,8 @@ impl BlockModel {
 
     pub fn extract_text(&self, page: &PageBlocks) -> String {
         let scores = self.score_page(page);
-        let sel = self.select(&scores);
+        let mut sel = self.select(&scores);
+        complete(&page.blocks, &mut sel);
         let parts: Vec<&str> = page
             .blocks
             .iter()
@@ -941,6 +971,33 @@ mod tests {
         assert_eq!(p.features[0][31], 1.0);
         assert!(p.features[2][34] > 0.9);
         assert!(x.iter().flatten().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn selection_takes_whole_paragraphs_and_their_headings() {
+        let b = |node, parent, tag: &str, text: &str, links| Block {
+            node,
+            text: text.into(),
+            link_chars: links,
+            tag: tag.into(),
+            depth: 3,
+            attrs: vec![],
+            in_article: false,
+            in_boilerplate: false,
+            parent,
+        };
+        let blocks = vec![
+            b(1, 0, "h2", "1. Eagle Ridge Loop", 0),
+            b(2, 0, "p", "The climb is steep for the first hour.", 0),
+            b(2, 0, "p", "Distance: 11 kilometres", 0),
+            b(3, 9, "h2", "You might also like", 0),
+            b(4, 8, "p", "Unrelated text under another parent.", 0),
+            b(5, 7, "h2", "Linked heading", 14),
+            b(6, 7, "p", "More text of the article here.", 0),
+        ];
+        let mut sel = vec![false, true, false, false, true, false, true];
+        complete(&blocks, &mut sel);
+        assert_eq!(sel, vec![true, true, true, false, true, false, true]);
     }
 
     #[test]

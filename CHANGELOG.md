@@ -53,8 +53,8 @@ All notable changes to this project are kept here. The format follows
   which links lead to matches: likely matches are downloaded first within a
   crawl's limit, sections that gave matches are visited first and a level
   deeper, and sites with recent matches are crawled twice as often.
-- Desktop notifications from newspaperd (`[notifications]`): new articles,
-  matches and failed crawls, through `notify-send` or a command.
+- Desktop notifications from newspaperd (`[notifications]`), only for new
+  articles matching the watch rules, through `notify-send` or a command.
 - A systemd user unit, for a newspaperd that can send desktop
   notifications.
 - A documentation site (Sphinx), published to GitHub Pages with each
@@ -73,7 +73,30 @@ All notable changes to this project are kept here. The format follows
   the settings of those already there.
 - `source::data_dir` is deprecated in favour of `source::cache_dir`.
 
+### Changed
+
+- The default User-Agent is `newspaper-rs/VERSION
+  (+https://github.com/rangertaha/newspaper-rs)`: the crawler's own name
+  and where to read about it.
+- Links of a site are downloaded best first within a crawl's limit: likely
+  articles (from the URL shapes learned per site), likely matches of the
+  watch rules, and fresh ones (a date in the URL); video, live, gallery
+  and puzzle pages last.
+- At most 4 requests at a time to one site; those refused as too many
+  (429) are tried once more, slowly.
+- Notifications are sent only for articles matching the watch rules;
+  errors go to the log and the metrics.
+
 ### Fixed
+
+- A site given by a page other than its root (`https://www.dw.com/en`)
+  lost that page when its root (`/`) was another one, such as a language
+  picker.
+- Tracking parameters (`utm_*`, `traffic_source`, ...) are dropped from
+  article links before robots.txt is checked and they are downloaded.
+- Bylines whose surname is a job title ("Jane Reporter"); the full-width
+  `｜` as a title separator; paragraphs that are only a time ("02:40");
+  headings and `<br>` lines of list items left out of the text.
 
 - Category links written as relative paths without a leading slash
   (`features/`) were joined to the host without one

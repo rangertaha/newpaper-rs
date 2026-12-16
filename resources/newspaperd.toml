@@ -29,20 +29,13 @@
 # sources = ["https://www.example.com"]
 
 [notifications]
-# Desktop notifications, through notify-send. They need a desktop session:
-# a newspaperd run by a logged-in user, not the system service.
+# Desktop notifications, through notify-send, of new articles that match
+# the watch rules below; nothing else is notified. They need a desktop
+# session: a newspaperd run by a logged-in user, not the system service.
 # enabled = true
-# After a crawl that stored new articles, and how many it takes.
-# new_articles = true
-# min_new = 1
-# After a crawl that failed.
-# errors = true
-# After a crawl that stored articles matching [watch]. With new_articles
-# off, only these and errors are sent.
-# matches = true
-# Run this instead of notify-send (by sh -c), with NEWSPAPER_EVENT
-# (new_articles, matches or error), NEWSPAPER_TITLE, NEWSPAPER_BODY,
-# NEWSPAPER_SOURCE, NEWSPAPER_NEW and NEWSPAPER_MATCHES in the environment.
+# Run this instead of notify-send (by sh -c), with NEWSPAPER_TITLE,
+# NEWSPAPER_BODY, NEWSPAPER_SOURCE, NEWSPAPER_MATCHES (the rules matched)
+# and NEWSPAPER_URLS (one per line) in the environment.
 # command = "logger -t newspaperd \"$NEWSPAPER_TITLE: $NEWSPAPER_BODY\""
 
 [watch]
@@ -58,7 +51,7 @@
 # How the service downloads, extracts, learns and stores. Under systemd its
 # data is in /var/lib/newspaper, its caches in /var/cache/newspaper.
 [http]
-# user_agent = "newspaper/0.1"
+# user_agent = "newspaper-rs/0.1.0 (+https://github.com/rangertaha/newspaper-rs)"
 # Seconds to wait for a response.
 # request_timeout = 10
 # proxy = "http://proxy.example:3128"

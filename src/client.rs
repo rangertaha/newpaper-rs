@@ -242,7 +242,7 @@ impl Client {
                     .connect_timeout(Duration::from_secs(10))
                     // Reviews re-parse the page on the server.
                     .timeout(Duration::from_secs(120))
-                    .user_agent(concat!("newspaper/", env!("CARGO_PKG_VERSION")));
+                    .user_agent(crate::config::USER_AGENT);
                 let host = url::Url::parse(&url)
                     .ok()
                     .and_then(|u| u.host_str().map(str::to_string))
@@ -550,27 +550,14 @@ impl Client {
     }
 }
 
-/// Query parameters that only track where a reader came from.
+/// Query parameters that only track where a reader came from: those of
+/// [`crate::urls::is_tracking_param`], and a few that are safe to ignore
+/// when only comparing addresses.
 fn is_tracking_param(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    n.starts_with("utm_")
+    crate::urls::is_tracking_param(name)
         || matches!(
-            n.as_str(),
-            "fbclid"
-                | "gclid"
-                | "dclid"
-                | "msclkid"
-                | "mc_cid"
-                | "mc_eid"
-                | "cmpid"
-                | "ocid"
-                | "ref"
-                | "ref_src"
-                | "smid"
-                | "taid"
-                | "src"
-                | "cid"
-                | "ito"
+            name.to_ascii_lowercase().as_str(),
+            "ref" | "ref_src" | "taid" | "src" | "cid"
         )
 }
 

@@ -47,7 +47,7 @@ url = "grpc://127.0.0.1:7171"
 # How articles are downloaded and extracted on this machine (`newspaper -u`,
 # `newspaper source`, the MCP extract tools).
 [http]
-# user_agent = "newspaper/0.1"
+# user_agent = "newspaper-rs/0.1.0 (+https://github.com/rangertaha/newspaper-rs)"
 # Seconds to wait for a response.
 # request_timeout = 7
 # proxy = "http://proxy.example:3128"
