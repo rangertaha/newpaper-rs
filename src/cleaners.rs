@@ -55,6 +55,13 @@ fn is_short_caption(doc: &Document, node: NodeId) -> bool {
     doc.text(node).split_whitespace().count() <= CAPTION_MAX_WORDS
 }
 
+/// True if the element is hidden by its own markup.
+fn hidden(doc: &Document, n: NodeId) -> bool {
+    static NONE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)display\s*:\s*none|visibility\s*:\s*hidden").unwrap());
+    doc.attr(n, "hidden").is_some() || doc.attr(n, "style").is_some_and(|s| NONE.is_match(s))
+}
+
 fn remove_all(doc: &mut Document, nodes: Vec<NodeId>) {
     for n in nodes {
         doc.remove(n, &[]);
@@ -70,6 +77,14 @@ fn remove_nodes_regex(doc: &mut Document, root: NodeId, re: &Regex) {
 /// Cleans the subtree at `root` of `doc` in place.
 pub fn clean(doc: &mut Document, root: NodeId) {
     let p = &*PATTERNS;
+    // Elements the page hides (`display: none`, `hidden`) are not read:
+    // often a copy of the post kept for a comments widget or a share box.
+    let hidden: Vec<NodeId> = doc
+        .descendant_elements(root)
+        .into_iter()
+        .filter(|&n| n != root && hidden(doc, n))
+        .collect();
+    remove_all(doc, hidden);
     // Body classes and article ids, names and classes would match the
     // patterns below.
     if let Some(&b) = doc.find_all(root, "body").first() {
@@ -227,6 +242,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn hidden_copies_are_removed() {
+        let mut doc = Document::parse(
+            r#"<html><body><div id="post"><p>Seen text.</p>
+            <div style="display:none;" id="tpc_post_message"><p>Copy.</p></div>
+            <div hidden><p>Also hidden.</p></div></div></body></html>"#,
+        );
+        let root = doc.root_element();
+        clean(&mut doc, root);
+        let html = doc.outer_html(root);
+        assert!(html.contains("Seen text."));
+        assert!(
+            !html.contains("Copy.") && !html.contains("Also hidden."),
+            "{html}"
+        );
+    }
 
     #[test]
     fn cleans() {
