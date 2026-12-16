@@ -214,12 +214,17 @@ const SERVICE_SUBDOMAINS: &[&str] = &[
     "cdn",
     "checkout",
     "commercial",
+    "compte",
+    "corporate",
+    "crosswords",
     "coupons",
     "deals",
     "doc",
     "docs",
     "events",
+    "games",
     "gem",
+    "googlecrawl",
     "gluecksspirale",
     "gruppenkonto",
     "gutscheine",
@@ -231,14 +236,17 @@ const SERVICE_SUBDOMAINS: &[&str] = &[
     "kaufradar",
     "learning",
     "liberties",
+    "livesessions",
     "login",
     "lotto",
     "membership",
+    "moncompte",
     "myaccount",
     "newsletter",
     "newsletters",
     "partner",
     "partners",
+    "puzzles",
     "podcasts",
     "reisewelt",
     "sat",
@@ -282,7 +290,7 @@ const LANGUAGE_SUBDOMAINS: &[&str] = &[
 
 /// True if a section on this subdomain may be news of the same site: not a
 /// service, not another language's edition (`fr.`, `arabic.`).
-fn news_subdomain(sub: &str) -> bool {
+pub(crate) fn news_subdomain(sub: &str) -> bool {
     let sub = sub.to_ascii_lowercase();
     sub.split('.').all(|w| {
         w.is_empty()
