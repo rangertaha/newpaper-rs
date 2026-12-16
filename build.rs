@@ -36,6 +36,12 @@ fn main() {
             .build_server(cfg!(feature = "daemon"))
             .type_attribute(".", "#[derive(serde::Serialize, serde::Deserialize)]")
             .type_attribute(".", "#[serde(default)]")
+            // JSON leaves out empty and zero fields: smaller replies, and
+            // `#[serde(default)]` reads them back.
+            .field_attribute(
+                ".",
+                "#[serde(skip_serializing_if = \"crate::client::is_default\")]",
+            )
             .compile_fds(fds)
             .expect("gRPC code generation");
     }

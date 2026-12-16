@@ -52,6 +52,14 @@ pub type AsyncClient = pb::newspaperd_client::NewspaperdClient<Channel>;
 
 /// Media type of the HTTP API's bodies.
 pub const JSON_CONTENT_TYPE: &str = "application/json";
+/// The HTTP API also takes and gives protobuf, as the gRPC API: a few
+/// times smaller than JSON. [`Client`] uses it.
+pub const PROTOBUF_CONTENT_TYPE: &str = "application/x-protobuf";
+
+/// True for a value equal to its type's default: fields left out of JSON.
+pub fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
 
 /// URL of a server on this machine with the default port.
 pub const DEFAULT_URL: &str = "grpc://127.0.0.1:7171";
@@ -310,8 +318,8 @@ impl Client {
         grpc: impl FnOnce(AsyncClient, Q) -> F,
     ) -> Result<Option<R>>
     where
-        Q: serde::Serialize,
-        R: serde::de::DeserializeOwned,
+        Q: prost::Message,
+        R: prost::Message + Default + serde::de::DeserializeOwned,
         F: Future<Output = GrpcReply<R>>,
     {
         match &self.inner {
@@ -331,9 +339,9 @@ impl Client {
             Inner::Http { http } => {
                 let res = http
                     .post(format!("{}/v1/{method}", self.url))
-                    .header(reqwest::header::CONTENT_TYPE, JSON_CONTENT_TYPE)
-                    .header(reqwest::header::ACCEPT, JSON_CONTENT_TYPE)
-                    .body(serde_json::to_vec(&req)?)
+                    .header(reqwest::header::CONTENT_TYPE, PROTOBUF_CONTENT_TYPE)
+                    .header(reqwest::header::ACCEPT, PROTOBUF_CONTENT_TYPE)
+                    .body(req.encode_to_vec())
                     .send()
                     .map_err(|e| {
                         let why = if e.is_connect() {
@@ -350,6 +358,11 @@ impl Client {
                 if status == reqwest::StatusCode::NOT_FOUND {
                     return Ok(None);
                 }
+                let res_json = res
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.starts_with(JSON_CONTENT_TYPE));
                 let body = res.bytes()?;
                 if !status.is_success() {
                     let msg = serde_json::from_slice::<serde_json::Value>(&body)
@@ -363,8 +376,14 @@ impl Client {
                     };
                     return Err(Error::Daemon(format!("{} {method}: {msg}", self.name)));
                 }
-                serde_json::from_slice(&body)
-                    .map(Some)
+                // A server that predates protobuf answers in JSON.
+                let json = res_json;
+                let r = if json {
+                    serde_json::from_slice(&body).map_err(|e| e.to_string())
+                } else {
+                    R::decode(body.as_ref()).map_err(|e| e.to_string())
+                };
+                r.map(Some)
                     .map_err(|e| Error::Daemon(format!("{} {method}: bad reply: {e}", self.name)))
             }
         }
@@ -377,8 +396,8 @@ impl Client {
         grpc: impl FnOnce(AsyncClient, Q) -> F,
     ) -> Result<R>
     where
-        Q: serde::Serialize,
-        R: serde::de::DeserializeOwned,
+        Q: prost::Message,
+        R: prost::Message + Default + serde::de::DeserializeOwned,
         F: Future<Output = GrpcReply<R>>,
     {
         self.call_opt(method, req, grpc)?
@@ -957,6 +976,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::daemon::{Daemon, Listen, serve_background};
     use crate::{Config, PageKind, Profiles};
+    use prost::Message;
     use std::sync::Arc;
 
     #[test]
@@ -1244,7 +1264,9 @@ pub(crate) mod tests {
                 }
                 let mut body = vec![0; len];
                 let _ = r.read_exact(&mut body);
-                let q: pb::ListArticlesRequest = serde_json::from_slice(&body).unwrap_or_default();
+                // The client sends protobuf; answered in JSON, as a server
+                // from before protobuf would.
+                let q = pb::ListArticlesRequest::decode(&body[..]).unwrap_or_default();
                 let limit = if q.limit == 0 {
                     50
                 } else {
@@ -1335,6 +1357,39 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(v["articles"][0]["title"], "Reviewed over HTTP");
+        // Empty fields are left out of JSON.
+        assert!(v["articles"][0].get("text").is_none(), "{v}");
+        // The same reply in protobuf is smaller, and gzipped when asked.
+        let ask = |accept: &str, gzip: bool| {
+            let mut r = http
+                .post(format!("{base}/v1/ListArticles"))
+                .header("content-type", PROTOBUF_CONTENT_TYPE)
+                .header("accept", accept)
+                .body(
+                    pb::ListArticlesRequest {
+                        limit: 50,
+                        ..Default::default()
+                    }
+                    .encode_to_vec(),
+                );
+            if !gzip {
+                r = r.header("accept-encoding", "identity");
+            }
+            let res = r.send().unwrap();
+            let kind = res.headers()["content-type"].to_str().unwrap().to_string();
+            (kind, res.bytes().unwrap().to_vec())
+        };
+        let (kind, proto) = ask(PROTOBUF_CONTENT_TYPE, false);
+        assert_eq!(kind, PROTOBUF_CONTENT_TYPE);
+        let reply = pb::ListArticlesReply::decode(&proto[..]).unwrap();
+        assert!(!reply.articles.is_empty());
+        let (_, json) = ask(JSON_CONTENT_TYPE, false);
+        assert!(
+            proto.len() < json.len(),
+            "protobuf {} vs JSON {}",
+            proto.len(),
+            json.len()
+        );
         let status = |r: reqwest::blocking::RequestBuilder| r.send().unwrap().status().as_u16();
         let api = format!("{base}/v1/Status");
         assert_eq!(
