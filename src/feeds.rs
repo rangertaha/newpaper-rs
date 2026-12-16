@@ -104,8 +104,7 @@ fn rss(xml: &str) -> Parsed {
             });
         let Some(url) = link else { continue };
         let published = tag(x, "pubDate")
-            .and_then(|d| DateTime::parse_from_rfc2822(d.trim()).ok())
-            .map(|d| d.with_timezone(&Utc))
+            .and_then(|d| rss_date(&d))
             .or_else(|| tag(x, "dc:date").and_then(|d| date(&d)));
         items.push(Item {
             url,
@@ -118,6 +117,26 @@ fn rss(xml: &str) -> Parsed {
         title: channel_title(xml, "item"),
         items,
     }
+}
+
+/// An RSS `pubDate`: RFC 2822, else the same without a zone (taken as
+/// UTC), else an ISO date as some feeds write.
+fn rss_date(d: &str) -> Option<DateTime<Utc>> {
+    let d = d.trim();
+    if let Ok(t) = DateTime::parse_from_rfc2822(d) {
+        return Some(t.with_timezone(&Utc));
+    }
+    let no_day = d.split_once(',').map_or(d, |(_, r)| r).trim();
+    let no_zone = no_day
+        .strip_suffix("UTC")
+        .or_else(|| no_day.strip_suffix('Z'))
+        .unwrap_or(no_day)
+        .trim();
+    ["%d %b %Y %H:%M:%S", "%d %b %Y %H:%M"]
+        .iter()
+        .find_map(|f| chrono::NaiveDateTime::parse_from_str(no_zone, f).ok())
+        .map(|t| t.and_utc())
+        .or_else(|| date(d))
 }
 
 fn atom(xml: &str) -> Parsed {
@@ -228,13 +247,14 @@ impl Schedule {
             current
         };
         let next = if failed {
-            cur * 2
+            cur.saturating_mul(2)
         } else if new > 0 {
             cur / 2
         } else {
-            cur * 3 / 2
+            cur.saturating_mul(3) / 2
         };
-        next.clamp(self.min, self.max)
+        // `clamp` panics when min > max; min wins.
+        next.clamp(self.min, self.max.max(self.min))
     }
 }
 
@@ -304,6 +324,25 @@ mod tests {
     }
 
     #[test]
+    fn rss_dates_without_a_zone() {
+        let x = r#"<rss><channel><title>W</title>
+            <item><link>https://ex.com/1</link><pubDate>Tue, 15 Dec 2026 23:10:00</pubDate></item>
+            <item><link>https://ex.com/2</link><pubDate>Tue, 15 Dec 2026 23:10:00 UTC</pubDate></item>
+            <item><link>https://ex.com/3</link><pubDate>2026-12-15T23:10:00+0000</pubDate></item>
+            <item><link>https://ex.com/4</link><pubDate>Tue, 15 Dec 2026 23:10:00 +0000</pubDate></item>
+            </channel></rss>"#;
+        let p = parse(x).unwrap();
+        for i in &p.items {
+            assert_eq!(
+                i.published.map(|d| d.to_rfc3339()).as_deref(),
+                Some("2026-12-15T23:10:00+00:00"),
+                "{}",
+                i.url
+            );
+        }
+    }
+
+    #[test]
     fn parses_atom() {
         let x = r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>Site</title>
             <entry><title>One</title><link rel="self" href="https://ex.com/self"/>
@@ -353,6 +392,24 @@ mod tests {
         assert_eq!(s.next(m(6), 3, false), m(5), "never below min");
         assert_eq!(s.next(m(300), 0, false), m(360), "never above max");
         assert_eq!(s.next(m(20), 0, true), m(40));
+    }
+
+    #[test]
+    fn schedules_with_odd_bounds_do_not_panic() {
+        let m = |x: u64| Duration::from_secs(x * 60);
+        let s = Schedule {
+            start: m(10),
+            min: m(30),
+            max: m(20),
+        };
+        assert_eq!(s.next(m(10), 0, false), m(30));
+        let s = Schedule {
+            start: m(10),
+            min: m(1),
+            max: Duration::MAX,
+        };
+        assert_eq!(s.next(Duration::MAX, 0, true), Duration::MAX);
+        assert_eq!(s.next(Duration::MAX, 0, false), Duration::MAX / 2);
     }
 
     #[test]

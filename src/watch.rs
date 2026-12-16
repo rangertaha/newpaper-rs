@@ -42,12 +42,15 @@ impl Watch {
         P: IntoIterator,
         P::Item: AsRef<str>,
     {
-        let mut keywords: Vec<String> = keywords
-            .into_iter()
-            .map(|k| k.as_ref().trim().to_lowercase())
-            .filter(|k| !k.is_empty())
-            .collect();
-        keywords.dedup();
+        // Each once, in their order (`dedup` drops only repeats in a row).
+        let mut unique: Vec<String> = Vec::new();
+        for k in keywords {
+            let k = k.as_ref().trim().to_lowercase();
+            if !k.is_empty() && !unique.contains(&k) {
+                unique.push(k);
+            }
+        }
+        let keywords = unique;
         let patterns = patterns
             .into_iter()
             .map(|p| p.as_ref().trim().to_string())
@@ -153,5 +156,12 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("(unclosed"), "{e}");
+    }
+
+    #[test]
+    fn keywords_repeated_anywhere_count_once() {
+        let w = Watch::new(["climate", "flood", "Climate"], Vec::<String>::new()).unwrap();
+        assert_eq!(w.rules(), ["climate", "flood"]);
+        assert_eq!(w.matches_text("climate and flood"), ["climate", "flood"]);
     }
 }
