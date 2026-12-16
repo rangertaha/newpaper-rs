@@ -486,6 +486,41 @@ impl Client {
         self.call("AddFeed", q, |mut c, q| async move { c.add_feed(q).await })
     }
 
+    /// What the server watches for that clients sent.
+    pub fn interests(&self) -> Result<Vec<pb::Interest>> {
+        let r: pb::ListInterestsReply = self.call(
+            "ListInterests",
+            pb::ListInterestsRequest {},
+            |mut c, q| async move { c.list_interests(q).await },
+        )?;
+        Ok(r.interests)
+    }
+
+    /// Has the server watch for an interest: `kind` keyword, regex, topic
+    /// (an IPTC code or label) or entity. True if new.
+    pub fn add_interest(&self, kind: &str, value: &str) -> Result<(pb::Interest, bool)> {
+        let q = pb::AddInterestRequest {
+            kind: kind.into(),
+            value: value.into(),
+        };
+        let r: pb::AddInterestReply = self.call("AddInterest", q, |mut c, q| async move {
+            c.add_interest(q).await
+        })?;
+        let i = r
+            .interest
+            .ok_or_else(|| crate::Error::Daemon("no interest in the answer".into()))?;
+        Ok((i, r.added))
+    }
+
+    /// Stops watching for an interest; true if the server had it.
+    pub fn remove_interest(&self, id: i64) -> Result<bool> {
+        let q = pb::RemoveInterestRequest { id };
+        let r: pb::RemoveInterestReply = self.call("RemoveInterest", q, |mut c, q| async move {
+            c.remove_interest(q).await
+        })?;
+        Ok(r.removed)
+    }
+
     /// Stops the server reading a feed; true if it had it.
     pub fn remove_feed(&self, url: &str) -> Result<bool> {
         let q = pb::RemoveFeedRequest { url: url.into() };

@@ -32,7 +32,10 @@ pub mod eval;
 pub mod extractors;
 pub mod feedback;
 pub mod feeds;
+pub mod frontier;
 pub mod http_cache;
+#[cfg(feature = "db")]
+pub mod interests;
 pub mod languages;
 pub mod learn;
 pub mod mcp;
@@ -47,6 +50,8 @@ pub mod parsers;
 pub mod paths;
 pub mod pipeline;
 pub mod providers;
+#[cfg(feature = "db")]
+pub mod quality;
 pub mod selector;
 pub mod sitemap;
 pub mod sites;

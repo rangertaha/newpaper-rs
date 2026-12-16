@@ -19,8 +19,26 @@
 # interval = 60
 # min_interval = 10
 # max_interval = 1440
-# Crawls running at once.
+# Crawls running at once: each finds and ranks a site's links.
 # workers = 2
+# Downloads running at once across all sites: one queue of every crawl's
+# and feed read's links, each fetcher taking the highest-priority link of
+# any site with a free slot ([http] max_per_site). Links whose titles name
+# a [watch] term go first, then pages that find links, then the links of
+# sites whose last crawl found matches. 0: each crawl downloads its own.
+# fetchers = 16
+# Newer links go first among the rest: one published just now (by its
+# feed, news sitemap or the date in its URL) before one a day old.
+#
+# A site or feed that does not answer (or answers with server errors) is
+# taken as down: tried again after 1 minute, then 2, 4, 8... up to this
+# many hours, for as long as the outage lasts (days or weeks), and never
+# dropped. It is back on its usual schedule as soon as it answers.
+# down_retry_max_hours = 24
+# Days extracted articles are kept, from when they were downloaded; older
+# ones are deleted with their topics, entity links and vectors (checked
+# every 10 minutes). Articles you reviewed are always kept. 0: for ever.
+# article_ttl_days = 90
 # Most articles downloaded per crawl.
 # limit = 50
 # Feeds (RSS, Atom, JSON Feed, news sitemaps) found while crawling are kept
@@ -38,7 +56,8 @@
 # Desktop notifications, through notify-send, of new articles that match
 # the watch rules below; nothing else is notified. They need a desktop
 # session: a newspaperd run by a logged-in user, not the system service.
-# enabled = true
+# Off unless set to true; false turns them off.
+# enabled = false
 # Run this instead of notify-send (by sh -c), with NEWSPAPER_TITLE,
 # NEWSPAPER_BODY, NEWSPAPER_SOURCE, NEWSPAPER_MATCHES (the rules matched)
 # and NEWSPAPER_URLS (one per line) in the environment.
@@ -109,6 +128,11 @@
 # subdomains count together), however many sites are crawled at once.
 # 0: no limit.
 # max_per_site = 2
+# The wait between two requests to one site varies at random by this
+# share: 0.5 draws each wait between half and one and a half times
+# host_delay_ms (the same on average), so requests do not come at a fixed
+# beat. 0: fixed waits.
+# host_delay_jitter = 0.5
 # robots.txt is always read for the site's sitemaps; its rules are obeyed
 # only when this is true. In the EU a site's robots.txt can be its opt-out
 # from text and data mining (Directive 2019/790, art. 4): where that

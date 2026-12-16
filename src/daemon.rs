@@ -20,7 +20,7 @@
 //! allows; on a loopback address it also answers only requests to a
 //! loopback name, against DNS rebinding.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -61,6 +61,16 @@ pub struct Settings {
     pub max_interval: Duration,
     /// Crawls running at once.
     pub workers: usize,
+    /// How long extracted articles are kept; `None` for ever. Reviewed
+    /// articles are always kept.
+    pub article_ttl: Option<Duration>,
+    /// Longest wait between tries of a site or feed that is down: one
+    /// down for days or weeks is tried less and less often, up to this,
+    /// and never dropped.
+    pub down_retry_max: Duration,
+    /// Downloads running at once across every site (the URL frontier);
+    /// 0: each crawl downloads its own links.
+    pub fetchers: usize,
     /// Most articles downloaded per crawl, unless the source says.
     pub limit: u32,
     /// Desktop notifications of articles matching `watch`; off by default.
@@ -83,6 +93,9 @@ impl Default for Settings {
             min_interval: Duration::from_secs(600),
             max_interval: Duration::from_secs(86400),
             workers: 2,
+            fetchers: 16,
+            down_retry_max: Duration::from_secs(86400),
+            article_ttl: None,
             limit: 50,
             notify: crate::notify::Notifier::default(),
             watch: crate::watch::Watch::default(),
@@ -130,6 +143,40 @@ fn fair_share(limit: usize, sections: usize, workers: usize, due: usize) -> (usi
 /// Where a link goes among links of equal worth when watching: its title
 /// (from the link's text or its feed entry) naming a watched term first, a
 /// title that names none last.
+/// Whether a feed failing `failures` times in a row is dropped: a link
+/// that only looked like a feed after 2, a feed gone for good after 8;
+/// never one whose site is down (`outage`), however long that lasts.
+fn drop_feed(unconfirmed: bool, failures: u32, outage: bool) -> bool {
+    !outage && ((unconfirmed && failures >= 2) || failures >= 8)
+}
+
+/// Frontier priorities of a batch of links already in order: `base`,
+/// above all when the title names a watched term, then the newer the
+/// higher (`published`: when a link was published, from its feed or
+/// sitemap, else the date in its URL), less the position.
+fn link_priority(
+    watch: &crate::watch::Watch,
+    links: &[crate::Article],
+    base: i64,
+    published: &HashMap<String, chrono::DateTime<Utc>>,
+) -> Vec<i64> {
+    let now = Utc::now();
+    links
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let watched = !watch.is_empty() && title_rank(watch, &a.title) == 0;
+            let when = published.get(&a.url).copied().or_else(|| {
+                crate::backfill::date_in_url(&a.url)
+                    .and_then(|d| d.and_hms_opt(12, 0, 0))
+                    .map(|t| t.and_utc())
+            });
+            let fresh = when.map_or(0, |t| crate::frontier::freshness(now - t));
+            base + if watched { crate::frontier::WATCHED } else { 0 } + fresh - i as i64
+        })
+        .collect()
+}
+
 fn title_rank(watch: &crate::watch::Watch, title: &str) -> u8 {
     if title.split_whitespace().count() < 3 {
         1
@@ -288,7 +335,7 @@ fn follow_up(new: u64, hits: u64, backlog: u64, watching: bool) -> bool {
 /// How long to wait after the `n`th failed crawl in a row: 1 minute, then
 /// doubling (capped by the source's normal wait).
 fn retry_wait(n: u32) -> Duration {
-    Duration::from_secs(60u64 << n.saturating_sub(1).min(10))
+    Duration::from_secs(60u64 << n.saturating_sub(1).min(11))
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -334,6 +381,12 @@ pub struct Daemon {
     /// a follow-up pass takes the next of them without fetching the home
     /// page and sections again.
     pending: Mutex<BTreeMap<String, (i64, Vec<crate::Article>)>>,
+    /// The sites' scores from the ranking in the database, and when they
+    /// were read.
+    scores: Mutex<(i64, Arc<HashMap<String, f64>>)>,
+    /// What is watched now: `[watch]` of the configuration and the
+    /// interests clients sent ([`crate::interests`]).
+    watch: RwLock<Arc<crate::watch::Watch>>,
 }
 
 fn now() -> i64 {
@@ -358,11 +411,14 @@ impl Daemon {
             Err(e) => return Err(e.into()),
         };
         let model = Arc::new(RwLock::new(config.block_model.clone()));
-        Ok(Arc::new(Daemon {
+        let watch = RwLock::new(Arc::new(settings.watch.clone()));
+        let d = Arc::new(Daemon {
             settings,
             config,
             learner: Mutex::new(None),
             pending: Mutex::new(BTreeMap::new()),
+            scores: Mutex::new((0, Arc::new(HashMap::new()))),
+            watch,
             model,
             store,
             state: Mutex::new(State {
@@ -374,7 +430,53 @@ impl Daemon {
             jobs: Mutex::new(None),
             started: now(),
             running: AtomicBool::new(false),
-        }))
+        });
+        d.reload_watch()?;
+        Ok(d)
+    }
+
+    /// What is watched now.
+    pub fn watch(&self) -> Arc<crate::watch::Watch> {
+        Arc::clone(&self.watch.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Builds the watch again from the configuration's and the stored
+    /// interests.
+    fn reload_watch(&self) -> Result<()> {
+        let base = &self.settings.watch;
+        let w = crate::interests::watch(
+            Some(self.store.as_ref() as &dyn crate::db::Store),
+            base.keywords(),
+            &base.patterns(),
+            &self.store.interests()?,
+        )?;
+        if !w.is_empty() {
+            log::info!("watching for {} terms and patterns", w.rules().len());
+        }
+        *self.watch.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(w);
+        Ok(())
+    }
+
+    /// The interests clients sent.
+    pub fn interests(&self) -> Result<Vec<crate::db::Interest>> {
+        self.store.interests()
+    }
+
+    /// Keeps an interest and watches for it from now on; true if new.
+    pub fn add_interest(&self, kind: &str, value: &str) -> Result<(crate::db::Interest, bool)> {
+        let (kind, value) = crate::interests::normalize(kind, value)?;
+        let r = self.store.add_interest(&kind, &value)?;
+        self.reload_watch()?;
+        Ok(r)
+    }
+
+    /// Stops watching for an interest; true if there was one.
+    pub fn remove_interest(&self, id: i64) -> Result<bool> {
+        let removed = self.store.remove_interest(id)?;
+        if removed {
+            self.reload_watch()?;
+        }
+        Ok(removed)
     }
 
     fn profiles(&self) -> &Profiles {
@@ -401,11 +503,27 @@ impl Daemon {
         }
     }
 
+    /// The sites' scores (the `sites` ranking), read again once a minute.
+    fn scores(&self) -> Arc<HashMap<String, f64>> {
+        let mut s = lock(&self.scores);
+        if now() - s.0 >= 60 {
+            match self.store.site_ranking(0) {
+                Ok(rows) => {
+                    s.1 = Arc::new(rows.into_iter().map(|r| (r.site, r.score)).collect());
+                }
+                Err(e) => log::warn!("cannot read the site ranking: {e}"),
+            }
+            s.0 = now();
+        }
+        Arc::clone(&s.1)
+    }
+
     /// Starts the scheduler and the crawl workers.
     pub fn start(self: &Arc<Self>) {
         if self.running.swap(true, Ordering::SeqCst) {
             return;
         }
+        crate::frontier::install(self.settings.fetchers);
         let (tx, rx) = mpsc::channel::<String>();
         *lock(&self.jobs) = Some(tx);
         let rx = Arc::new(Mutex::new(rx));
@@ -430,6 +548,13 @@ impl Daemon {
             .name("scheduler".into())
             .spawn(move || d.schedule_loop())
             .expect("scheduler thread");
+        if self.settings.article_ttl.is_some() {
+            let d = Arc::clone(self);
+            std::thread::Builder::new()
+                .name("expiry".into())
+                .spawn(move || d.expiry_loop())
+                .expect("expiry thread");
+        }
         let d = Arc::clone(self);
         std::thread::Builder::new()
             .name("feeds".into())
@@ -441,6 +566,43 @@ impl Daemon {
                 .name("stories".into())
                 .spawn(move || d.stories_loop())
                 .expect("stories thread");
+        }
+    }
+
+    /// Deletes articles older than their time to live, every 10 minutes, a
+    /// batch at a time so the database is never held long.
+    fn expiry_loop(&self) {
+        let Some(ttl) = self.settings.article_ttl else {
+            return;
+        };
+        loop {
+            if lock(&self.state).stop {
+                return;
+            }
+            let before = Utc::now() - chrono::Duration::from_std(ttl).unwrap_or_default();
+            let mut gone = 0;
+            loop {
+                match self.store.expire_articles(before, 500) {
+                    Ok(0) => break,
+                    Ok(n) => gone += n,
+                    Err(e) => {
+                        log::warn!("cannot expire articles: {e}");
+                        break;
+                    }
+                }
+                if lock(&self.state).stop {
+                    return;
+                }
+            }
+            if gone > 0 {
+                metrics::add("daemon.articles_expired", gone);
+                log::info!("{gone} articles past their time to live deleted");
+            }
+            let st = lock(&self.state);
+            if st.stop {
+                return;
+            }
+            let _ = self.changed.wait_timeout(st, Duration::from_secs(600));
         }
     }
 
@@ -471,6 +633,9 @@ impl Daemon {
                 }
             }
             let _t = metrics::Timer::new("daemon.stories");
+            // Stories are matched against what is watched now.
+            let mut opts = opts.clone();
+            opts.watch = (*self.watch()).clone();
             match crate::stories::run(self.store.as_ref(), &opts) {
                 Ok(r) => {
                     metrics::add("daemon.stories_written", r.written.len() as u64);
@@ -679,6 +844,7 @@ impl Daemon {
         let mut new = 0;
         let mut backlog = 0;
         let mut failed = false;
+        let mut outage = false;
         let mut hits = Vec::new();
         match network::fetch(&req, &self.config) {
             Err(crate::Error::HostBackoff(_, secs)) => {
@@ -691,6 +857,7 @@ impl Daemon {
             }
             Err(e) => {
                 failed = true;
+                outage = true;
                 f.last_status = 0;
                 f.last_error = e.to_string();
             }
@@ -700,6 +867,7 @@ impl Daemon {
             }
             Ok(r) if r.status >= 400 => {
                 failed = true;
+                outage = r.status >= 500;
                 f.last_status = r.status as i64;
                 f.last_error = format!("HTTP {}", r.status);
             }
@@ -739,23 +907,30 @@ impl Daemon {
             f.failures += 1;
             metrics::incr("daemon.feed_errors");
             // A link that only looked like a feed, and a feed gone for good,
-            // are not read again.
-            if (f.kind.is_empty() && f.failures >= 2) || f.failures >= 8 {
+            // are not read again; one whose site is down (no answer, a
+            // server error) is kept however long that lasts.
+            if drop_feed(f.kind.is_empty(), f.failures.max(0) as u32, outage) {
                 f.disabled = true;
                 log::info!("feed {} dropped: {}", f.url, f.last_error);
             }
         } else {
+            if f.failures >= 3 {
+                log::info!("feed {} is back after {} failed reads", f.url, f.failures);
+            }
             f.failures = 0;
             f.last_error.clear();
         }
         f.last_new = new as i64;
         f.new_total += new as i64;
-        let watching = !self.settings.watch.is_empty();
+        let watching = !self.watch().is_empty();
         let wait = if !failed
             && follow_up(new, hits.len() as u64, backlog, watching)
             && site_has_room(&f.site)
         {
             BACKLOG_WAIT
+        } else if outage && f.failures >= 3 {
+            // Down for a while: tried less and less often, up to a day.
+            retry_wait(f.failures.max(0) as u32).min(self.settings.down_retry_max)
         } else {
             sched.next(cur, new, failed)
         };
@@ -794,6 +969,10 @@ impl Daemon {
         let mut src = Source::new(&home, c)?;
         let mut items = items;
         items.sort_by_key(|i| std::cmp::Reverse(i.published));
+        let published: HashMap<String, chrono::DateTime<Utc>> = items
+            .iter()
+            .filter_map(|i| Some((crate::urls::prepare_url(&i.url, Some(&f.url)), i.published?)))
+            .collect();
         let found = items.len() as u64;
         let mut seen = std::collections::BTreeSet::new();
         let mut fresh = Vec::new();
@@ -812,7 +991,8 @@ impl Daemon {
         }
         // The newest first; when watching, those whose titles name a
         // watched term before them all.
-        let watch = &self.settings.watch;
+        let watch = self.watch();
+        let watch = &*watch;
         if !watch.is_empty() {
             fresh.sort_by_key(|a| title_rank(watch, &a.title));
         }
@@ -825,6 +1005,7 @@ impl Daemon {
                 ..Default::default()
             });
         }
+        src.link_priority = link_priority(watch, &fresh, crate::frontier::FEED_ITEM, &published);
         src.articles = fresh;
         src.download_articles();
         src.parse_articles();
@@ -865,14 +1046,16 @@ impl Daemon {
                     }
                 }
             }
-            // Sites whose last crawl found watched articles first, then the
-            // least recently crawled; among those never crawled, an order
-            // that differs from one start to the next, so no site is
+            // The best-ranked sites first (by score, in coarse steps), then
+            // the least recently crawled; among those never crawled, an
+            // order that differs from one start to the next, so no site is
             // always last.
+            let scores = self.scores();
             due.sort_by_key(|u| {
                 let s = &st.sources[u];
+                let score = scores.get(&site_of(u)).copied().unwrap_or(0.0);
                 (
-                    std::cmp::Reverse(s.last_hits.min(1)),
+                    std::cmp::Reverse((score.ln_1p() * 4.0) as i64),
                     s.last_crawl,
                     rotation(u),
                 )
@@ -904,9 +1087,15 @@ impl Daemon {
         let res = self.crawl(&spec);
         let finished = Utc::now();
         let site = site_of(url);
+        // A site that is down, or asked us to wait, is crawled again when
+        // its pause ends.
+        let mut paused = None;
         let (r, err) = match res {
             Ok(r) => (r, String::new()),
             Err(e) => {
+                if let crate::Error::HostBackoff(_, secs) = &e {
+                    paused = Some(Duration::from_secs(secs + 5));
+                }
                 log::warn!("crawl of {url} failed: {e}");
                 metrics::incr("daemon.crawl_errors");
                 (
@@ -932,12 +1121,13 @@ impl Daemon {
             found: r.found as i64,
             new_articles: r.new as i64,
             errors: r.errors as i64,
+            hits: r.hits.len() as i64,
             metrics: serde_json::json!({"url": url, "counters": delta, "error": err}),
         };
         if let Err(e) = self.store.record_crawl(&run) {
             log::error!("cannot record the crawl of {url}: {e}");
         }
-        if !self.settings.watch.is_empty() && err.is_empty() {
+        if !self.watch().is_empty() && err.is_empty() {
             self.profiles()
                 .record_crawl_matches(&site, r.hits.len() as u64);
         }
@@ -977,15 +1167,25 @@ impl Daemon {
             // A crawl that failed or found nothing (the network or the site
             // was down) is tried again soon, then less and less often.
             let failed = !err.is_empty() || r.found == 0;
+            if !failed && src.failures >= 3 {
+                log::info!("{url} is back after {} failed crawls", src.failures);
+            }
             src.failures = if failed { src.failures + 1 } else { 0 };
-            let wait = if failed {
-                retry_wait(src.failures).min(wait)
-            } else {
-                wait
+            // A site that did not answer may be down for minutes or
+            // weeks: tried again soon, then less and less often, up to
+            // `down_retry_max`, and never dropped. One that answered but
+            // had nothing new keeps within its usual interval.
+            let wait = match paused {
+                Some(p) => p,
+                None if !err.is_empty() => {
+                    retry_wait(src.failures).min(self.settings.down_retry_max)
+                }
+                None if failed => retry_wait(src.failures).min(wait),
+                None => wait,
             };
             // Zero intervals would crawl the site over and over; a pass
             // that left new links is followed by another soon.
-            let watching = !self.settings.watch.is_empty();
+            let watching = !self.watch().is_empty();
             let wait = if !failed
                 && follow_up(r.new, r.hits.len() as u64, r.backlog, watching)
                 && site_has_room(&site)
@@ -1065,7 +1265,7 @@ impl Daemon {
                 .count()
         };
         // A site whose last crawl found no watched article takes half.
-        let quiet = !self.settings.watch.is_empty() && spec.crawls > 0 && spec.last_hits == 0;
+        let quiet = !self.watch().is_empty() && spec.crawls > 0 && spec.last_hits == 0;
         let due = if quiet { due * 2 } else { due };
         let (_, sections) = fair_share(
             0,
@@ -1125,7 +1325,8 @@ impl Daemon {
         // Within the limit, the links worth most go first: likely
         // articles, likely matches of the watch rules, fresh; when
         // watching, those whose titles name a watched term before all.
-        let watch = &self.settings.watch;
+        let watch = self.watch();
+        let watch = &*watch;
         let profiles = &self.config.profiles;
         if fresh.len() > limit && !resumed {
             profiles.rank_links(&mut fresh, !watch.is_empty());
@@ -1139,6 +1340,21 @@ impl Daemon {
             lock(&self.pending).insert(spec.url.clone(), (now(), left));
         }
         let new_links = fresh.len();
+        // The better the site ranks, the sooner its links: up to
+        // PRODUCTIVE, half of it at a score of 5 (one watched match per
+        // crawl).
+        let score = self
+            .scores()
+            .get(&site_of(&spec.url))
+            .copied()
+            .unwrap_or(0.0);
+        let base = (crate::frontier::PRODUCTIVE as f64 * score / (score + 5.0)) as i64;
+        let published: HashMap<String, chrono::DateTime<Utc>> = src
+            .sitemap_entries
+            .iter()
+            .filter_map(|e| Some((e.url.clone(), e.published?)))
+            .collect();
+        src.link_priority = link_priority(watch, &fresh, base, &published);
         src.articles = fresh;
         src.download_articles();
         src.parse_articles();
@@ -1165,7 +1381,8 @@ impl Daemon {
     /// Stores the parsed articles of `src` and learns from them.
     fn keep_articles(&self, site: &str, src: &mut Source) -> CrawlResult {
         let learner = self.learner();
-        let watch = &self.settings.watch;
+        let watch = self.watch();
+        let watch = &*watch;
         let profiles = &self.config.profiles;
         let mut r = CrawlResult::default();
         for a in src.articles.iter_mut().filter(|a| a.is_parsed) {
@@ -1295,7 +1512,8 @@ impl Daemon {
             Ok(p) => p.install(|| work(&mut todo)),
             Err(_) => work(&mut todo),
         }
-        let watch = &self.settings.watch;
+        let watch = self.watch();
+        let watch = &*watch;
         for (i, mut a) in todo {
             let done = &mut reply.articles[i];
             if !a.is_parsed {
@@ -1688,6 +1906,41 @@ impl IntoResponse for ApiError {
 }
 
 /// A kept feed as the API shows it.
+fn interest_info(d: &Daemon, i: &crate::db::Interest) -> pb::Interest {
+    let (k, p) = crate::interests::expand(Some(d.store.as_ref() as &dyn crate::db::Store), i);
+    let label = if i.kind == "topic" {
+        crate::topics::vocabulary()
+            .into_iter()
+            .find(|t| t.code == i.value)
+            .map(|t| t.label)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    pb::Interest {
+        id: i.id,
+        kind: i.kind.clone(),
+        value: i.value.clone(),
+        label,
+        matches: k.into_iter().chain(p).collect(),
+        created_at: i.created_at.to_rfc3339(),
+    }
+}
+
+fn list_interests(d: &Daemon) -> Result<pb::ListInterestsReply> {
+    Ok(pb::ListInterestsReply {
+        interests: d.interests()?.iter().map(|i| interest_info(d, i)).collect(),
+    })
+}
+
+fn add_interest(d: &Daemon, q: &pb::AddInterestRequest) -> Result<pb::AddInterestReply> {
+    let (i, added) = d.add_interest(&q.kind, &q.value)?;
+    Ok(pb::AddInterestReply {
+        interest: Some(interest_info(d, &i)),
+        added,
+    })
+}
+
 fn feed_info(f: &crate::db::Feed) -> pb::FeedInfo {
     pb::FeedInfo {
         url: f.url.clone(),
@@ -1832,6 +2085,17 @@ pub fn router(daemon: Arc<Daemon>, local: bool) -> Router {
             removed: d.remove_feed(&q.url)?
         }
     ));
+    let r = rpc!(r, "ListInterests", |d, _q: pb::ListInterestsRequest| {
+        Ok(list_interests(d)?)
+    });
+    let r = rpc!(r, "AddInterest", |d, q: pb::AddInterestRequest| {
+        Ok(add_interest(d, &q)?)
+    });
+    let r = rpc!(r, "RemoveInterest", |d, q: pb::RemoveInterestRequest| Ok(
+        pb::RemoveInterestReply {
+            removed: d.remove_interest(q.id)?
+        }
+    ));
     let r = rpc!(r, "CrawlNow", |d, q: pb::CrawlNowRequest| Ok(
         pb::CrawlNowReply {
             queued: d.crawl_now(&q.url)
@@ -1962,6 +2226,39 @@ impl pb::newspaperd_server::Newspaperd for Service {
         self.blocking(move |d| d.add_feed(&q.url).map(|f| feed_info(&f)))
             .await
             .map(tonic::Response::new)
+    }
+
+    async fn list_interests(
+        &self,
+        _r: tonic::Request<pb::ListInterestsRequest>,
+    ) -> Reply<pb::ListInterestsReply> {
+        self.blocking(list_interests)
+            .await
+            .map(tonic::Response::new)
+    }
+
+    async fn add_interest(
+        &self,
+        r: tonic::Request<pb::AddInterestRequest>,
+    ) -> Reply<pb::AddInterestReply> {
+        let q = r.into_inner();
+        self.blocking(move |d| add_interest(d, &q))
+            .await
+            .map(tonic::Response::new)
+    }
+
+    async fn remove_interest(
+        &self,
+        r: tonic::Request<pb::RemoveInterestRequest>,
+    ) -> Reply<pb::RemoveInterestReply> {
+        let q = r.into_inner();
+        self.blocking(move |d| {
+            Ok(pb::RemoveInterestReply {
+                removed: d.remove_interest(q.id)?,
+            })
+        })
+        .await
+        .map(tonic::Response::new)
     }
 
     async fn remove_feed(
@@ -2525,6 +2822,29 @@ mod tests {
     }
 
     #[test]
+    fn a_site_down_for_weeks_is_kept_and_tried_less_often() {
+        // Feeds of a site that is down are never dropped; gone ones are.
+        assert!(!drop_feed(false, 500, true));
+        assert!(!drop_feed(true, 500, true));
+        assert!(drop_feed(false, 8, false));
+        assert!(drop_feed(true, 2, false));
+        // Retries spread out, up to the cap (a day by default).
+        let cap = Settings::default().down_retry_max;
+        let waits: Vec<u64> = (1..=20).map(|n| retry_wait(n).min(cap).as_secs()).collect();
+        assert_eq!(&waits[..4], &[60, 120, 240, 480]);
+        assert!(waits.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(*waits.last().unwrap(), 86400);
+        // Two weeks down: tried about two dozen times, not thousands.
+        let mut t = 0;
+        let mut tries = 0;
+        while t < 14 * 86400 {
+            tries += 1;
+            t += retry_wait(tries).min(cap).as_secs();
+        }
+        assert!(tries < 30, "{tries}");
+    }
+
+    #[test]
     fn feeds_found_while_crawling_are_read_on_their_own_schedule() {
         let dir = std::env::temp_dir().join(format!("np-feeds-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2778,7 +3098,7 @@ mod tests {
         assert_eq!(retry_wait(4), Duration::from_secs(480));
         assert_eq!(
             retry_wait(40),
-            Duration::from_secs(60 << 10),
+            Duration::from_secs(60 << 11),
             "capped, no overflow"
         );
     }

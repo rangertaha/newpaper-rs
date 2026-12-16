@@ -220,6 +220,15 @@ enum Cmd {
     },
     /// Forget what was learned (about one site, or everything).
     Forget { site: Option<String> },
+    /// How well the stored data is extracted: articles (fields filled and
+    /// sane), URLs (the share of links downloaded that were articles),
+    /// named entities (found in their articles' text) and topics (agreeing
+    /// with the URL's section). Measured on the database (--db).
+    #[cfg(feature = "db")]
+    Quality {
+        #[arg(long)]
+        json: bool,
+    },
     /// Serve the Model Context Protocol on standard input and output, for AI agents.
     Mcp,
     /// Have the server crawl a news site on a schedule (same as `daemon
@@ -231,6 +240,16 @@ enum Cmd {
     Daemon {
         #[command(subcommand)]
         cmd: DaemonCmd,
+    },
+    /// What the server watches for: keywords, regexes, IPTC Media Topics
+    /// and named entities. Matching links are downloaded first, matching
+    /// articles steer the crawl, and matching stories are notified.
+    #[cfg(feature = "client")]
+    Interests {
+        #[command(subcommand)]
+        cmd: Option<InterestCmd>,
+        #[arg(long)]
+        json: bool,
     },
     /// The servers of the configuration, and whether they answer.
     #[cfg(feature = "client")]
@@ -702,6 +721,17 @@ fn run(cli: Cli) -> Res<()> {
             tui::run(servers, start, source)
         }
         Some(Cmd::Feedback(a)) => feedback(&a, g, &profiles),
+        #[cfg(feature = "db")]
+        Some(Cmd::Quality { json }) => {
+            use newspaper::db::Store;
+            let r = store(g)?.quality()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            } else {
+                print!("{}", newspaper::quality::text(&r));
+            }
+            Ok(())
+        }
         Some(Cmd::Stats { site, prometheus }) => {
             stats(site.as_deref(), prometheus, &profiles);
             Ok(())
@@ -713,6 +743,8 @@ fn run(cli: Cli) -> Res<()> {
         Some(Cmd::Mcp) => mcp(g, &profiles),
         #[cfg(feature = "client")]
         Some(Cmd::Daemon { cmd }) => daemon_cmd(&client(g)?, cmd),
+        #[cfg(feature = "client")]
+        Some(Cmd::Interests { cmd, json }) => interests_cmd(&client(g)?, cmd, json),
         #[cfg(feature = "client")]
         Some(Cmd::Add(a)) => daemon_cmd(&client(g)?, DaemonCmd::Add(a)),
         #[cfg(feature = "client")]
@@ -1927,6 +1959,68 @@ fn discover(
         for l in &leads {
             let date = l.published.get(5..16).unwrap_or(&l.published);
             println!("{date:<11}  {:<24.24}  {}", l.publisher, l.title);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "client")]
+#[derive(Subcommand, Debug)]
+enum InterestCmd {
+    /// List them (the default).
+    List,
+    /// Watch for one more: `newsr interests add keyword climate`,
+    /// `add topic election`, `add entity "Volodymyr Zelensky"`,
+    /// `add regex "\bAI\b"`.
+    Add {
+        /// keyword, regex, topic (an IPTC code or label) or entity.
+        kind: String,
+        value: String,
+    },
+    /// Stop watching for one, by id.
+    Remove { id: i64 },
+}
+
+#[cfg(feature = "client")]
+fn interests_cmd(c: &newspaper::client::Client, cmd: Option<InterestCmd>, json: bool) -> Res<()> {
+    let show = |i: &newspaper::client::pb::Interest| {
+        let what = if i.label.is_empty() {
+            i.value.clone()
+        } else {
+            format!("{} ({})", i.label, i.value)
+        };
+        let more = if i.matches.len() > 1 {
+            format!("  [{} terms]", i.matches.len())
+        } else {
+            String::new()
+        };
+        println!("{:>4}  {:<8} {what}{more}", i.id, i.kind);
+    };
+    match cmd.unwrap_or(InterestCmd::List) {
+        InterestCmd::List => {
+            let list = c.interests()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                list.iter().for_each(show);
+            }
+        }
+        InterestCmd::Add { kind, value } => {
+            let (i, added) = c.add_interest(&kind, &value)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&i)?);
+            } else {
+                show(&i);
+                if !added {
+                    println!("(already watched)");
+                }
+            }
+        }
+        InterestCmd::Remove { id } => {
+            if !c.remove_interest(id)? {
+                return Err(format!("no interest {id}").into());
+            }
+            println!("removed {id}");
         }
     }
     Ok(())

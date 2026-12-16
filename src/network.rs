@@ -361,13 +361,19 @@ pub fn fetch(req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
     // under the tool's name) is in.
     let _slot = polite.then(|| hosts::slot(&host, config.max_per_site));
     if polite {
-        hosts::wait_turn(&host, config.host_delay)?;
+        hosts::wait_turn_jittered(&host, config.host_delay, config.host_delay_jitter)?;
     }
     let start = Instant::now();
     let mut res = fetcher.fetch(&req, config);
     let mut elapsed = start.elapsed();
-    if polite && let Ok(r) = &res {
-        hosts::answered(&host, r);
+    if polite {
+        match &res {
+            Ok(r) => hosts::answered(&host, r),
+            // No answer: not our own doing (a refused robots.txt rule,
+            // a private address) but the host or the way to it.
+            Err(Error::Http(_)) => hosts::unreachable(&host),
+            Err(_) => {}
+        }
     }
     // A 403 to a browser user agent is asked once more under the tool's own
     // name; if that gets in, the host keeps the name.
@@ -378,7 +384,7 @@ pub fn fetch(req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
         && hosts::first_name_try(&host)
     {
         hosts::set_named(&host, true);
-        hosts::wait_turn(&host, config.host_delay)?;
+        hosts::wait_turn_jittered(&host, config.host_delay, config.host_delay_jitter)?;
         let start = Instant::now();
         let again = fetcher.fetch(&req, config);
         elapsed = start.elapsed();
@@ -442,6 +448,13 @@ pub mod hosts {
     const BOT_CHECK_PAUSE: Duration = Duration::from_secs(600);
     const REFUSALS_PAUSE: Duration = Duration::from_secs(1800);
     const MAX_REFUSALS: u32 = 4;
+    /// Failures in a row (no answer, a timeout, a 500, 502 or 504) after
+    /// which a host is taken as down.
+    const DOWN_AFTER: u32 = 3;
+    /// First pause of a host that is down; it doubles while the host stays
+    /// down, up to `MAX_DOWN_PAUSE`.
+    const DOWN_PAUSE: Duration = Duration::from_secs(30);
+    const MAX_DOWN_PAUSE: Duration = Duration::from_secs(1800);
 
     #[derive(Debug)]
     struct Host {
@@ -456,6 +469,9 @@ pub mod hosts {
         name_tried: bool,
         /// When the last requests were sent, the oldest first.
         sent: std::collections::VecDeque<Instant>,
+        /// Requests in a row the host did not answer, or answered with a
+        /// server error.
+        down: u32,
     }
 
     /// Requests open per site, and a signal when one closes.
@@ -555,6 +571,7 @@ pub mod hosts {
             named: false,
             name_tried: false,
             sent: std::collections::VecDeque::new(),
+            down: 0,
         });
         f(h)
     }
@@ -590,6 +607,22 @@ pub mod hosts {
     /// Waits for the host's turn; an error if it is left alone for longer
     /// than a few seconds.
     pub fn wait_turn(host: &str, delay: Duration) -> Result<()> {
+        wait_turn_jittered(host, delay, 0.0)
+    }
+
+    /// `delay` drawn at random within `jitter` of it (a share, 0 to 1): the
+    /// same on average, never at a fixed beat.
+    pub(crate) fn jittered(delay: Duration, jitter: f64) -> Duration {
+        if jitter <= 0.0 || delay.is_zero() {
+            return delay;
+        }
+        let j = jitter.min(1.0);
+        delay.mul_f64(rand::random_range((1.0 - j)..=(1.0 + j)))
+    }
+
+    /// [`wait_turn`] with the wait after this request varying at random
+    /// by `jitter`.
+    pub fn wait_turn_jittered(host: &str, delay: Duration, jitter: f64) -> Result<()> {
         let now = Instant::now();
         let start = with(host, |h| {
             if let Some(u) = h.until {
@@ -599,7 +632,7 @@ pub mod hosts {
                 h.next = h.next.max(u);
             }
             let start = h.next.max(now);
-            h.next = start + delay.max(h.crawl_delay);
+            h.next = start + jittered(delay.max(h.crawl_delay), jitter);
             while h.sent.front().is_some_and(|&t| t + SENT_WINDOW < now) {
                 h.sent.pop_front();
             }
@@ -620,8 +653,52 @@ pub mod hosts {
         }
     }
 
+    /// The pause of a host failing `n` times in a row: none below
+    /// `DOWN_AFTER`, then 30 s, doubling up to 30 minutes.
+    pub(crate) fn down_pause(n: u32) -> Option<Duration> {
+        (n >= DOWN_AFTER).then(|| {
+            DOWN_PAUSE
+                .saturating_mul(1 << (n - DOWN_AFTER).min(10))
+                .min(MAX_DOWN_PAUSE)
+        })
+    }
+
+    /// Learns that the host did not answer (no connection, a timeout) or
+    /// answered with a server error: a host failing again and again is
+    /// down, and is left alone a while, longer each time, instead of
+    /// holding up downloads of other sites.
+    pub fn unreachable(host: &str) {
+        let now = Instant::now();
+        with(host, |h| {
+            h.down += 1;
+            if let Some(p) = down_pause(h.down) {
+                if h.down == DOWN_AFTER {
+                    log::warn!("{host} seems down; trying again in {}s", p.as_secs());
+                }
+                metrics::incr("fetch.host_down");
+                h.until = Some(h.until.map_or(now + p, |u| u.max(now + p)));
+            }
+        });
+    }
+
+    /// Whether the host is left alone now (down, or asked us to wait).
+    pub fn paused(host: &str) -> bool {
+        let now = Instant::now();
+        with(host, |h| h.until.is_some_and(|u| u > now + MAX_WAIT))
+    }
+
     /// Learns from the host's answer: refusals pause it.
     pub fn answered(host: &str, r: &FetchResponse) {
+        if matches!(r.status, 500 | 502 | 504 | 520..=524) {
+            unreachable(host);
+            return;
+        }
+        with(host, |h| {
+            if h.down >= DOWN_AFTER {
+                log::info!("{host} is back");
+            }
+            h.down = 0;
+        });
         let pause = match r.status {
             429 | 503 => Some(
                 retry_after(r)
@@ -934,6 +1011,51 @@ pub fn random_user_agent() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_between_requests_vary_around_the_delay() {
+        let d = Duration::from_millis(1000);
+        let w: Vec<Duration> = (0..200).map(|_| hosts::jittered(d, 0.5)).collect();
+        assert!(w.iter().all(|x| *x >= d / 2 && *x <= d * 3 / 2));
+        let mean = w.iter().sum::<Duration>() / 200;
+        assert!(mean > d * 4 / 5 && mean < d * 6 / 5, "{mean:?}");
+        assert!(w.iter().any(|x| *x != w[0]), "not fixed");
+        assert_eq!(hosts::jittered(d, 0.0), d);
+    }
+
+    #[test]
+    fn a_site_down_is_left_alone_longer_each_time() {
+        assert_eq!(hosts::down_pause(2), None);
+        assert_eq!(hosts::down_pause(3), Some(Duration::from_secs(30)));
+        assert_eq!(hosts::down_pause(4), Some(Duration::from_secs(60)));
+        assert_eq!(hosts::down_pause(40), Some(Duration::from_secs(1800)));
+        let host = "down.example";
+        for _ in 0..2 {
+            hosts::unreachable(host);
+        }
+        assert!(!hosts::paused(host));
+        let gateway = FetchResponse {
+            status: 502,
+            ..Default::default()
+        };
+        hosts::answered(host, &gateway);
+        assert!(hosts::paused(host));
+        assert!(matches!(
+            hosts::wait_turn(host, Duration::ZERO),
+            Err(Error::HostBackoff(_, s)) if s > 20
+        ));
+        // A host that answers again is no longer counted as failing.
+        let ok = FetchResponse {
+            status: 200,
+            ..Default::default()
+        };
+        hosts::answered("up.example", &ok);
+        hosts::unreachable("up.example");
+        hosts::answered("up.example", &ok);
+        hosts::unreachable("up.example");
+        hosts::unreachable("up.example");
+        assert!(!hosts::paused("up.example"));
+    }
 
     #[test]
     fn requests_to_one_site_stay_within_its_slots() {

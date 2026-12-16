@@ -62,6 +62,8 @@ section!(
         host_delay_ms: u64,
         /// Most requests open at once to one site; 0 for no limit.
         max_per_site: usize,
+        /// Random share of the wait between requests to one host (0 to 1).
+        host_delay_jitter: f64,
         verify_ssl: bool,
         honor_robots_txt: bool,
         allow_private_hosts: bool,
@@ -130,6 +132,14 @@ section!(
         max_interval: u64,
         /// Crawls running at once.
         workers: usize,
+        /// Downloads running at once across all sites (the URL frontier);
+        /// 0 turns the frontier off.
+        fetchers: usize,
+        /// Longest wait, in hours, between tries of a site or feed that is
+        /// down; it is never dropped.
+        down_retry_max_hours: u64,
+        /// Days extracted articles are kept (default 90); 0: for ever.
+        article_ttl_days: u64,
         /// Most articles downloaded per crawl.
         limit: u32,
         /// Minutes before a feed found while crawling is read again, and
@@ -557,6 +567,9 @@ impl ConfigFile {
         }
         if let Some(n) = h.max_per_site {
             config.max_per_site = n;
+        }
+        if let Some(j) = h.host_delay_jitter {
+            config.host_delay_jitter = j.clamp(0.0, 1.0);
         }
         if let Some(v) = h.honor_robots_txt {
             config.honor_robots_txt = v;
