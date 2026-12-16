@@ -11,6 +11,8 @@ use indexmap::IndexSet;
 use crate::dom::{Document, NodeId};
 use crate::parsers::{self, Match, attr_f64, attr_i64, gravity_score, py_float};
 use crate::text::StopWords;
+use regex::Regex;
+use std::sync::LazyLock;
 
 const BOTTOM_NEGATIVESCORE_NODES: f64 = 0.25;
 const BOOST_SCORE: f64 = 30.0;
@@ -297,11 +299,13 @@ impl<'a> BodyExtractor<'a> {
         let candidates = doc.nodes_at_level(doc.root_element(), level);
         let mut new = Document::parse("<html><body></body></html>");
         let body = new.body().expect("body");
+        let article: std::collections::HashSet<NodeId> = doc.ancestors(node).into_iter().collect();
         for n in candidates {
             let keep = n == node
                 || (doc.tag(n) == doc.tag(node)
                     && gravity_score(doc, n) > base * 0.3
-                    && !parsers::is_highlink_density(doc, n, Some(self.stopwords)));
+                    && !parsers::is_highlink_density(doc, n, Some(self.stopwords))
+                    && !in_boilerplate_branch(doc, n, &article));
             if keep {
                 let c = new.import(doc, n);
                 new.append_child(body, c);
@@ -309,6 +313,48 @@ impl<'a> BodyExtractor<'a> {
         }
         (new, body)
     }
+}
+
+/// Names of containers that hold what is not the article: comments, share
+/// and follow boxes, lists of other stories, the site's about box, hidden
+/// messages.
+static BOILERPLATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(^|[-_\s])(comments?|captcha|share|sharing|social|related|recent|more-stories|popular|trending|sidebar|widget|footer|about|bio|promo|newsletter|subscribe|hidden|hiddenbox|hide)([-_\s]|$)",
+    )
+    .unwrap()
+});
+
+/// True if the containers between `n` and the article's own branch (the
+/// ancestors of the top node, in `article`) are hidden or named like
+/// boilerplate. Containers that also hold the article do not count.
+fn in_boilerplate_branch(
+    doc: &Document,
+    n: NodeId,
+    article: &std::collections::HashSet<NodeId>,
+) -> bool {
+    let mut x = Some(n);
+    while let Some(e) = x {
+        if article.contains(&e) {
+            return false;
+        }
+        if doc.is_element(e) {
+            let named = ["id", "class"]
+                .iter()
+                .any(|a| doc.attr(e, a).is_some_and(|v| BOILERPLATE.is_match(v)));
+            let hidden = doc.attr(e, "hidden").is_some()
+                || doc.attr(e, "aria-hidden") == Some("true")
+                || doc.attr(e, "style").is_some_and(|s| {
+                    let s = s.to_ascii_lowercase().replace(' ', "");
+                    s.contains("display:none") || s.contains("visibility:hidden")
+                });
+            if named || hidden {
+                return true;
+            }
+        }
+        x = doc.parent(e);
+    }
+    false
 }
 
 /// True if the node is, or is inside, a block of reader comments: an `id`
@@ -383,6 +429,33 @@ fn highly_likely(doc: &Document, node: NodeId) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn companions_from_comment_share_and_related_boxes_are_left_out() {
+        let para = |t: &str| {
+            format!("<p>{} {}</p>", t, "and the people of the town said that it was the best day of the year for all of them ".repeat(3))
+        };
+        let html = format!(
+            r#"<html><body><div><div class="story">{a}{b}</div>
+            <div id="comment-captcha" class="hiddenBox"><div>{c}</div></div>
+            <div class="recent-inner"><div class="excerpt">{d}</div></div>
+            <div class="other"><div>{e}</div></div></div></body></html>"#,
+            a = para("First."),
+            b = para("Second."),
+            c = para("Captcha."),
+            d = para("Recent."),
+            e = para("Kept.")
+        );
+        let mut doc = Document::parse(&html);
+        let sw = StopWords::new("en").unwrap();
+        let r = BodyExtractor::new(&sw).extract(&mut doc);
+        let (new, body) = r.complemented.unwrap();
+        let text = new.text(body);
+        assert!(
+            !text.contains("Captcha.") && !text.contains("Recent."),
+            "{text}"
+        );
+    }
+
     #[test]
     fn marked_article_text_without_paragraphs_is_found() {
         let post = "The certification body has published documents about the new device, and many people have been wondering what it is and when it will be sold. ".repeat(4);
