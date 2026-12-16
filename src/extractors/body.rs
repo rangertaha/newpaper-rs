@@ -178,7 +178,7 @@ impl<'a> BodyExtractor<'a> {
             // post-body, many forums and older sites): the div holding them
             // is a candidate too.
             for d in doc.find_all(root, "div") {
-                if br_lines(doc, d) >= MIN_BR_LINES {
+                if br_lines(doc, d) >= MIN_BR_LINES || loose_words(doc, d) >= MIN_LOOSE_WORDS {
                     divs.insert(d);
                 }
             }
@@ -378,6 +378,28 @@ fn in_comments(doc: &Document, node: NodeId) -> bool {
     false
 }
 
+/// Words of prose directly in a div, outside paragraphs, that make it a
+/// body candidate (a post written as text with stray `<p />`s between).
+const MIN_LOOSE_WORDS: usize = 40;
+
+/// The words directly in `node`, in its text and inline markup, not in
+/// its paragraphs, other blocks or links (an archive's list of months is
+/// links, not prose).
+fn loose_words(doc: &Document, node: NodeId) -> usize {
+    doc.children(node)
+        .iter()
+        .map(|&c| {
+            if !doc.is_element(c) {
+                doc.text(c).split_whitespace().count()
+            } else if matches!(doc.tag(c), "b" | "i" | "em" | "strong" | "u" | "font") {
+                doc.text(c).split_whitespace().count()
+            } else {
+                0
+            }
+        })
+        .sum()
+}
+
 /// Lines of text separated by `<br>` that make a div a body candidate.
 const MIN_BR_LINES: usize = 4;
 
@@ -454,6 +476,35 @@ mod tests {
             !text.contains("Captcha.") && !text.contains("Recent."),
             "{text}"
         );
+    }
+
+    #[test]
+    fn prose_outside_paragraphs_is_found() {
+        let prose = "The third issue finally got out the door, probably the hardest we ever worked, and we hope readers enjoy the articles. ".repeat(3);
+        let html = format!(
+            r#"<html><body><div id="nav"><a href="/">Read Our Blog</a> <a href="/f">Give Feedback</a></div>
+            <div id="post"><h2>Issue</h2>{prose}<p />{prose}</div></body></html>"#
+        );
+        let mut doc = Document::parse(&html);
+        let sw = StopWords::new("en").unwrap();
+        let r = BodyExtractor::new(&sw).extract(&mut doc);
+        let (new, body) = r.complemented.unwrap();
+        let text = new.text(body);
+        assert!(text.contains("finally got out the door"), "{text}");
+        let months = r#"<a href="/2012/03">March</a> (1) "#.repeat(30);
+        let mut doc = Document::parse(&format!(
+            "<html><body><div>{months}</div><div>{}</div></body></html>",
+            "<p>The council met on Monday and agreed to fund the new library for the town.</p>"
+                .repeat(4)
+        ));
+        let divs = doc.find_all(doc.root(), "div");
+        assert!(
+            loose_words(&doc, divs[0]) < MIN_LOOSE_WORDS,
+            "links are not prose"
+        );
+        let r = BodyExtractor::new(&sw).extract(&mut doc);
+        let (new, body) = r.complemented.unwrap();
+        assert!(new.text(body).contains("council"));
     }
 
     #[test]
