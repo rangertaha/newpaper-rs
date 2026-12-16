@@ -83,6 +83,11 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- Sections of a site are taken only from its own registrable domain
+  (`bbc.co.uk` is not `bbc.com`), and not from service subdomains (shops,
+  subscriptions, accounts, lotteries, jobs, help...) or other languages'
+  editions (`fr.`, `arabic.`...).
+
 - Images are no longer downloaded by default, only kept as URLs; the top
   image comes from the page's metadata (`og:image` and similar).
   `fetch_images = true` or `--fetch-images` downloads them to choose the

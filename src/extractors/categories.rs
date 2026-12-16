@@ -197,12 +197,110 @@ fn is_valid_link(url: &str, source_domain: &str, source_url: &str) -> Option<Can
     (chunks.len() == 1 && n > 1 && n < 20).then_some(c)
 }
 
+/// Subdomains of services, not news: shops, subscriptions, accounts,
+/// lotteries, jobs, help, ads... Seen costing crawls requests for nothing.
+const SERVICE_SUBDOMAINS: &[&str] = &[
+    "abo",
+    "abonnement",
+    "abonnements",
+    "account",
+    "accounts",
+    "ads",
+    "advertising",
+    "akademie",
+    "api",
+    "boutique",
+    "careers",
+    "cdn",
+    "checkout",
+    "commercial",
+    "coupons",
+    "deals",
+    "doc",
+    "docs",
+    "events",
+    "gem",
+    "gluecksspirale",
+    "gruppenkonto",
+    "gutscheine",
+    "help",
+    "hotels",
+    "id",
+    "jeux",
+    "jobs",
+    "kaufradar",
+    "learning",
+    "liberties",
+    "login",
+    "lotto",
+    "membership",
+    "myaccount",
+    "newsletter",
+    "newsletters",
+    "partner",
+    "partners",
+    "podcasts",
+    "reisewelt",
+    "sat",
+    "secure",
+    "shop",
+    "signin",
+    "sportdaten",
+    "static",
+    "store",
+    "streaming-guide",
+    "studies",
+    "subscribe",
+    "subscription",
+    "subscriptions",
+    "support",
+    "training",
+    "trust",
+    "usadvertising",
+    "webapi",
+    "workwithus",
+];
+
+/// Subdomains of editions in other languages.
+const LANGUAGE_SUBDOMAINS: &[&str] = &[
+    "arabic",
+    "balkans",
+    "chinese",
+    "deutsch",
+    "espanol",
+    "farsi",
+    "francais",
+    "mundo",
+    "parsi",
+    "persian",
+    "portugues",
+    "russian",
+    "turkce",
+    "ukrainian",
+    "urdu",
+];
+
+/// True if a section on this subdomain may be news of the same site: not a
+/// service, not another language's edition (`fr.`, `arabic.`).
+fn news_subdomain(sub: &str) -> bool {
+    let sub = sub.to_ascii_lowercase();
+    sub.split('.').all(|w| {
+        w.is_empty()
+            || w == "www"
+            || !(SERVICE_SUBDOMAINS.contains(&w)
+                || LANGUAGE_SUBDOMAINS.contains(&w)
+                || (w.len() == 2 && w.chars().all(|c| c.is_ascii_alphabetic())))
+    })
+}
+
 fn no_stopwords(c: &Candidate) -> bool {
     let path = c.path.to_lowercase();
     let sub = c.tld.subdomain.to_lowercase();
-    path.split('/')
-        .chain(sub.split('.'))
-        .all(|w| !URL_STOPWORDS.contains(&w))
+    news_subdomain(&sub)
+        && path
+            .split('/')
+            .chain(sub.split('.'))
+            .all(|w| !URL_STOPWORDS.contains(&w))
 }
 
 /// Absolute links to the same site that appear as strings in the page's
@@ -238,6 +336,12 @@ fn join(scheme: &str, domain: &str, path: &str) -> String {
 }
 
 /// The category URLs of the site at `source_url`, sorted.
+/// True if the link is on the source's registrable domain: `bbc.co.uk` is
+/// not `bbc.com`.
+fn same_site(c: &Candidate, source: &urls::DomainParts) -> bool {
+    c.tld.suffix.is_empty() || c.tld.suffix.eq_ignore_ascii_case(&source.suffix)
+}
+
 pub fn extract(source_url: &str, doc: &Document) -> Vec<String> {
     let source_tld = urls::tld_extract(source_url);
     let links: BTreeSet<String> = parsers::tags(doc, doc.root(), "a")
@@ -247,6 +351,7 @@ pub fn extract(source_url: &str, doc: &Document) -> Vec<String> {
     let mut valid: BTreeSet<String> = BTreeSet::new();
     for link in &links {
         if let Some(mut c) = is_valid_link(link, &source_tld.domain, source_url)
+            && same_site(&c, &source_tld)
             && no_stopwords(&c)
         {
             if c.scheme.is_empty() {
@@ -259,6 +364,7 @@ pub fn extract(source_url: &str, doc: &Document) -> Vec<String> {
     if valid.is_empty() {
         for link in other_links(doc, &source_tld.domain) {
             if let Some(c) = is_valid_link(&link, &source_tld.domain, source_url)
+                && same_site(&c, &source_tld)
                 && no_stopwords(&c)
             {
                 valid.insert(join(&c.scheme, &c.domain, &c.path));
@@ -278,6 +384,38 @@ pub fn extract(source_url: &str, doc: &Document) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_news_sections_of_the_same_site() {
+        let doc = Document::parse(
+            r#"<html><body>
+            <a href="https://www.spiegel.de/politik/">Politik</a>
+            <a href="https://lotto.spiegel.de/">Lotto</a>
+            <a href="https://abo.spiegel.de/">Abo</a>
+            <a href="https://gutscheine.spiegel.de/">Gutscheine</a>
+            <a href="https://fr.spiegel.de/">FR</a>
+            <a href="https://arabic.spiegel.de/">Arabic</a>
+            <a href="https://www.spiegel.co.uk/news">UK</a>
+            <a href="https://wirtschaft.spiegel.de/">Wirtschaft</a>
+            </body></html>"#,
+        );
+        let got = extract("https://www.spiegel.de/", &doc);
+        assert!(got.iter().any(|u| u.contains("/politik")), "{got:?}");
+        assert!(
+            got.iter().any(|u| u.contains("wirtschaft.spiegel.de")),
+            "{got:?}"
+        );
+        for bad in [
+            "lotto.",
+            "abo.",
+            "gutscheine.",
+            "fr.spiegel",
+            "arabic.",
+            "spiegel.co.uk",
+        ] {
+            assert!(!got.iter().any(|u| u.contains(bad)), "{bad} in {got:?}");
+        }
+    }
 
     #[test]
     fn relative_paths_get_their_slash() {
