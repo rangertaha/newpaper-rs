@@ -116,6 +116,10 @@ fn title_rank(watch: &crate::watch::Watch, title: &str) -> u8 {
 }
 /// Feeds read at a time by the feed reader.
 const FEEDS_PER_ROUND: u64 = 16;
+/// New items a feed read downloads: the feed is read again soon, and its
+/// newest items come first, so the rest are older stories. Without a cap a
+/// feed of a thousand items took a site's whole share of requests.
+const FEED_ITEMS_PER_READ: usize = 10;
 /// Most feeds found on article pages that are kept per crawl; they are
 /// checked by their first read.
 const MAX_LINKED_FEEDS: usize = 10;
@@ -710,16 +714,21 @@ impl Daemon {
             if !seen.insert(url.clone()) || !crate::urls::valid_url(&url) {
                 continue;
             }
-            if self.store.get_by_url(&url)?.is_some() {
+            // Videos, galleries and podcasts are not articles.
+            if crate::feedback::media_link(&url) || self.store.get_by_url(&url)?.is_some() {
                 continue;
             }
             if let Some(a) = src.new_article(&url, &f.url, &i.title) {
                 fresh.push(a);
             }
-            if fresh.len() >= self.settings.limit as usize {
-                break;
-            }
         }
+        // The newest first; when watching, those whose titles name a
+        // watched term before them all.
+        let watch = &self.settings.watch;
+        if !watch.is_empty() {
+            fresh.sort_by_key(|a| title_rank(watch, &a.title));
+        }
+        fresh.truncate(FEED_ITEMS_PER_READ.min(self.settings.limit.max(1) as usize));
         if fresh.is_empty() {
             return Ok(CrawlResult {
                 found,
@@ -2223,6 +2232,63 @@ mod tests {
             }
         });
         base
+    }
+
+    #[test]
+    fn a_feed_read_downloads_a_few_items_and_no_videos() {
+        let dir = std::env::temp_dir().join(format!("np-feedcap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let slug = |i: usize| format!("/feedtest/2024/05/01/story-number-{i}-of-the-week.html");
+        let links: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new((0..25).map(slug).collect()));
+        let base = site(Arc::clone(&links));
+        let settings = Settings {
+            db: dir.join("a.db"),
+            state: dir.join("sources.json"),
+            ..Default::default()
+        };
+        let mut c = Config::default();
+        c.profiles = Profiles::new();
+        c.allow_private_hosts = true;
+        let d = Daemon::new(settings, c).unwrap();
+        let mut items: Vec<crate::feeds::Item> = (0..25)
+            .map(|i| crate::feeds::Item {
+                url: format!("{base}{}", slug(i)),
+                title: format!("Story {i}"),
+                published: None,
+            })
+            .collect();
+        items.extend((0..3).map(|i| crate::feeds::Item {
+            url: format!("{base}/video/2024/05/01/clip-{i}"),
+            title: format!("Clip {i}"),
+            published: None,
+        }));
+        let feed = crate::db::Feed {
+            id: 0,
+            url: format!("{base}/rss.xml"),
+            site: site_of(&base),
+            kind: "rss".into(),
+            title: String::new(),
+            found_on: base.clone(),
+            added_at: Utc::now(),
+            last_read: None,
+            next_read: 0,
+            interval: 300,
+            etag: String::new(),
+            last_modified: String::new(),
+            last_status: 0,
+            last_items: 0,
+            last_new: 0,
+            new_total: 0,
+            reads: 0,
+            failures: 0,
+            disabled: false,
+            last_error: String::new(),
+        };
+        let r = d.read_items(&feed, items).unwrap();
+        assert_eq!(r.found, 28);
+        assert!(r.new as usize <= FEED_ITEMS_PER_READ, "{r:?}");
+        assert!(r.new > 0, "{r:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
