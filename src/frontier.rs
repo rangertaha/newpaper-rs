@@ -44,6 +44,8 @@ struct Job {
     site: String,
     priority: i64,
     seq: u64,
+    /// When it was queued: its time waiting is traced.
+    queued: std::time::SystemTime,
     config: Arc<Config>,
     index: usize,
     reply: mpsc::Sender<(usize, Option<FetchResponse>)>,
@@ -125,6 +127,7 @@ impl Frontier {
                     url: url.clone(),
                     priority: *priority,
                     seq,
+                    queued: std::time::SystemTime::now(),
                     config: Arc::clone(&config),
                     index,
                     reply: tx.clone(),
@@ -185,6 +188,13 @@ impl Frontier {
     fn run(&self) {
         loop {
             let job = self.take();
+            crate::spans::span(
+                &job.url,
+                "queue_wait",
+                job.queued,
+                std::time::SystemTime::now(),
+                &[],
+            );
             let r = match network::fetch(&FetchRequest::get(&job.url), &job.config) {
                 Ok(r) => Some(r),
                 Err(e) => {
@@ -215,6 +225,7 @@ mod tests {
             site: site_of(url),
             priority,
             seq,
+            queued: std::time::SystemTime::now(),
             config: Arc::new(c.clone()),
             index: 0,
             reply: tx.clone(),

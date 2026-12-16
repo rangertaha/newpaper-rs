@@ -56,6 +56,7 @@ pub mod selector;
 pub mod sitemap;
 pub mod sites;
 pub mod source;
+pub mod spans;
 pub mod text;
 pub mod urls;
 pub mod watch;
