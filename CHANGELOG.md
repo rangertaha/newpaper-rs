@@ -26,6 +26,7 @@ All notable changes to this project are kept here. The format follows
 - Two-word phrases that the text also writes in lower case ("Roll Call", "House Clerk") are no longer people; "U.S. House" and the like are organizations; capitalized datelines ("LONDON") are written as names.
 
 ### Changed
+- The load governor no longer halves or pauses under load: each reading moves the share part of the way to what the free memory and load allow, so work shrinks with a busy machine and grows into a quiet one, never below one of each. Inside a memory-limited cgroup (systemd MemoryMax), the cgroup's limit is the memory it counts. New gauge `load.average`.
 - With thousands of sites, memory stays bounded: a site's follow-up pass keeps its 60 best links, expired ones are dropped, and the sources file is written compactly.
 - Help and error messages of `rnews` and `newspaperd` fit 80 columns.
 - Notifications are off unless `[notifications] enabled = true`, as the configuration template already said.

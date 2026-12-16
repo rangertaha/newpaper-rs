@@ -1,16 +1,15 @@
-//! The service's own brake: how much work it takes on, from the machine's
+//! The service's own throttle: how much of the machine it uses, from the
 //! free memory and load, read every two seconds.
 //!
 //! A share multiplies the configured crawl workers, fetchers and feed
-//! readers. Under pressure (memory under the floor, or load over the
-//! limit) it halves at each reading, down to one of each; healthy, it grows
-//! back by 0.1 a reading; with room to spare and work waiting, it grows
-//! past 1, up to `max_scale`, and drifts back to 1 when the room goes.
-//! Under half the floor new work pauses until memory is back over it.
-//! Work already running always finishes.
+//! readers. It tracks the headroom instead of backing off: each reading
+//! moves it part of the way to the share that would bring free memory to
+//! twice the floor and the load to three quarters of the limit, so it
+//! shrinks in step with a busy machine and grows into a quiet one (past 1,
+//! up to `max_scale`, when work is waiting). Work never stops: at least one
+//! of each keeps going, and work already running always finishes.
 //!
 //! Without [`start`] the share stays 1: nothing is held back.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -65,7 +64,8 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static WAITING: AtomicBool = AtomicBool::new(false);
 
 const EVERY: Duration = Duration::from_secs(2);
-const STEP: f64 = 0.1;
+/// How far each reading moves the share toward its target.
+const GAIN: f64 = 0.5;
 /// The least share: one of each, whatever their number.
 const MIN_SHARE: f64 = 0.01;
 
@@ -110,12 +110,32 @@ fn read() -> Option<Reading> {
         .ok()
         .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse().ok()))
         .unwrap_or(0.0);
+    let (mut available, mut total) = (kb("MemAvailable:")?, kb("MemTotal:")?);
+    // Inside a memory-limited cgroup (a systemd scope with MemoryMax), its
+    // limit is the memory there is.
+    if let Some((max, current)) = cgroup_memory() {
+        total = total.min(max);
+        available = available.min(max.saturating_sub(current));
+    }
     Some(Reading {
-        available: kb("MemAvailable:")?,
-        total: kb("MemTotal:")?,
+        available,
+        total,
         load,
         cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
     })
+}
+
+/// The limit and use of this process's cgroup (v2), when it has a limit.
+fn cgroup_memory() -> Option<(u64, u64)> {
+    let cg = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let path = cg.lines().find_map(|l| l.strip_prefix("0::"))?;
+    let dir = format!("/sys/fs/cgroup{path}");
+    let num = |f: &str| {
+        std::fs::read_to_string(format!("{dir}/{f}"))
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+    };
+    Some((num("memory.max")?, num("memory.current")?))
 }
 
 /// The memory floor in bytes, if any.
@@ -132,43 +152,33 @@ pub fn step(r: Reading) {
     let waiting = WAITING.swap(false, Ordering::SeqCst);
     let mut s = state();
     next(&mut s, r, waiting);
-    crate::metrics::set_gauge("load.share", if s.paused { 0.0 } else { s.share });
+    crate::metrics::set_gauge("load.share", s.share);
+    crate::metrics::set_gauge("load.average", r.load);
     crate::metrics::set_gauge("memory.available_bytes", r.available as f64);
 }
 
-/// The share and pause after a reading.
+/// The share after a reading: part of the way to the share the headroom
+/// allows.
 fn next(s: &mut State, r: Reading, waiting: bool) {
     let l = s.limits;
-    let floor = floor(&l, r.total);
-    let limit = (l.max_load_per_core >= 0.0).then_some(l.max_load_per_core * r.cores as f64);
-    let low = floor.is_some_and(|f| r.available < f);
-    if s.paused {
-        if !low {
-            s.paused = false;
-            log::info!("memory is back: work goes on");
-        }
-    } else if floor.is_some_and(|f| r.available < f / 2) {
-        s.paused = true;
-        crate::metrics::incr("load.pauses");
-        log::warn!(
-            "{} MB of memory left: no new work until it is back over the floor",
-            r.available >> 20
-        );
-    }
-    let pressure = low || limit.is_some_and(|m| r.load > m);
-    let room =
-        floor.is_none_or(|f| r.available >= 2 * f) && limit.is_none_or(|m| r.load < 0.75 * m);
-    s.share = if pressure {
-        (s.share / 2.0).max(MIN_SHARE)
-    } else if s.share < 1.0 {
-        (s.share + STEP).min(1.0)
-    } else if room && waiting {
-        (s.share + STEP).min(l.max_scale.max(1.0))
-    } else if !room {
-        (s.share - STEP).max(1.0)
-    } else {
-        s.share
+    // How much more (above 1) or less (below 1) the machine can take.
+    let mem = floor(&l, r.total).map(|f| r.available as f64 / (2 * f).max(1) as f64);
+    let load = (l.max_load_per_core >= 0.0)
+        .then(|| 0.75 * l.max_load_per_core * r.cores as f64 / r.load.max(0.05));
+    let room = match (mem, load) {
+        (Some(m), Some(c)) => m.min(c),
+        (Some(m), None) => m,
+        (None, Some(c)) => c,
+        (None, None) => f64::INFINITY,
     };
+    let mut target = s.share * room.min(4.0);
+    if !waiting {
+        // Nothing waits for a slot: no reason to grow.
+        target = target.min(s.share.max(1.0));
+    }
+    let target = target.clamp(MIN_SHARE, l.max_scale.max(1.0));
+    s.share += GAIN * (target - s.share);
+    s.paused = false;
 }
 
 /// How many of `configured` workers may take new work now: 0 while
@@ -237,35 +247,28 @@ mod tests {
             next(&mut s, r, waiting);
             slots_of(&s, 16)
         };
-        // Floor: 1.6 GB (a tenth of 16 GB); load limit 6.
+        // Floor 1.6 GB (a tenth of 16 GB), load limit 6: at 3.2 GB free and
+        // a load of 4.5 the machine is just right.
         assert_eq!(step(at(8 * GB, 1.0), false), 16);
-        // Pressure halves it at each reading, down to one.
-        assert_eq!(step(at(GB + GB / 2, 1.0), false), 8);
-        assert_eq!(step(at(8 * GB, 7.0), false), 4);
-        let mut n = 0;
-        for _ in 0..20 {
+        // A busy machine: the share shrinks in step, it doesn't stop.
+        let mut n = 16;
+        for _ in 0..10 {
             n = step(at(8 * GB, 9.0), false);
         }
-        assert_eq!(n, 1);
-        // Healthy: back by a tenth a reading.
-        for _ in 0..12 {
-            n = step(at(8 * GB, 1.0), false);
+        assert!((1..16).contains(&n), "{n}");
+        // Low memory: down toward one of each, never none.
+        for _ in 0..30 {
+            n = step(at(GB / 2, 9.0), false);
         }
-        assert_eq!(n, 16);
-        // Work waiting with room: past 1, up to max_scale.
-        for _ in 0..50 {
-            n = step(at(8 * GB, 1.0), true);
+        assert!((1..=2).contains(&n), "{n}");
+        // Quiet again, work waiting: grows past the configured count.
+        for _ in 0..40 {
+            n = step(at(12 * GB, 0.5), true);
         }
         assert_eq!(n, 64);
-        // Room gone (load over three quarters of the limit): back to 1.
-        for _ in 0..40 {
-            n = step(at(8 * GB, 5.0), false);
-        }
-        assert_eq!(n, 16);
-        // Under half the floor: paused until over the floor.
-        assert_eq!(step(at(GB / 2, 1.0), false), 0);
-        assert_eq!(step(at(GB + GB / 4, 1.0), false), 0);
-        assert!(step(at(4 * GB, 1.0), false) >= 1);
+        // At the limit's three quarters with nothing waiting: it holds.
+        let held = step(at(12 * GB, 4.5), false);
+        assert!((32..=64).contains(&held), "{held}");
         // No floor, no load limit: never held back.
         let mut s = State {
             limits: Limits {
