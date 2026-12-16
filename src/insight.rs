@@ -281,7 +281,13 @@ pub fn entities(a: &Article) -> Vec<Found> {
         .map(|n| (n.clone(), byline_is_org(n, &publisher)))
         .collect();
     if authors.is_empty() {
-        authors = ld_authors(&ld);
+        authors = ld_authors(&ld)
+            .into_iter()
+            .map(|(n, org)| {
+                let org = org || byline_is_org(&n, &publisher);
+                (n, org)
+            })
+            .collect();
     }
     for (name, org) in authors {
         let name = if org { name } else { clean_byline(&name) };
@@ -323,7 +329,17 @@ pub fn entities(a: &Article) -> Vec<Found> {
     } else {
         &a.meta_lang
     };
+    // A name of the text that is an organization's byline or the
+    // publisher ("Straits Times") counts for it, whatever type the text
+    // gave it.
     for f in text_entities(&format!("{}.\n{}", a.title, a.text), lang) {
+        let k = masthead_key(&f.name);
+        if let Some(o) = out.iter_mut().find(|o| {
+            o.entity_type == entity_type::ORG && o.role.is_some() && masthead_key(&o.name) == k
+        }) {
+            o.count += f.count;
+            continue;
+        }
         push(&mut out, f);
     }
     out
@@ -462,9 +478,51 @@ pub fn byline_is_org(name: &str, publisher: &str) -> bool {
         "redaction",
         "rédaction",
         "redaktion",
+        "redação",
+        "redacao",
+        "redacția",
+        "redactia",
+        "redazione",
+        "redacción",
+        "redaccion",
+        "redactie",
+        "redakcja",
+        "redakce",
+        "редакция",
+        "σύνταξη",
+        "agência",
+        "agencia",
+    ];
+    /// Words of a newspaper's name ("The Straits Times", "DER SPIEGEL",
+    /// "Fox News Digital").
+    const MASTHEAD: &[&str] = &[
+        "times",
+        "post",
+        "journal",
+        "gazette",
+        "herald",
+        "tribune",
+        "telegraph",
+        "chronicle",
+        "spiegel",
+        "digital",
+        "daily",
+        "observer",
+        "magazine",
+        "radio",
+        "tv",
+        "television",
+        "broadcasting",
+        "zeitung",
+        "monde",
+        "online",
+        "news",
     ];
     let n = format!("{} ", name.trim().to_lowercase());
-    if !publisher.is_empty() && entity_key(name) == entity_key(publisher) {
+    if !publisher.is_empty() && masthead_key(name) == masthead_key(publisher) {
+        return true;
+    }
+    if entity_key(name).split(' ').any(|w| MASTHEAD.contains(&w)) {
         return true;
     }
     let bare = name.trim();
@@ -476,6 +534,20 @@ pub fn byline_is_org(name: &str, publisher: &str) -> bool {
             || n.contains(&format!(" {o}"))
             || (o.ends_with(' ') && n.contains(&format!(" {}", o.trim())))
     })
+}
+
+/// A name compared with a publisher's: its key without a leading article
+/// ("The Straits Times" and "Straits Times", "Le Monde" and "Monde").
+pub fn masthead_key(name: &str) -> String {
+    let k = entity_key(name);
+    for a in [
+        "the", "der", "die", "das", "le", "la", "les", "el", "il", "lo", "de",
+    ] {
+        if let Some(rest) = k.strip_prefix(a).and_then(|r| r.strip_prefix(' ')) {
+            return rest.to_string();
+        }
+    }
+    k
 }
 
 /// A person's byline without "By", roles or places ("By Jane Doe, Paris
@@ -698,6 +770,18 @@ const ORG_WORDS: &[&str] = &[
     "broadcasting",
     "television",
     "radio",
+    "digital",
+    "tv",
+    "daily",
+    "weekly",
+    "observer",
+    "chronicle",
+    "reuters",
+    "spiegel",
+    "zeitung",
+    "monde",
+    "pais",
+    "euronews",
 ];
 
 /// Short forms written for a country, read as its name.
@@ -709,13 +793,95 @@ const COUNTRY_FORMS: &[(&str, &str)] = &[
     ("uk", "United Kingdom"),
     ("u.k", "United Kingdom"),
     ("uae", "United Arab Emirates"),
+    ("estados unidos", "United States"),
+    ("états-unis", "United States"),
+    ("etats-unis", "United States"),
+    ("stati uniti", "United States"),
+    ("vereinigte staaten", "United States"),
+    ("reino unido", "United Kingdom"),
+    ("royaume-uni", "United Kingdom"),
 ];
 
 /// Upper-case words that name no organization.
 const NOT_ORGS: &[&str] = &[
-    "ai", "ceo", "cfo", "coo", "cto", "gdp", "tv", "pm", "am", "ev", "evs", "ipo", "faq", "usd",
-    "eur", "ok", "dna", "rna", "hiv", "aids", "covid", "lgbt", "lgbtq", "diy", "vip", "mvp", "ufc",
-    "pdf", "app", "apps", "gps", "led", "suv", "rpm", "mph", "kph", "phd", "llm", "api", "it",
+    "ai",
+    "ceo",
+    "cfo",
+    "coo",
+    "cto",
+    "gdp",
+    "tv",
+    "pm",
+    "am",
+    "ev",
+    "evs",
+    "ipo",
+    "faq",
+    "usd",
+    "eur",
+    "ok",
+    "dna",
+    "rna",
+    "hiv",
+    "aids",
+    "covid",
+    "lgbt",
+    "lgbtq",
+    "diy",
+    "vip",
+    "mvp",
+    "ufc",
+    "pdf",
+    "app",
+    "apps",
+    "gps",
+    "led",
+    "suv",
+    "rpm",
+    "mph",
+    "kph",
+    "phd",
+    "llm",
+    "api",
+    "it",
+    "live",
+    "mega",
+    "video",
+    "watch",
+    "update",
+    "breaking",
+    "news",
+    "opinion",
+    "photos",
+    "exclusive",
+    "read",
+    "more",
+    "new",
+    "top",
+    "best",
+    "free",
+    "sale",
+    "plus",
+];
+
+/// Words that end a name when they trail it ("Red Star LIVE").
+const TRAILING: &[&str] = &[
+    "live",
+    "video",
+    "videos",
+    "update",
+    "updates",
+    "breaking",
+    "exclusive",
+    "photos",
+    "watch",
+];
+
+/// Determiners that start a new name inside a run of capitalized words
+/// ("Νότιας Κορέας Η Σύνοδος Κορυφής", "AAA That").
+const SPLITTERS: &[&str] = &[
+    "the", "that", "this", "these", "those", "our", "their", "his", "her", "its", "ο", "η", "οι",
+    "το", "τα", "του", "της", "των", "τον", "την", "στο", "στη", "στην", "στον", "στα",
 ];
 
 const ORG_NAMES: &[&str] = &[
@@ -787,7 +953,135 @@ const ORG_NAMES: &[&str] = &[
     "kremlin",
 ];
 
+/// Words that make a phrase boilerplate, not a name ("Getty Images",
+/// "Independent Membership").
+const BOILERPLATE: &[&str] = &[
+    "membership",
+    "subscription",
+    "subscriptions",
+    "subscriber",
+    "subscribers",
+    "newsletter",
+    "newsletters",
+    "images",
+    "photo",
+    "photos",
+    "photograph",
+    "getty",
+    "shutterstock",
+    "cookie",
+    "cookies",
+    "advertisement",
+    "sponsored",
+    "copyright",
+    "login",
+    "logoff",
+    "logout",
+    "podcast",
+    "podcasts",
+    "konto",
+    "account",
+    "abo",
+    "abonnement",
+    "anmelden",
+    "abonnieren",
+];
+
+/// Leading words never part of a name: determiners and calls to action
+/// ("The Olympic Games", "Get ST app").
+const LEADING: &[&str] = &[
+    "the",
+    "a",
+    "an",
+    "by",
+    "get",
+    "read",
+    "watch",
+    "listen",
+    "subscribe",
+    "sign",
+    "follow",
+    "download",
+    "click",
+    "share",
+    "join",
+    "register",
+    "login",
+    "logoff",
+    "logout",
+    "log",
+    "more",
+    "see",
+    "view",
+    "explore",
+    "advertisement",
+];
+
+/// Cue words kept as names on their own.
+const LONE_NAMES: &[&str] = &["congress", "parliament", "senate", "reuters", "euronews"];
+
+/// First words of place names ("Los Angeles", "Sri Lanka").
+const PLACE_PREFIXES: &[&str] = &[
+    "los", "las", "san", "santa", "são", "sao", "port", "fort", "cape", "rio", "puerto", "costa",
+    "sri", "hong", "tel", "abu", "kuala", "buenos", "saudi",
+];
+
+/// Last words of place names ("Red Sea", "Gaza City").
+const PLACE_WORDS: &[&str] = &[
+    "sea",
+    "ocean",
+    "river",
+    "island",
+    "islands",
+    "valley",
+    "mountains",
+    "lake",
+    "bay",
+    "coast",
+    "gulf",
+    "strait",
+    "peninsula",
+    "city",
+    "county",
+    "province",
+    "region",
+    "republic",
+    "kingdom",
+    "street",
+    "avenue",
+    "square",
+    "airport",
+    "states",
+];
+
+/// Compass words: a place when they lead ("East Timor") or follow
+/// middle, far or near ("Middle East"), not after a first name
+/// ("Kanye West").
+const COMPASS: &[&str] = &["east", "west", "north", "south"];
+
+/// Single words that are events: holidays and summits.
+const EVENT_NAMES: &[&str] = &[
+    "christmas",
+    "easter",
+    "ramadan",
+    "eid",
+    "thanksgiving",
+    "hanukkah",
+    "diwali",
+    "carnival",
+    "cop28",
+    "cop29",
+    "cop30",
+    "cop31",
+    "g7",
+    "g20",
+];
+
 const EVENT_WORDS: &[&str] = &[
+    "year",
+    "gala",
+    "fair",
+    "biennale",
     "olympics",
     "olympic",
     "games",
@@ -991,8 +1285,22 @@ fn spans(text: &str) -> Vec<Span> {
             !c.is_alphanumeric() && c != '&' && c != '.' && c != '\'' && c != '\u{2019}'
         });
         let w = w.trim_end_matches('.').trim_start_matches('\'');
-        let ends =
-            raw.ends_with(['.', '!', '?', ':', ';', ',', ')', '"', '\u{201d}']) && !is_initial(raw);
+        // A possessive ends the name: "Donald Trump's G20 plan".
+        let possessive = ["'s", "\u{2019}s", "'S", "\u{2019}S"]
+            .iter()
+            .find_map(|p| w.strip_suffix(p))
+            .filter(|b| b.chars().any(char::is_alphabetic));
+        // "Nuggets' Jokic": a plural's possessive ends it too.
+        let possessive = possessive.or_else(|| {
+            ["s'", "s\u{2019}"]
+                .iter()
+                .any(|p| w.ends_with(p))
+                .then(|| &w[..w.len() - w.chars().last().map_or(0, char::len_utf8)])
+        });
+        let w = possessive.unwrap_or(w);
+        let ends = possessive.is_some()
+            || (raw.ends_with(['.', '!', '?', ':', ';', ',', ')', '"', '\u{201d}'])
+                && !is_initial(raw));
         let ends_sentence =
             raw.ends_with(['.', '!', '?', ':', '"', '\u{201d}']) && !is_initial(raw);
         let opens = raw.starts_with(['(', '"', '\u{201c}']);
@@ -1002,6 +1310,9 @@ fn spans(text: &str) -> Vec<Span> {
         let cap =
             w.chars().next().is_some_and(char::is_uppercase) && w.chars().any(char::is_alphabetic);
         let lw = w.to_lowercase();
+        if cap && !cur.is_empty() && SPLITTERS.contains(&lw.as_str()) {
+            flush(&mut out, &mut cur, cur_start, &before, "");
+        }
         if cap {
             if cur.is_empty() {
                 cur_start = sentence_start;
@@ -1021,6 +1332,18 @@ fn spans(text: &str) -> Vec<Span> {
     }
     flush(&mut out, &mut cur, cur_start, &before, "");
     out
+}
+
+/// "NEW" as "New", "MCDONALD'S" as "Mcdonald's".
+fn title_case(w: &str) -> String {
+    let mut c = w.chars();
+    match c.next() {
+        Some(f) => f
+            .to_uppercase()
+            .chain(c.flat_map(char::to_lowercase))
+            .collect(),
+        None => String::new(),
+    }
 }
 
 /// "J." or "U.S." : dots that do not end a sentence.
@@ -1045,27 +1368,122 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
     let mut counts: HashMap<String, i64> = HashMap::new();
     let mut events: HashSet<String> = HashSet::new();
     let mut singles: Vec<(String, bool)> = Vec::new();
+    // The text's words, to count phrases ("trump" against "however
+    // trump") and to know which words it also writes in lower case.
+    let tokens: Vec<&str> = text
+        .split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '\u{2019}'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let lower_written: HashSet<String> = tokens
+        .iter()
+        .filter(|w| w.chars().next().is_some_and(char::is_lowercase))
+        .map(|w| w.to_string())
+        .collect();
+    let folded: Vec<String> = tokens.iter().map(|w| w.to_lowercase()).collect();
+    let times = |phrase: &[String]| {
+        let p: Vec<String> = phrase.iter().map(|w| w.to_lowercase()).collect();
+        if p.is_empty() || p.len() > folded.len() {
+            return 0;
+        }
+        folded
+            .windows(p.len())
+            .filter(|w| *w == p.as_slice())
+            .count()
+    };
+    let low = |w: &str| w.to_lowercase().trim_end_matches('.').to_string();
     for sp in spans(text) {
         let mut words = sp.words;
         let mut start = sp.sentence_start;
         let mut titled = PERSON_TITLES.contains(&sp.before.trim_end_matches('.'));
-        // Leading function words and titles inside the span.
-        while let Some(f) = words.first() {
-            let l = f.to_lowercase();
-            let l = l.trim_end_matches('.');
-            if PERSON_TITLES.contains(&l) && words.len() > 1 {
-                titled = true;
-                words.remove(0);
-                start = false;
-            } else if is_stop(f) && words.len() > 1 {
-                words.remove(0);
-                start = false;
+        if words.len() > 8 || words.iter().any(|w| BOILERPLATE.contains(&low(w).as_str())) {
+            continue;
+        }
+        // An organization's name keeps its title-like words ("General
+        // Motors", "Justice Department"); otherwise the name starts after
+        // the last title ("G20 Mr Trump", "Secretary of State Marco
+        // Rubio").
+        let org_named = words
+            .last()
+            .is_some_and(|w| ORG_WORDS.contains(&low(w).as_str()))
+            || ORG_NAMES.contains(&entity_key(&words.join(" ")).as_str());
+        if !org_named
+            && let Some(i) = words
+                .iter()
+                .rposition(|w| PERSON_TITLES.contains(&low(w).as_str()))
+            && i + 1 < words.len()
+        {
+            let rest = words.split_off(i + 1);
+            words = if rest
+                .first()
+                .is_some_and(|w| JOINERS.contains(&low(w).as_str()))
+            {
+                rest[rest.len().saturating_sub(2)..].to_vec()
             } else {
+                rest
+            };
+            titled = true;
+            start = false;
+        }
+        // Leading determiners, calls to action and day names; at a
+        // sentence start, a word that is a stop word or written in lower
+        // case elsewhere, when the rest is the more frequent phrase
+        // ("However Trump" but "New York").
+        while words.len() > 1 {
+            let l = low(&words[0]);
+            let drop = LEADING.contains(&l.as_str())
+                || (start
+                    && !JOINERS.contains(&l.as_str())
+                    && (is_stop(&words[0]) || lower_written.contains(&l))
+                    && times(&words[1..]) > times(&words));
+            if !drop {
                 break;
             }
+            words.remove(0);
+            start = false;
+        }
+        // A lower-case connector left in front ("of State ...").
+        while words
+            .first()
+            .is_some_and(|w| w.chars().next().is_some_and(char::is_lowercase))
+        {
+            words.remove(0);
+        }
+        // A lone letter in front ("H Res"), words that trail a name ("LIVE"),
+        // and a place after "of" ("Kevin Kiley of California").
+        while words.len() > 1 && words[0].chars().count() == 1 && words[0] != "&" {
+            words.remove(0);
+        }
+        while words.len() > 1
+            && words
+                .last()
+                .is_some_and(|w| TRAILING.contains(&low(w).as_str()))
+        {
+            words.pop();
+        }
+        if let Some(i) = words.iter().position(|w| w == "of")
+            && i >= 2
+            && PLACES.contains(entity_key(&words[i + 1..].join(" ")).as_str())
+        {
+            words.truncate(i);
         }
         if words.is_empty() || words.len() > 6 {
             continue;
+        }
+        // Capitals throughout: a headline when long; a dateline or a
+        // shouted name otherwise, written as a name.
+        let shouted = words
+            .iter()
+            .all(|w| w.chars().any(char::is_alphabetic) && !w.chars().any(char::is_lowercase));
+        if shouted
+            && words.len() >= 3
+            && !words
+                .last()
+                .is_some_and(|w| ORG_WORDS.contains(&low(w).as_str()))
+        {
+            continue;
+        }
+        if shouted && (words.len() > 1 || words[0].chars().count() > 6) {
+            words = words.iter().map(|w| title_case(w)).collect();
         }
         let mut name = words.join(" ");
         let folded = name.to_lowercase();
@@ -1077,8 +1495,20 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
         if key.is_empty() || key.len() < 2 {
             continue;
         }
-        if words.len() == 1 && NOT_ORGS.contains(&key.as_str()) {
-            continue;
+        if words.len() == 1 {
+            let k = key.as_str();
+            let two_caps = name.chars().count() == 2 && name.chars().all(|c| c.is_uppercase());
+            let cue = ORG_WORDS.contains(&k)
+                || EVENT_WORDS.contains(&k)
+                || PLACE_WORDS.contains(&k)
+                || COMPASS.contains(&k)
+                || LEADING.contains(&k);
+            if NOT_ORGS.contains(&k)
+                || (two_caps && !matches!(k, "uk" | "us" | "eu" | "un" | "nz"))
+                || (cue && !LONE_NAMES.contains(&k))
+            {
+                continue;
+            }
         }
         let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
         let last = lower.last().map(String::as_str).unwrap_or("");
@@ -1103,7 +1533,18 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
                 .contains(&f.as_str())
             })
             || ORG_NAMES.contains(&key.as_str());
-        let event = EVENT_WORDS.contains(&last) && words.len() > 1;
+        let first = lower.first().map(String::as_str).unwrap_or("");
+        let event = (EVENT_WORDS.contains(&last) || EVENT_WORDS.contains(&first))
+            && words.len() > 1
+            && !(first == "the" && last == "year");
+        let named_event = words.len() == 1 && EVENT_NAMES.contains(&key.as_str());
+        let placed = PLACE_PREFIXES.contains(&first)
+            || PLACE_WORDS.contains(&last)
+            || (COMPASS.contains(&first) && words.len() > 1)
+            || lower.windows(2).any(|p| {
+                ["middle", "far", "near"].contains(&p[0].as_str())
+                    && COMPASS.contains(&p[1].as_str())
+            });
         let verb = PERSON_VERBS.contains(&sp.after.as_str()) || sp.before == "according";
         if words.len() == 1 {
             if start && !place && !acronym && !org && is_stop(&name) {
@@ -1112,7 +1553,9 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
             if is_stop(&name) {
                 continue;
             }
-            let t = if place {
+            let t = if named_event {
+                Some(entity_type::EVENT)
+            } else if place {
                 Some(entity_type::LOCATION)
             } else if org || (acronym && !matches!(key.as_str(), "us" | "uk" | "eu" | "un")) {
                 Some(entity_type::ORG)
@@ -1135,15 +1578,21 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
             }
             continue;
         }
-        let t = if place {
+        // Exact names first, then cues: organization, event, a person's
+        // title or verb, places.
+        let t = if ORG_NAMES.contains(&key.as_str()) {
+            entity_type::ORG
+        } else if place {
             entity_type::LOCATION
-        } else if event {
-            events.insert(key.clone());
-            entity_type::MISC
         } else if org {
             entity_type::ORG
+        } else if event {
+            events.insert(key.clone());
+            entity_type::EVENT
         } else if titled || verb {
             entity_type::PERSON
+        } else if placed {
+            entity_type::LOCATION
         } else if words.len() <= 3
             && words.iter().all(|w| {
                 w.chars()
@@ -1166,6 +1615,15 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
         } else {
             entity_type::MISC
         };
+        // A title-cased headline, not a name: most of its words are
+        // written in lower case elsewhere ("Lowest Reported Regular Gas
+        // Prices").
+        if t == entity_type::MISC
+            && words.len() >= 3
+            && lower.iter().filter(|w| lower_written.contains(*w)).count() * 2 > words.len()
+        {
+            continue;
+        }
         let w = if t == entity_type::MISC { 1 } else { 3 };
         *votes.entry(key.clone()).or_default().entry(t).or_default() += w;
         names.entry(key.clone()).or_insert(name);
@@ -1501,6 +1959,137 @@ pub fn tally_topics(per_article: &[Vec<(String, f64)>], n: usize) -> Vec<TopicSc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named(text: &str) -> Vec<(String, String)> {
+        text_entities(text, "en")
+            .into_iter()
+            .map(|f| (f.name, f.entity_type))
+            .collect()
+    }
+
+    fn has(f: &[(String, String)], name: &str) -> Option<String> {
+        f.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone())
+    }
+
+    #[test]
+    fn shared_cases_with_the_go_port_a() {
+        let f = named(
+            "However Trump said on Monday that talks would go on. Donald Trump met leaders in \
+             New York. Reporters followed as the G20 Mr Trump arrived with Kristalina Georgieva. \
+             Photo: Getty Images. Get ST app for the latest. Independent Membership offers new \
+             ideas. The Olympic Games begin soon in Paris.",
+        );
+        for n in ["Donald Trump", "New York", "Kristalina Georgieva", "Paris"] {
+            assert!(has(&f, n).is_some(), "missing {n}: {f:?}");
+        }
+        assert_eq!(
+            has(&f, "Olympic Games").as_deref(),
+            Some(entity_type::EVENT),
+            "{f:?}"
+        );
+        for n in [
+            "However Trump",
+            "G20 Mr Trump",
+            "Getty Images",
+            "Photo Getty Images",
+            "ST",
+            "Get ST",
+            "Independent Membership",
+            "York",
+        ] {
+            assert!(has(&f, n).is_none(), "unwanted {n}: {f:?}");
+        }
+    }
+
+    #[test]
+    fn shared_cases_with_the_go_port_b() {
+        let f = named(
+            "Secretary of State Marco Rubio spoke. Donald Trump\u{2019}s G20 plan was new. Ships \
+             crossed the Red Sea near the Middle East. The Supreme Court ruled and the White House \
+             answered. Kanye West sang in Los Angeles before the New Year. Le Monde reported it. \
+             The Department said nothing.",
+        );
+        let want = [
+            ("Marco Rubio", entity_type::PERSON),
+            ("Donald Trump", entity_type::PERSON),
+            ("Red Sea", entity_type::LOCATION),
+            ("Middle East", entity_type::LOCATION),
+            ("Supreme Court", entity_type::ORG),
+            ("White House", entity_type::ORG),
+            ("Kanye West", entity_type::PERSON),
+            ("Los Angeles", entity_type::LOCATION),
+            ("New Year", entity_type::EVENT),
+        ];
+        for (n, t) in want {
+            assert_eq!(has(&f, n).as_deref(), Some(t), "{n}: {f:?}");
+        }
+        assert!(has(&f, "Le Monde").is_some(), "{f:?}");
+        for n in [
+            "of State Marco Rubio",
+            "Donald Trump\u{2019}s",
+            "Donald Trump\u{2019}s G20",
+            "Department",
+            "Monde",
+        ] {
+            assert!(has(&f, n).is_none(), "unwanted {n}: {f:?}");
+        }
+    }
+
+    #[test]
+    fn bylines_override_the_text() {
+        let mut a = crate::Article::new("https://www.straitstimes.com/a").unwrap();
+        a.authors = vec!["The Straits Times".into()];
+        a.title = "Talks in Singapore".into();
+        a.text = "Straits Times reporters were in Singapore. Straits Times said more.".into();
+        let f = entities(&a);
+        let st: Vec<_> = f
+            .iter()
+            .filter(|e| masthead_key(&e.name) == "straits times")
+            .collect();
+        assert_eq!(st.len(), 1, "{f:?}");
+        assert_eq!(st[0].entity_type, entity_type::ORG);
+        assert_eq!(st[0].role.as_deref(), Some("author"));
+    }
+
+    #[test]
+    fn noise_seen_in_crawled_news() {
+        let f = named(
+            "G20 GUEST LIST LEAVES LAST YEAR. NEW YORK (AP) Rep. Kevin Kiley of California voted \
+             on H Res 12. The Nuggets\u{2019} Jokic scored. Η Παιδεία άλλαξε. Η Σύνοδος Κορυφής της \
+             Νότιας Κορέας Η Ευρωπαϊκή Εισαγγελία ερευνά. Watch Red Star LIVE tonight. Gas prices \
+             are lowest on regular fuel. Lowest Reported Regular Gas Prices today.",
+        );
+        let names: Vec<&str> = f.iter().map(|(n, _)| n.as_str()).collect();
+        for bad in [
+            "G20 Guest List Leaves Last Year",
+            "G20 GUEST LIST LEAVES LAST YEAR",
+            "Kevin Kiley of California",
+            "H Res",
+            "Nuggets\u{2019} Jokic",
+            "Η Παιδεία",
+            "Red Star LIVE",
+            "Lowest Reported Regular Gas Prices",
+            "LIVE",
+        ] {
+            assert!(!names.contains(&bad), "unwanted {bad}: {f:?}");
+        }
+        for good in ["New York", "Kevin Kiley", "Red Star", "Σύνοδος Κορυφής"] {
+            assert!(names.contains(&good), "missing {good}: {f:?}");
+        }
+        for b in ["Redação", "Redazione Adnkronos", "Redacția Observator"] {
+            assert!(byline_is_org(b, ""), "{b}");
+        }
+    }
+
+    #[test]
+    fn mastheads_are_organizations() {
+        for b in ["The Straits Times", "DER SPIEGEL", "Fox News Digital"] {
+            assert!(byline_is_org(b, ""), "{b}");
+        }
+        assert!(!byline_is_org("Gavin Blackburn", ""));
+        assert!(byline_is_org("Le Monde", "le monde"));
+        assert!(byline_is_org("The Straits Times", "Straits Times"));
+    }
 
     #[test]
     fn targets_are_articles_sites_or_addresses() {

@@ -6,6 +6,18 @@ All notable changes to this project are kept here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Entity extraction, from an audit of 1,500 crawled articles and cases shared with the Go port:
+  - names no longer pick up leading sentence words ("However Trump"), determiners and calls to action ("Get ST"), titles inside a phrase ("G20 Mr Trump"), possessives ("Donald Trump's G20"), a lone letter ("H Res"), trailing "LIVE", or a place after "of" ("Kevin Kiley of California");
+  - boilerplate ("Getty Images", "Independent Membership"), lone cue words ("Department"), headlines in capitals or title case, and Greek articles inside a phrase are no longer names;
+  - mastheads and editorial desks in several languages ("The Straits Times", "DER SPIEGEL", "Redação", "Redazione Adnkronos") are organizations, and a byline organization wins over the type the text gave the same name;
+  - places are typed by their words ("Red Sea", "Middle East", "Los Angeles");
+  - a surname alone ("Trump") links to the one person with it, even where the text gave it no type.
+- Fewer missed articles:
+  - pages that declare themselves articles (og:type, JSON-LD) count from 80 words, not 300;
+  - feed items left for a later read are no longer hidden by a 304 reply;
+  - /sitemap-google-news.xml and /sitemap_news.xml are tried when robots.txt names no sitemap.
+
 ### Changed
 - With thousands of sites, memory stays bounded: a site's follow-up pass keeps its 60 best links, expired ones are dropped, and the sources file is written compactly.
 - Help and error messages of `rnews` and `newspaperd` fit 80 columns.
@@ -17,6 +29,7 @@ All notable changes to this project are kept here. The format follows
 - Search providers: `rnews discover`, `rnews providers`, the MCP `discover` tool, `Client::add_leads` and `[[providers]]` (still read in older files, and ignored). Servers still take articles a client sends (`AddArticles`) and crawl their sites.
 
 ### Added
+- EVENT is an entity type of its own (summits, games, cups, elections, holidays), as in the Go port.
 - `rnews sources` (list, add, import, reject, approve, remove, pause, resume, crawl), as in the Go port. `sources import FILE|-` adds thousands of sites in a few calls, from a CSV (`domain`/`url`, `title`, `country`, `enabled`) or a plain list, paused unless `--approve`. `sources reject URL --reason TEXT [--purge]` marks a site invalid: never crawled, and never added again by imports or articles sent, until `sources approve`. New RPCs: ImportSources, RejectSource, ApproveSource.
 - A per-site yield budget: each crawl fetches 0.25x to 3x the usual number of links, by the site's score against the mean, so productive sites get more and quiet ones fewer.
 - Each newspaperd serves Prometheus metrics: `[metrics] listen` puts `/metrics`, `/healthz` and `/readyz` on a port of their own; empty (the default) serves them on the HTTP API when it is on, else on 127.0.0.1:7393; `off` turns them off. `/readyz` is on the HTTP API too.

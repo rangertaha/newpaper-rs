@@ -166,6 +166,51 @@ fn norm_text(s: &str) -> String {
     inner_trim(s).to_lowercase()
 }
 
+/// Fewest words of a page that declares itself an article.
+const DECLARED_MIN_WORDS: usize = 80;
+
+/// Whether the page's JSON-LD names an article type (NewsArticle,
+/// ReportageNewsArticle, BlogPosting...), at its top or in `@graph`.
+fn declares_article(html: &str) -> bool {
+    fn is_article(v: &Value, depth: usize) -> bool {
+        if depth > 4 {
+            return false;
+        }
+        match v {
+            Value::Array(a) => a.iter().any(|x| is_article(x, depth + 1)),
+            Value::Object(o) => {
+                let typed = match o.get("@type") {
+                    Some(Value::String(t)) => article_type(t),
+                    Some(Value::Array(ts)) => ts.iter().filter_map(Value::as_str).any(article_type),
+                    _ => false,
+                };
+                typed || o.get("@graph").is_some_and(|g| is_article(g, depth + 1))
+            }
+            _ => false,
+        }
+    }
+    fn article_type(t: &str) -> bool {
+        let t = t.rsplit('/').next().unwrap_or(t);
+        t == "Article" || t.ends_with("NewsArticle") || t.ends_with("BlogPosting") || t == "Report"
+    }
+    let mut rest = html;
+    while let Some(i) = rest.find("application/ld+json") {
+        rest = &rest[i..];
+        let Some(open) = rest.find('>') else {
+            break;
+        };
+        let end = rest.find("</script").unwrap_or(rest.len());
+        if open < end
+            && let Ok(v) = serde_json::from_str::<Value>(rest[open + 1..end].trim())
+            && is_article(&v, 0)
+        {
+            return true;
+        }
+        rest = &rest[end..];
+    }
+    false
+}
+
 impl Article {
     /// An article at `url` with the default configuration.
     pub fn new(url: &str) -> Result<Self> {
@@ -491,9 +536,15 @@ impl Article {
         self.ensure_parsed()?;
         let words = self.text.split(' ').count();
         let sentences = self.text.split('.').count();
+        // A page that says it is an article (og:type, JSON-LD) is one from
+        // DECLARED_MIN_WORDS words: short news items are news too.
         let og_article =
             self.meta_data.get("og").and_then(|o| o.get("type")) == Some(&Value::from("article"));
-        if og_article && words > self.config.min_word_count {
+        let declared = og_article || declares_article(&self.html);
+        if declared
+            && words >= DECLARED_MIN_WORDS.min(self.config.min_word_count)
+            && self.title.split(' ').count() >= 2
+        {
             return Ok(true);
         }
         if !self.is_media_news() && self.text.is_empty() {
@@ -708,6 +759,16 @@ impl std::fmt::Display for Article {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_declaring_an_article() {
+        let ld = r#"<script type="application/ld+json">{"@context":"https://schema.org","@type":"NewsArticle","headline":"x"}</script>"#;
+        assert!(declares_article(&format!("<html><head>{ld}</head></html>")));
+        let site =
+            r#"<script type="application/ld+json">{"@type":"WebSite","name":"Article"}</script>"#;
+        assert!(!declares_article(site));
+        assert!(!declares_article("<p>\"NewsArticle\"</p>"));
+    }
 
     const HTML: &str = r#"<html lang="en"><head><title>Storm passes over the city | Daily</title>
         <meta property="og:type" content="article"><meta name="author" content="Jane Doe">
