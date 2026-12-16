@@ -176,9 +176,16 @@ pub fn prometheus() -> String {
         let n = prom_name(k);
         out.push_str(&format!("# TYPE {n}_total counter\n{n}_total {v}\n"));
     }
+    let mut last = String::new();
     for (k, v) in GAUGES.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        let n = prom_name(k);
-        out.push_str(&format!("# TYPE {n} gauge\n{n} {v}\n"));
+        // "name{label=\"x\"}": the labels go after the name as they are.
+        let (name, labels) = k.split_at(k.find('{').unwrap_or(k.len()));
+        let n = prom_name(name);
+        if n != last {
+            out.push_str(&format!("# TYPE {n} gauge\n"));
+            last = n.clone();
+        }
+        out.push_str(&format!("{n}{labels} {v}\n"));
     }
     for (k, t) in &s.timings {
         let n = format!("{}_seconds", prom_name(k));
@@ -241,6 +248,11 @@ mod tests {
         assert!(s.timings.contains_key("test.metrics.timer"));
         let p = prometheus();
         assert!(p.contains("newspaper_test_metrics_counter_total 3"));
+        set_gauge("test.limit{kind=\"a\"}", 2.0);
+        set_gauge("test.limit{kind=\"b\"}", 3.0);
+        let p = prometheus();
+        assert!(p.contains("newspaper_test_limit{kind=\"a\"} 2\n"), "{p}");
+        assert_eq!(p.matches("# TYPE newspaper_test_limit gauge").count(), 1);
         assert!(p.contains("newspaper_test_metrics_timing_seconds_count 2"));
         assert!(report(&s).contains("test.metrics.counter"));
         assert_eq!(s.ratio("test.metrics.counter", "nope"), 0.0);

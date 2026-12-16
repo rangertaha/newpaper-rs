@@ -864,6 +864,11 @@ impl Daemon {
         }
         crate::load::set_limits(self.settings().load);
         crate::load::start();
+        // The limits reported on /metrics, the same kinds as the Go port's.
+        crate::load::report("requests", self.settings().fetchers.max(1));
+        crate::load::report("sites", self.settings().workers.max(1));
+        crate::load::report("feeds", self.settings().workers.max(1));
+        crate::load::report("per_host", self.config().max_per_site);
         crate::frontier::install(self.settings().fetchers);
         let (tx, rx) = mpsc::channel::<String>();
         *lock(&self.jobs) = Some(tx);
