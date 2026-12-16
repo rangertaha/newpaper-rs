@@ -210,10 +210,12 @@ impl Source {
         }
         self.parse_categories();
         // Feeds come first: one request lists a site's newest articles.
-        self.set_feeds();
-        self.download_feeds();
-        if !only_homepage {
-            self.download_sitemaps();
+        if self.config.discover_feeds {
+            self.set_feeds();
+            self.download_feeds();
+            if !only_homepage {
+                self.download_sitemaps();
+            }
         }
         self.generate_articles(5000, only_in_path);
         metrics::add("source.articles_found", self.articles.len() as u64);
