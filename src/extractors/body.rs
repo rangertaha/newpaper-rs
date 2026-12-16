@@ -105,7 +105,18 @@ impl<'a> BodyExtractor<'a> {
                 .partial_cmp(&gravity_score(doc, a))
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        parents.into_iter().find(|&c| !doc.text(c).is_empty())
+        // Reader comments can outweigh a short article; the cleaner removes
+        // them later, so the body is never taken from them.
+        // Where every candidate is in comments, the best of them still wins.
+        let scored: Vec<NodeId> = parents
+            .into_iter()
+            .filter(|&c| !doc.text(c).is_empty())
+            .collect();
+        scored
+            .iter()
+            .copied()
+            .find(|&c| !in_comments(doc, c))
+            .or_else(|| scored.first().copied())
     }
 
     fn nodes_to_check(&self, doc: &Document) -> Vec<NodeId> {
@@ -136,6 +147,15 @@ impl<'a> BodyExtractor<'a> {
         ));
         if divs.is_empty() && out.len() < 5 {
             divs.extend(doc.find_all(root, "div"));
+        } else {
+            // Text written as lines between <br>s, not paragraphs (Blogger's
+            // post-body, many forums and older sites): the div holding them
+            // is a candidate too.
+            for d in doc.find_all(root, "div") {
+                if br_lines(doc, d) >= MIN_BR_LINES {
+                    divs.insert(d);
+                }
+            }
         }
         out.extend(divs);
         out
@@ -265,6 +285,57 @@ impl<'a> BodyExtractor<'a> {
         }
         (new, body)
     }
+}
+
+/// True if the node is, or is inside, a block of reader comments: an `id`
+/// or `class` word that starts with "comment".
+fn in_comments(doc: &Document, node: NodeId) -> bool {
+    let mut n = Some(node);
+    while let Some(x) = n {
+        for a in ["id", "class"] {
+            // A word of the class or id that starts with "comment":
+            // `comments`, `comment-body`, `comment_entry`; not a page-wide
+            // `feature_newcomments` on <body>.
+            if doc.attr(x, a).is_some_and(|v| {
+                v.split_whitespace()
+                    .any(|w| w.to_ascii_lowercase().starts_with("comment"))
+            }) {
+                return true;
+            }
+        }
+        n = doc.parent(x);
+    }
+    false
+}
+
+/// Lines of text separated by `<br>` that make a div a body candidate.
+const MIN_BR_LINES: usize = 4;
+
+/// The number of `<br>`s directly in `node` that follow a run of text of a
+/// few words: lines of prose written without paragraphs.
+fn br_lines(doc: &Document, node: NodeId) -> usize {
+    let mut lines = 0;
+    let mut words = 0;
+    for &c in doc.children(node) {
+        if doc.is_element(c) {
+            match doc.tag(c) {
+                "br" => {
+                    if words >= 5 {
+                        lines += 1;
+                    }
+                    words = 0;
+                }
+                // Inline markup is part of the line.
+                "a" | "b" | "i" | "em" | "strong" | "span" | "u" | "font" => {
+                    words += doc.text(c).split_whitespace().count();
+                }
+                _ => words = 0,
+            }
+        } else {
+            words += doc.text(c).split_whitespace().count();
+        }
+    }
+    lines
 }
 
 /// The boost an element gets for being marked up as an article body.

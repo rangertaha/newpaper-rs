@@ -368,8 +368,15 @@ impl<'a> OutputFormatter<'a> {
         let (Some(p), Some(div)) = (stats.get("p"), stats.get("div")) else {
             return;
         };
-        for n in Self::top_level_nodes(doc, top) {
+        let nodes = Self::top_level_nodes(doc, top);
+        // A node with most of the text is the body itself (a div of
+        // <br>-separated lines among a few stray <p>s, say): it stays.
+        let total = doc.text(top).chars().count();
+        for n in nodes {
             if doc.tag(n) != "div" {
+                continue;
+            }
+            if doc.text(n).chars().count() * 2 >= total && total > 0 {
                 continue;
             }
             let g = gravity_score(doc, n);

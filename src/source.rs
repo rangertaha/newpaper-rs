@@ -57,7 +57,7 @@ pub struct Feed {
 /// Most links that look like feeds (`/rss`, `feed.xml`...) checked per site.
 const MAX_FEED_LINKS: usize = 15;
 /// Most feeds kept per site.
-const MAX_FEEDS: usize = 30;
+pub const MAX_FEEDS: usize = 30;
 
 /// Where newspaper keeps its caches: the memo of seen article URLs and
 /// category lists. See [`crate::paths::cache_dir`].
@@ -118,6 +118,8 @@ pub struct Source {
     /// Sitemaps (not indexes) that listed articles of the last days: news
     /// sitemaps, worth reading on their own schedule like feeds.
     pub news_sitemaps: Vec<String>,
+    /// Feed links found but not downloaded, past [`Config::max_feeds`].
+    pub unchecked_feeds: Vec<String>,
 }
 
 impl Source {
@@ -147,6 +149,7 @@ impl Source {
             robots_txt: None,
             sitemap_entries: Vec::new(),
             news_sitemaps: Vec::new(),
+            unchecked_feeds: Vec::new(),
         })
     }
 
@@ -441,10 +444,10 @@ impl Source {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let planned = self
-            .config
-            .profiles
-            .plan_traversal(&self.site(), urls, MAX_CATEGORIES);
+        let planned =
+            self.config
+                .profiles
+                .plan_traversal(&self.site(), urls, self.config.max_categories);
         self.categories = planned.iter().map(|u| Category::new(u)).collect();
     }
 
@@ -618,6 +621,14 @@ impl Source {
     }
 
     pub fn download_feeds(&mut self) {
+        if self.feeds.len() > self.config.max_feeds {
+            self.unchecked_feeds = self
+                .feeds
+                .split_off(self.config.max_feeds)
+                .into_iter()
+                .map(|f| f.url)
+                .collect();
+        }
         let urls = self.feed_urls();
         for (resp, feed) in self.fetch_all(&urls).into_iter().zip(self.feeds.iter_mut()) {
             if let Some(r) = resp {

@@ -89,6 +89,10 @@ impl Default for Settings {
     }
 }
 
+/// Section pages a crawl downloads, the most productive first.
+const MAX_SECTIONS_PER_CRAWL: usize = 10;
+/// Feed candidates a crawl downloads to check.
+const MAX_FEEDS_PER_CRAWL: usize = 6;
 /// Feeds read at a time by the feed reader.
 const FEEDS_PER_ROUND: u64 = 16;
 /// Most feeds found on article pages that are kept per crawl; they are
@@ -451,6 +455,26 @@ impl Daemon {
         metrics::add("daemon.feeds_found", kept);
     }
 
+    /// Keeps feed links a crawl did not check, to be read when due: the feed
+    /// reader checks them then, and drops those that are not feeds.
+    fn keep_unchecked_feeds(&self, urls: &[String], site: &str, from: &str) {
+        let next = now() + self.settings.feeds.start.as_secs() as i64;
+        for u in urls.iter().filter(|u| !crate::feedback::media_link(u)) {
+            let f = crate::db::NewFeed {
+                url: u.clone(),
+                site: site.to_string(),
+                kind: String::new(),
+                title: String::new(),
+                found_on: from.to_string(),
+                next_read: next,
+                interval: self.settings.feeds.start.as_secs() as i64,
+            };
+            if let Err(e) = self.store.add_feed(&f, false) {
+                log::error!("cannot save the feed {u}: {e}");
+            }
+        }
+    }
+
     /// Reads a feed: its new articles are downloaded and stored, and its
     /// next read is scheduled from how many it brought.
     fn read_feed(&self, mut f: crate::db::Feed) {
@@ -799,10 +823,16 @@ impl Daemon {
         let mut c = self.config.clone();
         c.memorize_articles = false;
         c.block_model = self.model.read().unwrap().clone();
+        // A crawl's requests go first to articles: a few sections, the most
+        // productive, and a few feeds checked; the other feeds are kept for
+        // the feed reader, which checks them on its own schedule.
+        c.max_categories = c.max_categories.min(MAX_SECTIONS_PER_CRAWL);
+        c.max_feeds = c.max_feeds.min(MAX_FEEDS_PER_CRAWL);
         let mut src = Source::new(&spec.url, c)?;
         src.build(None, spec.only_homepage, false)?;
         let site = site_of(&spec.url);
         self.keep_feeds(&src.feeds, &src.news_sitemaps, &[], &site, &spec.url);
+        self.keep_unchecked_feeds(&src.unchecked_feeds, &site, &spec.url);
         let found = src.size() as u64;
         let mut fresh = Vec::new();
         for a in std::mem::take(&mut src.articles) {

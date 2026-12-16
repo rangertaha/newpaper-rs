@@ -83,6 +83,15 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- The body extractor considers divs of text written as lines between `<br>`s
+  (Blogger posts, older sites), never takes the body from reader comments
+  unless nothing else is left, and the text formatter no longer deletes the
+  node that holds most of the text.
+- The daemon's crawls download at most 10 section pages, the most productive
+  first, and check at most 6 feeds; the other feeds found are kept and
+  checked by the feed reader on its own schedule. `Config::max_categories`
+  and `Config::max_feeds` set these for a `Source`.
+
 - Sections of a site are taken only from its own registrable domain
   (`bbc.co.uk` is not `bbc.com`), and not from service subdomains (shops,
   subscriptions, accounts, lotteries, jobs, help...) or other languages'

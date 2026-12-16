@@ -53,6 +53,12 @@ pub struct Config {
     pub top_image_settings: TopImageSettings,
     /// Skip articles already seen by an earlier [`crate::Source::build`].
     pub memorize_articles: bool,
+    /// Section pages a [`crate::Source::build`] downloads, the most
+    /// productive first.
+    pub max_categories: usize,
+    /// Feed candidates a [`crate::Source::build`] downloads to check; the
+    /// rest are kept in [`crate::Source::unchecked_feeds`].
+    pub max_feeds: usize,
     /// Do not cache the category URLs of news sites for a day.
     pub disable_category_cache: bool,
     /// Download candidate images to check their size for the top image.
@@ -137,6 +143,8 @@ impl Default for Config {
             max_file_memo: 20_000,
             top_image_settings: TopImageSettings::default(),
             memorize_articles: true,
+            max_categories: crate::source::MAX_CATEGORIES,
+            max_feeds: crate::source::MAX_FEEDS,
             disable_category_cache: false,
             fetch_images: false,
             follow_meta_refresh: false,
