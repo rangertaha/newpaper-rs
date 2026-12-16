@@ -1482,7 +1482,11 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
         {
             continue;
         }
-        if shouted && (words.len() > 1 || words[0].chars().count() > 6) {
+        if shouted
+            && (words.len() > 1
+                || words[0].chars().count() > 6
+                || PLACES.contains(words[0].to_lowercase().as_str()))
+        {
             words = words.iter().map(|w| title_case(w)).collect();
         }
         let mut name = words.join(" ");
@@ -1589,11 +1593,23 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
         } else if event {
             events.insert(key.clone());
             entity_type::EVENT
+        } else if words.len() > 1
+            && COUNTRY_FORMS
+                .iter()
+                .any(|(f, _)| *f == lower[0].trim_end_matches('.'))
+        {
+            // "U.S. House", "UK Border Force": the country's institution.
+            if words[0].contains('.') && !words[0].ends_with('.') {
+                words[0].push('.');
+                name = words.join(" ");
+            }
+            entity_type::ORG
         } else if titled || verb {
             entity_type::PERSON
         } else if placed {
             entity_type::LOCATION
         } else if words.len() <= 3
+            && !lower.iter().all(|w| lower_written.contains(w))
             && words.iter().all(|w| {
                 w.chars()
                     .all(|c| c.is_alphabetic() || c == '-' || c == '\'' || c == '.')
@@ -2079,6 +2095,27 @@ mod tests {
         for b in ["Redação", "Redazione Adnkronos", "Redacția Observator"] {
             assert!(byline_is_org(b, ""), "{b}");
         }
+    }
+
+    #[test]
+    fn generic_phrases_are_not_people() {
+        let f = named(
+            "The house clerk took a roll call in the district. House Clerk Smith read it. \
+             Roll Call was held. LONDON (Reuters) Officers of the U.S. House met. Kanye West sang.",
+        );
+        let names: Vec<&str> = f.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(
+            !f.iter()
+                .any(|(n, t)| n == "Roll Call" && t == entity_type::PERSON),
+            "{f:?}"
+        );
+        assert!(names.contains(&"London"), "{f:?}");
+        assert!(names.contains(&"Kanye West"), "{f:?}");
+        assert_eq!(
+            has(&f, "U.S. House").as_deref(),
+            Some(entity_type::ORG),
+            "{f:?}"
+        );
     }
 
     #[test]

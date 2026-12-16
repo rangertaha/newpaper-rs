@@ -319,6 +319,17 @@ fn last_segment_shape(url: &str) -> String {
     }
 }
 
+/// Whether a feed lists readers' comments, not articles (WordPress's
+/// `/comments/feed/`, `?feed=comments-rss2`, `/comments/rss`).
+pub(crate) fn comment_feed(url: &str) -> bool {
+    let u = url.to_ascii_lowercase();
+    u.contains("/comments/feed")
+        || u.contains("feed=comments")
+        || u.contains("/comments/rss")
+        || u.contains("/comments.xml")
+        || u.contains("/comments/atom")
+}
+
 /// Video, audio, gallery, live and puzzle pages: rarely articles to read.
 /// True if the address is of a video, gallery, podcast, puzzle... page or
 /// section rather than of news.
@@ -963,6 +974,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn comment_feeds_are_not_news() {
+        assert!(comment_feed(
+            "https://eurofocus.adnkronos.com/comments/feed/"
+        ));
+        assert!(comment_feed("https://x.example/?feed=comments-rss2"));
+        assert!(!comment_feed("https://x.example/feed/"));
+        assert!(!comment_feed("https://x.example/news/comment-is-free/rss"));
+    }
 
     #[test]
     fn patterns() {
