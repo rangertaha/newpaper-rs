@@ -136,6 +136,12 @@ fn tools(with_db: bool, with_servers: bool, providers: &[String]) -> Vec<Value> 
                    "inputSchema": schema(json!({"id": {"type": "integer"}, "url": {"type": "string"}}), &[])}),
             json!({"name": "review_queue", "description": "Stored articles waiting for review, those the classifier is least sure of first. Review each with submit_review.",
                    "inputSchema": schema(json!({"limit": {"type": "integer"}}), &[])}),
+            json!({"name": "news_sites", "description": "Known news sites (14,000+ domains with country and home page): list them by country or name, or check whether a URL is on one. Add one to a server with add_source and its home page.",
+                   "inputSchema": schema(json!({
+                       "url": {"type": "string", "description": "A URL or host to look up."},
+                       "country": {"type": "string", "description": "ISO country code, e.g. us, gb, de."},
+                       "text": {"type": "string", "description": "Only domains containing this text."},
+                       "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Most sites (default 50)."}}), &[])}),
             json!({"name": "list_entities", "description": "Named entities (people, organizations, places, events) named by the most stored articles. Find their articles with search_articles and entity.",
                    "inputSchema": schema(json!({
                        "type": {"type": "string", "enum": ["PERSON", "ORG", "LOCATION", "MISC"]},
@@ -367,6 +373,20 @@ impl Server {
                 };
                 let key = crate::feedback::site_of(&u);
                 Ok(json!({"site": key, "profile": self.profiles().get(&key)}))
+            }
+            "news_sites" => {
+                let sites: Vec<&crate::sites::NewsSite> = match arg_str(a, "url") {
+                    Some(u) => crate::sites::find(u).into_iter().collect(),
+                    None => crate::sites::search(
+                        arg_str(a, "country").unwrap_or(""),
+                        arg_str(a, "text").unwrap_or(""),
+                        a.get("limit")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(50)
+                            .clamp(1, 500) as usize,
+                    ),
+                };
+                Ok(json!({"sites": sites, "total": crate::sites::all().len()}))
             }
             #[cfg(feature = "db")]
             "list_entities" => {

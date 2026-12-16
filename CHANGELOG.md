@@ -8,6 +8,11 @@ All notable changes to this project are kept here. The format follows
 
 ### Added
 
+- A catalogue of 14,000+ known news sites (domain, country, home page)
+  from the GNS spider catalogue: `newspaper::sites`, `newsr sites`
+  (`--country`, a name or a URL to look up, `--add` to crawl them on a
+  server) and the MCP tool `news_sites`.
+
 - Stories: articles about the same thing, from at least two sites, are
   grouped by their vectors (a local Ollama's `nomic-embed-text`) and
   written up by a local chat model (`qwen3:4b`) as one cited, AI-marked
