@@ -402,7 +402,8 @@ impl<'a> OutputFormatter<'a> {
     /// named like comments, share boxes, related stories and the like.
     fn substantial_block(&self, doc: &Document, n: NodeId, total: usize) -> bool {
         let text = doc.text(n);
-        if text.split_whitespace().count() < 60 || text.chars().count() * 6 < total {
+        let big = text.split_whitespace().count() >= 60 && text.chars().count() * 6 >= total;
+        if !big && !Self::data_table(doc, n) {
             return false;
         }
         let named = ["id", "class"].iter().any(|a| {
@@ -410,6 +411,26 @@ impl<'a> OutputFormatter<'a> {
                 .is_some_and(|v| crate::extractors::body::BOILERPLATE.is_match(v))
         });
         !named && !self.highlink(doc, n)
+    }
+
+    /// True if `n` holds a table of data: one table, not nested, of at
+    /// least 3 rows of short cells (figures by city, say), not a layout table.
+    fn data_table(doc: &Document, n: NodeId) -> bool {
+        let tables = if doc.tag(n) == "table" {
+            vec![n]
+        } else {
+            doc.find_all_in(n, &["table"])
+        };
+        let [t] = tables[..] else {
+            return false;
+        };
+        let rows = doc.find_all_in(t, &["tr"]).len();
+        let cells = doc.find_all_in(t, &["td", "th"]);
+        rows >= 3
+            && !cells.is_empty()
+            && cells
+                .iter()
+                .all(|&c| doc.text(c).split_whitespace().count() <= 12)
     }
 
     fn remove_empty_tags(&self, doc: &mut Document, top: NodeId) {
@@ -497,6 +518,32 @@ mod tests {
         assert!(
             !f.substantial_block(&doc, divs[2], total),
             "a short block is judged as before"
+        );
+    }
+
+    #[test]
+    fn data_tables_are_kept() {
+        let rows = "<tr><td>Phoenix</td><td>$83</td><td>28.7%</td></tr>".repeat(5);
+        let html = format!(
+            r#"<html><body><div id="top"><div style="margin:0 auto"><table>{rows}</table></div>
+            <div class="related-posts"><table>{rows}</table></div>
+            <div><table><tr><td><p>{long}</p></td></tr><tr><td>a</td></tr><tr><td>b</td></tr></table></div></div></body></html>"#,
+            long = "word ".repeat(40)
+        );
+        let doc = Document::parse(&html);
+        let sw = StopWords::new("en").unwrap();
+        let f = OutputFormatter::new(&sw, false);
+        let top = doc.find_all(doc.root(), "div")[0];
+        let total = doc.text(top).chars().count() * 100;
+        let divs = doc.find_all(top, "div");
+        assert!(f.substantial_block(&doc, divs[0], total), "figures stay");
+        assert!(
+            !f.substantial_block(&doc, divs[1], total),
+            "related posts go"
+        );
+        assert!(
+            !f.substantial_block(&doc, divs[2], total),
+            "a layout table is judged as before"
         );
     }
 
