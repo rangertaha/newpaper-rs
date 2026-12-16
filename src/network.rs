@@ -583,14 +583,14 @@ pub mod hosts {
     const MIN_HEALTH: f64 = 0.25;
 
     /// The requests the site of `host` may have open now: `configured`
-    /// times the site's health and the machine's share (up to twice it),
-    /// at least one; 0 for no limit.
+    /// times the site's health and the machine's share, never more than
+    /// `configured` (out of politeness), at least one; 0 for no limit.
     pub fn limit(host: &str, configured: usize) -> usize {
         if configured == 0 {
             return 0;
         }
         let health = with(host, |h| h.health);
-        let share = crate::load::share().min(2.0);
+        let share = crate::load::share().min(1.0);
         ((configured as f64 * health * share).round() as usize).max(1)
     }
 
