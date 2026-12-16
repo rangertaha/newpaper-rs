@@ -111,7 +111,7 @@ fn rotation(url: &str) -> u64 {
 
 /// The fewest links a crawl takes when it shares the workers with many
 /// sites due at once.
-const MIN_SHARE_LINKS: usize = 8;
+const MIN_SHARE_LINKS: usize = 15;
 
 /// A crawl's share of the links and sections when `due` sites wait for
 /// `workers` workers: each takes `workers / due` of the limit (at least
@@ -261,6 +261,16 @@ const MIN_WAIT: Duration = Duration::from_secs(60);
 /// articles and left more new links than its share: the rest are taken in
 /// short passes, not after the whole interval.
 const BACKLOG_WAIT: Duration = Duration::from_secs(15);
+
+/// Requests to one site in [`SITE_WINDOW`] past which its passes are not
+/// followed up soon: the other sites get their turn first.
+const SITE_BURST: usize = 60;
+const SITE_WINDOW: Duration = Duration::from_secs(300);
+
+/// Whether `site` sent fewer than [`SITE_BURST`] requests lately.
+fn site_has_room(site: &str) -> bool {
+    crate::network::hosts::recent_requests(site, SITE_WINDOW) < SITE_BURST
+}
 
 /// Whether a pass that stored `new` articles, `hits` of them matching the
 /// watch rules, and left `backlog` links is followed by another one soon.
@@ -521,7 +531,7 @@ impl Daemon {
 
     /// Keeps the feeds a crawl found: those the site links to and its news
     /// sitemaps (read just now, so next read after the first wait), and
-    /// feeds linked from its articles (read soon, to check them).
+    /// feeds linked from its articles (checked after the first wait too).
     fn keep_feeds(
         &self,
         feeds: &[crate::source::Feed],
@@ -588,8 +598,10 @@ impl Daemon {
                 }
             }
         }
+        // Checked after the first wait: the site's own feeds and other
+        // sites' first passes go first.
         for (u, page) in linked.into_iter().take(MAX_LINKED_FEEDS) {
-            keep(&u, "", "", &page, t);
+            keep(&u, "", "", &page, t + first);
         }
         metrics::add("daemon.feeds_found", kept);
     }
@@ -718,7 +730,10 @@ impl Daemon {
         f.last_new = new as i64;
         f.new_total += new as i64;
         let watching = !self.settings.watch.is_empty();
-        let wait = if !failed && follow_up(new, hits.len() as u64, backlog, watching) {
+        let wait = if !failed
+            && follow_up(new, hits.len() as u64, backlog, watching)
+            && site_has_room(&f.site)
+        {
             BACKLOG_WAIT
         } else {
             sched.next(cur, new, failed)
@@ -945,7 +960,10 @@ impl Daemon {
             // Zero intervals would crawl the site over and over; a pass
             // that left new links is followed by another soon.
             let watching = !self.settings.watch.is_empty();
-            let wait = if !failed && follow_up(r.new, r.hits.len() as u64, r.backlog, watching) {
+            let wait = if !failed
+                && follow_up(r.new, r.hits.len() as u64, r.backlog, watching)
+                && site_has_room(&site)
+            {
                 BACKLOG_WAIT
             } else {
                 wait.max(MIN_WAIT)
@@ -2207,14 +2225,14 @@ mod tests {
 
     #[test]
     fn a_backlog_of_sites_is_crawled_broadly_first() {
-        // Two workers, twelve sites due: each takes a sixth.
-        assert_eq!(fair_share(50, 10, 2, 12), (9, 2));
+        // Two workers, four sites due: each takes half.
+        assert_eq!(fair_share(50, 10, 2, 4), (25, 5));
         // No backlog: the whole limit.
         assert_eq!(fair_share(50, 10, 2, 2), (50, 10));
         // Never below the floor, never above the limit.
-        assert_eq!(fair_share(50, 10, 2, 200), (8, 2));
+        assert_eq!(fair_share(50, 10, 2, 200), (MIN_SHARE_LINKS, 2));
         assert_eq!(fair_share(5, 1, 2, 12), (5, 1));
-        assert_eq!(fair_share(50, 10, 0, 12), (8, 2));
+        assert_eq!(fair_share(50, 10, 0, 12), (MIN_SHARE_LINKS, 2));
     }
 
     #[test]
@@ -2456,7 +2474,11 @@ mod tests {
             .find(|f| f.url.ends_with("/section/atom.xml"))
             .unwrap_or_else(|| panic!("{feeds:#?}"))
             .clone();
-        assert!(section.kind.is_empty() && section.next_read <= now());
+        // Linked from an article: checked after the first wait.
+        assert!(
+            section.kind.is_empty() && section.next_read > now() + 540,
+            "{section:?}"
+        );
         assert_eq!(d.store.stats().unwrap().feeds, 2);
 
         // A new story: the feed brings it, and is read sooner.
