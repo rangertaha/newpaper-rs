@@ -1085,8 +1085,8 @@ impl Daemon {
         let first = sched.start.as_secs() as i64;
         let mut kept = 0u64;
         let mut keep = |url: &str, kind: &str, title: &str, found_on: &str, next_read: i64| {
-            // Feeds of videos, podcasts, puzzles... list no news.
-            if crate::feedback::media_link(url) {
+            // Feeds of videos, podcasts, puzzles, comments... list no news.
+            if crate::feedback::media_link(url) || crate::feedback::comment_feed(url) {
                 metrics::incr("daemon.feeds_skipped_media");
                 return;
             }
@@ -1150,7 +1150,10 @@ impl Daemon {
     /// reader checks them then, and drops those that are not feeds.
     fn keep_unchecked_feeds(&self, urls: &[String], site: &str, from: &str) {
         let next = now() + self.settings().feeds.start.as_secs() as i64;
-        for u in urls.iter().filter(|u| !crate::feedback::media_link(u)) {
+        for u in urls
+            .iter()
+            .filter(|u| !crate::feedback::media_link(u) && !crate::feedback::comment_feed(u))
+        {
             let f = crate::db::NewFeed {
                 url: u.clone(),
                 site: site.to_string(),
@@ -1177,6 +1180,14 @@ impl Daemon {
             .any(|s| s.paused && site_of(&s.url) == f.site);
         if paused {
             f.next_read = now() + 600;
+            if let Err(e) = self.store.update_feed(&f) {
+                log::error!("cannot save the feed {}: {e}", f.url);
+            }
+            return;
+        }
+        // Kept before comment feeds were told apart: dropped now.
+        if crate::feedback::comment_feed(&f.url) {
+            f.disabled = true;
             if let Err(e) = self.store.update_feed(&f) {
                 log::error!("cannot save the feed {}: {e}", f.url);
             }

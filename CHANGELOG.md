@@ -17,6 +17,8 @@ All notable changes to this project are kept here. The format follows
   - pages that declare themselves articles (og:type, JSON-LD) count from 80 words, not 300;
   - feed items left for a later read are no longer hidden by a 304 reply;
   - /sitemap-google-news.xml and /sitemap_news.xml are tried when robots.txt names no sitemap.
+  - comment feeds (`/comments/feed/`) are no longer read as news feeds; those kept before are dropped.
+- Two-word phrases that the text also writes in lower case ("Roll Call", "House Clerk") are no longer people; "U.S. House" and the like are organizations; capitalized datelines ("LONDON") are written as names.
 
 ### Changed
 - With thousands of sites, memory stays bounded: a site's follow-up pass keeps its 60 best links, expired ones are dropped, and the sources file is written compactly.
