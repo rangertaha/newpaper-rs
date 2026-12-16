@@ -38,7 +38,6 @@ article.
 | `extract_article` | `url`, `html`?, `language`?, `nlp`? | extract an article |
 | `fulltext` | `html`, `language`? | the article text of HTML |
 | `build_source` | `url`, `only_homepage`?, `limit`? | a site's article URLs, categories and feeds |
-| `discover` | `query`?, `providers`?, `language`?, `country`?, `limit`?, `sites`?, `add`?, `server`? | search news with the providers; `add` sends the articles to a server, which stores them and crawls their sites |
 | `list_servers` | | the servers, whether they answer, their sites |
 | `search_articles` | `text`?, `site`?, `kind`?, `review_status`?, `limit`?, `offset`?, `server`? | stored articles |
 | `get_article` | `url`, or `id` and `server` | a stored article with its text |

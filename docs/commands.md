@@ -52,8 +52,6 @@ newspaper`:
 |---|---|
 | `article`, `a` | extract articles; the options of the default command |
 | `source`, `build` | one site's articles: `URL` or `-u`, `--only-homepage`, `--only-in-path`, `--dry-run`, `-n`/`--limit N` (50), `--no-memo`, `--save`/`--db` |
-| `search` (`discover`) | find articles through a search provider: `-p`/`--provider`, `-k`/`-q`/`--keyword`, `--topic`, `--location`, `--site`, `--country`, `-l`, `--period`, `--start-date`, `--end-date`, `-n`/`--max-results`, `--exclude`, `--keep-links`, `--publishers`, `--add` (send to the server) |
-| `providers` | the search providers |
 | `sources` | the server's sites: `list`, `add`, `remove`, `pause`, `resume`, `crawl`, `schedule`, `approve`, `reject` |
 | `feeds` | the server's feeds: `list`, `add`, `remove`, `pause`, `resume`, `check`, `schedule` |
 | `interests`, `watches` | what the server follows: `list`, `add --keyword\|--regex\|--topic\|--entity VALUE`, `remove` |

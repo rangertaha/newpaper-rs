@@ -441,6 +441,19 @@ pub fn normalize_url(url: &str) -> String {
     format!("{host}{path}{query}")
 }
 
+/// The home page of `url`: `scheme://host/`, with its port.
+pub fn home_page(url: &str) -> Option<String> {
+    let u = url::Url::parse(url).ok()?;
+    let host = u.host_str()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    Some(match u.port() {
+        Some(p) => format!("{}://{host}:{p}/", u.scheme()),
+        None => format!("{}://{host}/", u.scheme()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

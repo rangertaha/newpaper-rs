@@ -40,31 +40,6 @@ name = "newsbox"
 url = "http://newsbox.lan:8080"
 ```
 
-### Search providers
-
-`[[providers]]` holds the settings of the search providers, for
-`rnews discover`: those of the built-in Google News (`gnews`), and
-plugins. A plugin is a command run by `sh -c` with the search in
-`NEWSPAPER_QUERY`, `NEWSPAPER_LANGUAGE`, `NEWSPAPER_COUNTRY` and
-`NEWSPAPER_LIMIT`, and each of its `options` in `NEWSPAPER_OPTION_<KEY>`.
-It prints one JSON result per line; only `url` is required:
-
-```json
-{"url": "https://news.example/2024/05/01/story", "title": "A story", "publisher": "Example News", "site": "https://news.example/", "published": "2024-05-01T10:00:00Z"}
-```
-
-```toml
-[[providers]]
-name = "gnews"
-country = "GB"
-
-[[providers]]
-name = "mysearch"
-command = "/usr/local/bin/mysearch-newspaper"
-options = { api_key = "..." }
-enabled = true
-```
-
 ### Every key
 
 ```{literalinclude} ../resources/config.toml

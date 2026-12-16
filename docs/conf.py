@@ -21,7 +21,7 @@ html_theme = "furo"
 html_title = f"newspaper {release}"
 html_static_path = ["_static"]
 html_theme_options = {
-    "source_repository": "https://github.com/rangertaha/newspaper-rs",
+    "source_repository": "https://github.com/rangertaha/rnews",
     "source_branch": "main",
     "source_directory": "docs/",
 }

@@ -65,6 +65,12 @@
 # max_load_per_core = 1.5
 # max_scale = 4
 
+[metrics]
+# Prometheus metrics (GET /metrics), with /healthz and /readyz. Empty: on
+# the HTTP API when it is on (--http), else on 127.0.0.1:7393. An address
+# serves them on a port of their own; "off" serves none.
+# listen = ""
+
 [tracing]
 # Each article's way through the service, timed stage by stage (queue
 # wait, throttle wait, fetch, extract, enrich, match, save), written as
@@ -132,9 +138,9 @@
 # cache_max_mb = 1024
 # "random" (the default): a browser's from uagent's list, one per site (a
 # site that answers 403 is asked once more under the "named" one);
-# "named": newspaper-rs/VERSION (+https://github.com/rangertaha/newspaper-rs);
+# "named": rnews/VERSION (+https://github.com/rangertaha/rnews);
 # anything else is sent as it is. robots.txt rules are looked up under
-# "newspaper-rs" in every case.
+# "rnews" in every case.
 # user_agent = "random"
 # Seconds to wait for a response.
 # request_timeout = 10

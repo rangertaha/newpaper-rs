@@ -1,6 +1,6 @@
 [Unit]
 Description=newspaperd: crawl news sites and store new articles
-Documentation=man:newspaperd(1) https://github.com/rangertaha/newspaper-rs
+Documentation=man:newspaperd(1) https://github.com/rangertaha/rnews
 After=network-online.target
 Wants=network-online.target
 

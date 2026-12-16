@@ -1,10 +1,10 @@
 # newspaper
 
-[![Build](https://github.com/rangertaha/newspaper-rs/actions/workflows/release.yml/badge.svg)](https://github.com/rangertaha/newspaper-rs/actions/workflows/release.yml)
-[![Release](https://img.shields.io/github/v/release/rangertaha/newspaper-rs)](https://github.com/rangertaha/newspaper-rs/releases/latest)
+[![Build](https://github.com/rangertaha/rnews/actions/workflows/release.yml/badge.svg)](https://github.com/rangertaha/rnews/actions/workflows/release.yml)
+[![Release](https://img.shields.io/github/v/release/rangertaha/rnews)](https://github.com/rangertaha/rnews/releases/latest)
 [![crates.io](https://img.shields.io/crates/v/newspaper.svg)](https://crates.io/crates/newspaper)
 [![docs.rs](https://img.shields.io/docsrs/newspaper)](https://docs.rs/newspaper)
-[![Docs](https://img.shields.io/badge/docs-site-blue.svg)](https://rangertaha.github.io/newspaper-rs/)
+[![Docs](https://img.shields.io/badge/docs-site-blue.svg)](https://rangertaha.github.io/rnews/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust 1.94+](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](https://www.rust-lang.org)
 
@@ -35,9 +35,6 @@ command line and its JSON output, and adds:
   matches only. Clients on the machine use gRPC; remote ones HTTP/JSON
 * a client for several servers at once (`[[servers]]`), with the
   articles merged and each shown once
-* search providers on the client, Google News built in and plugins, to find
-  news sites: what they find is sent to a server, which stores the
-  articles and crawls their sites from then on
 * `rnews tui`, a terminal reader with Neovim-style keys
 * a pluggable pipeline: add, replace or remove extraction steps, and bring
   your own HTTP fetcher
@@ -51,7 +48,7 @@ command line and its JSON output, and adds:
 ## Installation
 
 Download the `.deb`, `.rpm` or tarball for x86_64 or aarch64 from the
-[Releases](https://github.com/rangertaha/newspaper-rs/releases) page. They
+[Releases](https://github.com/rangertaha/rnews/releases) page. They
 hold static `rnews` and `newspaperd` binaries, the man pages, bash, zsh
 and fish completions and the systemd unit.
 
@@ -69,8 +66,8 @@ cargo install newspaper
 From source:
 
 ```bash
-git clone https://github.com/rangertaha/newspaper-rs
-cd newspaper-rs
+git clone https://github.com/rangertaha/rnews
+cd rnews
 make build        # target/release/rnews and newspaperd
 make install      # into ~/.local/bin
 ```
@@ -134,13 +131,6 @@ slides in a pane on the right to read the selected article, `h` closes it,
 `gt` switches to the review queue, `/` searches, `]s` goes to the next
 server, and `a`, `x` or `m` followed by a kind review the selected article
 (`c` to correct a field, `?` for all keys).
-
-### Finding news sites
-
-```sh
-rnews discover open source --sites   # Google News, by site
-rnews discover climate --add         # stored by the server, sites crawled from then on
-```
 
 ### Reviews and corrections
 

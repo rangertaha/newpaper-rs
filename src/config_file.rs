@@ -171,6 +171,17 @@ section!(
 );
 
 section!(
+    /// `[metrics]`: newspaperd's Prometheus metrics, `GET /metrics`.
+    Metrics {
+        /// Where /metrics, /healthz and /readyz are served on a port of
+        /// their own, such as `127.0.0.1:7393`; `off` serves no metrics.
+        /// Empty (the default): on the HTTP API when it is on, else on
+        /// 127.0.0.1:7393.
+        listen: String,
+    }
+);
+
+section!(
     /// `[tracing]`: per-article traces of newspaperd, each stage timed
     /// (queue wait, throttle, fetch, extract, enrich, match, save).
     Tracing {
@@ -277,36 +288,6 @@ pub struct ServerEntry {
     pub url: String,
 }
 
-/// `[[providers]]`: settings of a provider of the client (see
-/// [`crate::providers`]): of a built-in one, such as `gnews`, or of a
-/// plugin, a command that prints search results.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProviderEntry {
-    /// Short name, for `--provider NAME`: `gnews`, or a plugin's.
-    pub name: String,
-    /// A plugin's command, run by `sh -c` with the search in
-    /// `NEWSPAPER_QUERY`, `NEWSPAPER_LANGUAGE`, `NEWSPAPER_COUNTRY` and
-    /// `NEWSPAPER_LIMIT`; none for a built-in provider.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
-    /// False to leave it out of searches that do not name it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    /// Language and country of its results, unless a search says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub language: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub country: Option<String>,
-    /// Most results per search.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<usize>,
-    /// Settings of a plugin, such as an API key: each in the environment
-    /// as `NEWSPAPER_OPTION_<KEY>`, the key in upper case.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub options: BTreeMap<String, String>,
-}
-
 /// The contents of configuration files.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -314,9 +295,10 @@ pub struct ConfigFile {
     /// Servers of the client, the default first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<ServerEntry>,
-    /// Provider plugins of the client.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub providers: Vec<ProviderEntry>,
+    /// `[[providers]]` of older files: search providers are gone, and the
+    /// section is read and left unused.
+    #[serde(default, skip_serializing)]
+    pub providers: Option<serde::de::IgnoredAny>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub http: Http,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -331,6 +313,8 @@ pub struct ConfigFile {
     pub notifications: Notifications,
     #[serde(default, skip_serializing_if = "is_default")]
     pub tracing: Tracing,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub metrics: Metrics,
     #[serde(default, skip_serializing_if = "is_default")]
     pub load: Load,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -428,15 +412,13 @@ impl ConfigFile {
         self.daemon.merge(other.daemon);
         self.notifications.merge(other.notifications);
         self.tracing.merge(other.tracing);
+        self.metrics.merge(other.metrics);
         self.load.merge(other.load);
         self.watch.merge(other.watch);
         self.stories.merge(other.stories);
         self.backfill.merge(other.backfill);
         if !other.servers.is_empty() {
             self.servers = other.servers;
-        }
-        if !other.providers.is_empty() {
-            self.providers = other.providers;
         }
     }
 
@@ -458,9 +440,9 @@ impl ConfigFile {
 
     /// Errors if the service's file has sections of the client.
     fn check_daemon(&self, path: &Path) -> Result<()> {
-        if !self.servers.is_empty() || !self.providers.is_empty() {
+        if !self.servers.is_empty() {
             return Err(Error::Config(format!(
-                "{}: [[servers]] and [[providers]] belong in the client's file, {}",
+                "{}: [[servers]] belong in the client's file, {}",
                 path.display(),
                 crate::paths::user_config().display()
             )));

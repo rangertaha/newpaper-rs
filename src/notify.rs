@@ -15,8 +15,7 @@ use crate::config_file::Notifications;
 /// Whether and how to notify.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Notifier {
-    /// Off by default: a daemon embedded in a program notifies only when
-    /// asked to.
+    /// Off by default, in the service too: on with `enabled = true`.
     pub enabled: bool,
     /// Run by `sh -c` instead of `notify-send`.
     pub command: Option<String>,
@@ -47,10 +46,10 @@ pub struct Notice {
 static NO_NOTIFY_SEND: AtomicBool = AtomicBool::new(false);
 
 impl Notifier {
-    /// From `[notifications]`: on unless `enabled = false`.
+    /// From `[notifications]`: off unless `enabled = true`.
     pub fn from_config(n: &Notifications) -> Self {
         Notifier {
-            enabled: n.enabled.unwrap_or(true),
+            enabled: n.enabled.unwrap_or(false),
             command: n.command.clone().filter(|c| !c.trim().is_empty()),
         }
     }
@@ -181,8 +180,14 @@ mod tests {
 
     #[test]
     fn only_matches() {
-        let n = Notifier::from_config(&Notifications::default());
-        assert!(n.enabled, "on by default in the service");
+        assert!(
+            !Notifier::from_config(&Notifications::default()).enabled,
+            "off unless enabled"
+        );
+        let n = Notifier::from_config(&Notifications {
+            enabled: Some(true),
+            ..Default::default()
+        });
         assert_eq!(n.notice("u", "a.example", &[]), None, "no match, no notice");
         let x = n.notice("u", "a.example", &hits()).unwrap();
         assert_eq!(x.title, r"a.example: 2 articles on climate, /\bCVE-\d+/");

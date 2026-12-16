@@ -115,7 +115,7 @@ struct ParseOpts {
     read_more_link: Option<String>,
 
     /// User-Agent: "random" (a browser's, one per site; the default),
-    /// "named" (newspaper-rs/VERSION), or the string to send.
+    /// "named" (rnews/VERSION), or the string to send.
     #[arg(long = "browser-user-agent", visible_alias = "ua")]
     user_agent: Option<String>,
 
@@ -250,7 +250,7 @@ enum Cmd {
     /// Serve the Model Context Protocol on standard input and output, for AI agents.
     Mcp,
     /// Have the server crawl a news site on a schedule (same as `daemon
-    /// add`): `newspaper add example.com --every 2h`.
+    /// add`): `rnews add example.com --every 2h`.
     #[cfg(feature = "client")]
     Add(AddArgs),
     /// Control newspaperd, the crawling daemon.
@@ -259,9 +259,6 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DaemonCmd,
     },
-    /// What the server watches for: keywords, regexes, IPTC Media Topics
-    /// and named entities. Matching links are downloaded first, matching
-    /// articles steer the crawl, and matching stories are notified.
     /// Settings of the server that can change while it runs: list them,
     /// or `set KEY VALUE` / `reset KEY`. Its configuration file gives the
     /// defaults; a change is kept by the server until reset.
@@ -272,7 +269,11 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// What the server watches for: keywords, regexes, IPTC Media Topics
+    /// and named entities. Matching links are downloaded first, matching
+    /// articles steer the crawl, and matching stories are notified.
     #[cfg(feature = "client")]
+    #[command(visible_alias = "watches")]
     Interests {
         #[command(subcommand)]
         cmd: Option<InterestCmd>,
@@ -282,40 +283,6 @@ enum Cmd {
     /// The servers of the configuration, and whether they answer.
     #[cfg(feature = "client")]
     Servers {
-        #[arg(long)]
-        json: bool,
-    },
-    /// Find news with the providers (Google News and plugins): articles,
-    /// or the sites they are on. --add sends the articles to a server,
-    /// which stores them and crawls their sites from then on.
-    Discover {
-        /// Words to search for; none for the top stories.
-        query: Vec<String>,
-        /// Use only this provider (repeatable); see `rnews providers`.
-        #[arg(long = "provider", value_name = "NAME")]
-        providers: Vec<String>,
-        /// Language of the results, e.g. en [default: the provider's].
-        #[arg(long)]
-        language: Option<String>,
-        /// Country of the results, e.g. US [default: the provider's].
-        #[arg(long)]
-        country: Option<String>,
-        /// Most results per provider.
-        #[arg(long, default_value_t = 50)]
-        limit: usize,
-        /// List the sites found instead of the articles.
-        #[arg(long)]
-        sites: bool,
-        /// Send the articles to the server (--server): it stores them and
-        /// adds their sites as sources to crawl.
-        #[cfg(feature = "client")]
-        #[arg(long)]
-        add: bool,
-        #[arg(long)]
-        json: bool,
-    },
-    /// The providers of the configuration.
-    Providers {
         #[arg(long)]
         json: bool,
     },
@@ -750,7 +717,7 @@ fn main() {
             return;
         }
     }
-    let cli = Cli::parse();
+    let cli: Cli = newspaper::help::parse(std::env::args_os());
     let level = match cli.global.verbose {
         0 => "warn",
         1 => "info",
@@ -860,28 +827,6 @@ fn run(cli: Cli) -> Res<()> {
         Some(Cmd::Add(a)) => daemon_cmd(&client(g)?, DaemonCmd::Add(a)),
         #[cfg(feature = "client")]
         Some(Cmd::Servers { json }) => servers_cmd(json),
-        Some(Cmd::Discover {
-            query,
-            providers,
-            language,
-            country,
-            limit,
-            sites,
-            #[cfg(feature = "client")]
-            add,
-            json,
-        }) => {
-            #[cfg(not(feature = "client"))]
-            let add = false;
-            let search = newspaper::providers::Search {
-                query: query.join(" "),
-                language: language.unwrap_or_default(),
-                country: country.unwrap_or_default(),
-                limit,
-            };
-            discover(g, &profiles, &search, &providers, sites, add, json)
-        }
-        Some(Cmd::Providers { json }) => providers_cmd(g, &profiles, json),
         Some(Cmd::Config(c)) => config_cmd(c, g, &loaded),
         Some(Cmd::Model(m)) => model_cmd(m, g, &profiles),
         Some(Cmd::Languages) => {
@@ -2127,7 +2072,6 @@ fn db_cmd(c: DbCmd, g: &Global) -> Res<()> {
 fn mcp(g: &Global, profiles: &Profiles) -> Res<()> {
     #[allow(unused_mut)]
     let mut server = newspaper::mcp::Server::new(config(&ParseOpts::default(), profiles)?);
-    server.providers = configured_providers(g, profiles)?;
     // Stored articles come from the servers: all of them, or the one
     // --server names.
     #[cfg(feature = "client")]
@@ -2183,110 +2127,6 @@ fn servers_cmd(json: bool) -> Res<()> {
     }
     if json {
         println!("{}", serde_json::to_string_pretty(&out)?);
-    }
-    Ok(())
-}
-
-fn configured_providers(
-    g: &Global,
-    profiles: &Profiles,
-) -> Res<Vec<newspaper::providers::Configured>> {
-    let _ = g;
-    let config = config(&ParseOpts::default(), profiles)?;
-    Ok(newspaper::providers::providers(&config, &file().providers)?)
-}
-
-fn providers_cmd(g: &Global, profiles: &Profiles, json: bool) -> Res<()> {
-    use newspaper::providers::Provider;
-    let all = configured_providers(g, profiles)?;
-    if json {
-        let v: Vec<serde_json::Value> = all
-            .iter()
-            .map(|p| {
-                serde_json::json!({"name": p.name(), "enabled": p.enabled(),
-                    "built_in": p.entry.command.is_none(), "command": p.entry.command,
-                    "language": p.entry.language, "country": p.entry.country, "limit": p.entry.limit,
-                    "options": p.entry.options.keys().collect::<Vec<_>>()})
-            })
-            .collect();
-        println!("{}", serde_json::to_string_pretty(&v)?);
-        return Ok(());
-    }
-    for p in &all {
-        let what = match &p.entry.command {
-            None => "built in".to_string(),
-            Some(c) => c.clone(),
-        };
-        let off = if p.enabled() { "" } else { "  (off)" };
-        println!("{:<12} {what}{off}", p.name());
-    }
-    Ok(())
-}
-
-fn discover(
-    g: &Global,
-    profiles: &Profiles,
-    search: &newspaper::providers::Search,
-    use_: &[String],
-    by_site: bool,
-    add: bool,
-    json: bool,
-) -> Res<()> {
-    use newspaper::providers;
-    let all = configured_providers(g, profiles)?;
-    let (leads, errors) = providers::search(&all, use_, search)?;
-    for (name, e) in &errors {
-        eprintln!("newspaper: {name}: {e}");
-    }
-    if leads.is_empty() && !errors.is_empty() {
-        return Err("no provider answered".into());
-    }
-    #[cfg_attr(not(feature = "client"), allow(unused_mut))]
-    let mut leads = leads;
-    #[cfg_attr(not(feature = "client"), allow(unused_mut))]
-    let mut added: Option<serde_json::Value> = None;
-    #[cfg(feature = "client")]
-    if add {
-        let c = client(g)?;
-        let unresolved = providers::resolve(&all, &mut leads);
-        if unresolved > 0 {
-            eprintln!("newspaper: {unresolved} links could not be resolved to the articles");
-        }
-        let r = c.add_leads(&leads, false)?;
-        let count = |st: &str| r.articles.iter().filter(|a| a.status == st).count();
-        if !json {
-            eprintln!(
-                "newspaper: {}: {} stored, {} known, {} failed; {} new sources",
-                c.name(),
-                count("stored"),
-                count("known"),
-                count("failed"),
-                r.sources_added.len()
-            );
-        }
-        added = Some(serde_json::to_value(&r)?);
-    }
-    let sites = providers::sites(&leads);
-    let _ = add;
-    if json {
-        let mut v = if by_site || add {
-            serde_json::to_value(&sites)?
-        } else {
-            serde_json::to_value(&leads)?
-        };
-        if let Some(a) = added {
-            v = serde_json::json!({"found": v, "added": a});
-        }
-        println!("{}", serde_json::to_string_pretty(&v)?);
-    } else if by_site || add {
-        for s in &sites {
-            println!("{:>3}  {:<40} {}", s.articles, s.site, s.publisher);
-        }
-    } else {
-        for l in &leads {
-            let date = l.published.get(5..16).unwrap_or(&l.published);
-            println!("{date:<11}  {:<24.24}  {}", l.publisher, l.title);
-        }
     }
     Ok(())
 }

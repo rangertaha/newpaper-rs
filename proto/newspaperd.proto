@@ -12,8 +12,7 @@ service Newspaperd {
   rpc Status(StatusRequest) returns (StatusReply);
   // Add a news site to crawl, or change its settings.
   rpc AddSource(AddSourceRequest) returns (SourceInfo);
-  // Store articles found elsewhere, such as by a client's search
-  // providers, and crawl their sites from then on.
+  // Store articles a client sends, and crawl their sites from then on.
   rpc AddArticles(AddArticlesRequest) returns (AddArticlesReply);
   rpc RemoveSource(RemoveSourceRequest) returns (RemoveSourceReply);
   // Crawl now: one source, or all of them when url is empty.
@@ -275,7 +274,7 @@ message Lead {
   string title = 3;
   string publisher = 4;
   string published = 5;
-  // Who found it, e.g. gnews.
+  // Who found it: free text, kept for the record.
   string provider = 6;
 }
 

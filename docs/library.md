@@ -166,25 +166,6 @@ for f in found {
 `daemon::serve_background` runs a daemon on a thread of its own in your
 program, and stops it when dropped.
 
-## Search providers
-
-`newspaper::providers` finds news with search services: `GNews` (Google
-News) and `CommandProvider` plugins, behind the `Provider` trait. Send what
-they find to a server with `Client::add_leads`: it stores the articles and
-crawls their sites.
-
-```rust
-use newspaper::providers::{self, GNews, Provider, Search};
-
-let g = GNews::new(newspaper::Config::default());
-let mut leads = g.search(&Search { query: "rate cut".into(), limit: 20, ..Default::default() })?;
-for s in providers::sites(&leads) {
-    println!("{} {} ({} articles)", s.site, s.publisher, s.articles);
-}
-g.resolve(&mut leads);                         // Google News links to the articles' own
-client.add_leads(&leads, false)?;
-```
-
 ## Watch rules
 
 ```rust

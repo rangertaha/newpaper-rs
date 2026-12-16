@@ -78,25 +78,6 @@ $ rnews --server newsbox add example.org --every 1d --fixed
 A domain is enough; https is assumed. `--every` takes `30m`, `2h`, `1d` or
 `1h30m`. See [the service](daemon.md#schedule).
 
-## Finding news
-
-Search providers find articles and the news sites they are on. Google News
-(`gnews`) is built in; plugins are commands (see
-[configuration](configuration.md#search-providers)). They run in the
-client only.
-
-```console
-$ rnews discover open source               # articles
-$ rnews discover climate --sites           # the sites they are on
-$ rnews discover --country GB --limit 20   # top stories
-$ rnews discover rate cut --add            # send them to the server
-$ rnews providers
-```
-
-With `--add` the server (`--server`, or the default) downloads and stores
-the articles and crawls their sites from then on. Google News links are
-first resolved to the articles' own addresses.
-
 ## Reading in the terminal
 
 ```console
@@ -182,7 +163,6 @@ $ rnews sites --country de --limit 20 --add   # crawl them on the server
 $ rnews hot                  # trending search terms
 $ rnews mcp                  # see MCP
 $ rnews servers              # the servers of the configuration
-$ rnews providers            # the search providers
 $ rnews daemon ...           # see the service
 $ rnews config path|show|init
 ```
