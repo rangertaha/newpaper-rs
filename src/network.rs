@@ -43,6 +43,48 @@ impl FetchRequest {
     }
 }
 
+/// The kind of page a response is, for metrics: robots, sitemap, feed,
+/// homepage, article, section or other; told from its URL and content.
+pub fn page_kind(url: &str, headers: &[(String, String)], body: &[u8]) -> &'static str {
+    let path = url::Url::parse(url)
+        .map(|u| u.path().to_ascii_lowercase())
+        .unwrap_or_default();
+    if path.ends_with("/robots.txt") {
+        return "robots";
+    }
+    let ctype = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.to_ascii_lowercase())
+        .unwrap_or_default();
+    let start = &body[..body.len().min(512)];
+    let starts = |t: &[u8]| start.windows(t.len()).any(|w| w.eq_ignore_ascii_case(t));
+    if ctype.contains("xml") || ctype.contains("json") || starts(b"<?xml") || starts(b"<rss") {
+        return if path.contains("sitemap") || starts(b"<urlset") || starts(b"<sitemapindex") {
+            "sitemap"
+        } else {
+            "feed"
+        };
+    }
+    if !ctype.is_empty() && !ctype.contains("html") {
+        return "other";
+    }
+    if path.trim_matches('/').is_empty() {
+        "homepage"
+    } else if crate::urls::valid_url(url) {
+        "article"
+    } else {
+        "section"
+    }
+}
+
+/// Where `</head>` ends in an HTML body.
+pub fn head_end(body: &[u8]) -> Option<usize> {
+    body.windows(7)
+        .position(|w| w.eq_ignore_ascii_case(b"</head>"))
+        .map(|i| i + 7)
+}
+
 /// A downloaded response.
 #[derive(Debug, Clone, Default)]
 pub struct FetchResponse {
@@ -422,6 +464,15 @@ pub fn fetch(req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
                 metrics::incr(&format!("fetch.status_{}xx", r.status / 100));
             }
             metrics::add("fetch.bytes", r.body.len() as u64);
+            let kind = page_kind(&r.url, &r.headers, &r.body);
+            metrics::incr(&format!("fetch.pages.{kind}"));
+            metrics::add(&format!("fetch.bytes.{kind}"), r.body.len() as u64);
+            // What an early stop after the meta tags would read: the bytes
+            // up to `</head>`, or all of them when there is none.
+            if matches!(kind, "article" | "section" | "homepage") {
+                let head = head_end(&r.body).unwrap_or(r.body.len());
+                metrics::add(&format!("fetch.head_bytes.{kind}"), head as u64);
+            }
             config.profiles.record_fetch(&site, elapsed, Some(r.status));
         }
         Err(e) => {
@@ -1011,6 +1062,33 @@ pub fn random_user_agent() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_are_told_apart_for_metrics() {
+        let html = vec![("Content-Type".to_string(), "text/html".to_string())];
+        let xml = vec![("Content-Type".to_string(), "application/xml".to_string())];
+        let k = |u: &str, h: &[(String, String)], b: &str| page_kind(u, h, b.as_bytes());
+        assert_eq!(
+            k("https://ex.com/robots.txt", &[], "User-agent: *"),
+            "robots"
+        );
+        assert_eq!(k("https://ex.com/sitemap.xml", &xml, "<urlset>"), "sitemap");
+        assert_eq!(k("https://ex.com/rss", &xml, "<rss>"), "feed");
+        assert_eq!(k("https://ex.com/", &html, "<html>"), "homepage");
+        assert_eq!(
+            k(
+                "https://ex.com/2026/12/16/a-long-story-about-things.html",
+                &html,
+                "<html>"
+            ),
+            "article"
+        );
+        assert_eq!(k("https://ex.com/sports/", &html, "<html>"), "section");
+        assert_eq!(
+            head_end(b"<html><HEAD><title>x</title></HEAD><body>"),
+            Some(35)
+        );
+    }
 
     #[test]
     fn waits_between_requests_vary_around_the_delay() {
