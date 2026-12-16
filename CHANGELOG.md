@@ -7,6 +7,7 @@ All notable changes to this project are kept here. The format follows
 ## [Unreleased]
 
 ### Changed
+- With thousands of sites, memory stays bounded: a site's follow-up pass keeps its 60 best links, expired ones are dropped, and the sources file is written compactly.
 - Help and error messages of `rnews` and `newspaperd` fit 80 columns.
 - Notifications are off unless `[notifications] enabled = true`, as the configuration template already said.
 - The repository is now github.com/rangertaha/rnews, and the named user agent and robots.txt name are `rnews`.
@@ -16,6 +17,8 @@ All notable changes to this project are kept here. The format follows
 - Search providers: `rnews discover`, `rnews providers`, the MCP `discover` tool, `Client::add_leads` and `[[providers]]` (still read in older files, and ignored). Servers still take articles a client sends (`AddArticles`) and crawl their sites.
 
 ### Added
+- `rnews sources` (list, add, import, reject, approve, remove, pause, resume, crawl), as in the Go port. `sources import FILE|-` adds thousands of sites in a few calls, from a CSV (`domain`/`url`, `title`, `country`, `enabled`) or a plain list, paused unless `--approve`. `sources reject URL --reason TEXT [--purge]` marks a site invalid: never crawled, and never added again by imports or articles sent, until `sources approve`. New RPCs: ImportSources, RejectSource, ApproveSource.
+- A per-site yield budget: each crawl fetches 0.25x to 3x the usual number of links, by the site's score against the mean, so productive sites get more and quiet ones fewer.
 - Each newspaperd serves Prometheus metrics: `[metrics] listen` puts `/metrics`, `/healthz` and `/readyz` on a port of their own; empty (the default) serves them on the HTTP API when it is on, else on 127.0.0.1:7393; `off` turns them off. `/readyz` is on the HTTP API too.
 - `interests` is also `watches`, as in the Go port.
 - Entity resolution, shared with the Go port: names of an article are grouped (a surname or acronym joins its one full name), matched against every form an entity is known by (the new `names` table: written forms and derived surnames, initials and acronyms), and linked when the fit, the article's other entities and topics, and the entity's prominence clearly favour one; a different Wikidata ID never links. Accents and titles ("President", "Dr") are ignored when matching.

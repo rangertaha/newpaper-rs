@@ -15,6 +15,12 @@ service Newspaperd {
   // Store articles a client sends, and crawl their sites from then on.
   rpc AddArticles(AddArticlesRequest) returns (AddArticlesReply);
   rpc RemoveSource(RemoveSourceRequest) returns (RemoveSourceReply);
+  // Add many sites at once, such as a list of news sites.
+  rpc ImportSources(ImportSourcesRequest) returns (ImportSourcesReply);
+  // Mark a site invalid: never crawled or added again until approved.
+  rpc RejectSource(RejectSourceRequest) returns (RejectSourceReply);
+  // Undo a rejection, or start crawling a site imported paused.
+  rpc ApproveSource(ApproveSourceRequest) returns (ApproveSourceReply);
   // Crawl now: one source, or all of them when url is empty.
   rpc CrawlNow(CrawlNowRequest) returns (CrawlNowReply);
   // Stop or restart scheduled crawls (all sources, or one).
@@ -71,6 +77,11 @@ message SourceInfo {
   uint32 interval = 13;
   // Crawled every `interval` exactly, instead of adapting to what it yields.
   bool fixed = 14;
+  // Marked invalid: never crawled or added again until approved.
+  bool rejected = 15;
+  string reason = 16;
+  string title = 17;
+  string country = 18;
 }
 
 message StatusReply {
@@ -97,6 +108,48 @@ message AddSourceRequest {
 }
 
 message RemoveSourceRequest { string url = 1; }
+
+// A site of an imported list.
+message ImportedSite {
+  // A domain or URL.
+  string url = 1;
+  string title = 2;
+  string country = 3;
+}
+
+message ImportSourcesRequest {
+  repeated ImportedSite sites = 1;
+  // Crawl them; otherwise they are added paused, to approve later.
+  bool approve = 2;
+}
+
+message ImportSourcesReply {
+  // Added and crawled.
+  uint32 active = 1;
+  // Added paused (without approve).
+  uint32 paused = 2;
+  // There already; with approve, paused ones are resumed.
+  uint32 known = 3;
+  // Rejected before: left as they are.
+  uint32 rejected = 4;
+  // Not a site's address.
+  repeated string invalid = 5;
+}
+
+message RejectSourceRequest {
+  string url = 1;
+  string reason = 2;
+  // Delete its stored articles too.
+  bool purge = 3;
+}
+
+message RejectSourceReply {
+  bool rejected = 1;
+  uint64 purged = 2;
+}
+
+message ApproveSourceRequest { string url = 1; }
+message ApproveSourceReply { bool approved = 1; }
 message RemoveSourceReply { bool removed = 1; }
 
 message CrawlNowRequest { string url = 1; }

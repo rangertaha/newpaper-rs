@@ -253,6 +253,13 @@ enum Cmd {
     /// add`): `rnews add example.com --every 2h`.
     #[cfg(feature = "client")]
     Add(AddArgs),
+    /// The server's sites: list, add, import a list, reject (mark invalid),
+    /// approve, pause, resume, crawl, remove.
+    #[cfg(feature = "client")]
+    Sources {
+        #[command(subcommand)]
+        cmd: SourcesCmd,
+    },
     /// Control newspaperd, the crawling daemon.
     #[cfg(feature = "client")]
     Daemon {
@@ -500,6 +507,64 @@ enum ConfigCmd {
         #[arg(long)]
         daemon: bool,
     },
+}
+
+#[cfg(feature = "client")]
+#[derive(Subcommand, Debug)]
+enum SourcesCmd {
+    /// The server's sites and their schedules.
+    List {
+        /// Also rejected sites.
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Crawl a news site on a schedule.
+    Add(AddArgs),
+    /// Add the sites of a file: a CSV with a `domain` or `url` column
+    /// (and `title`, `country`, `enabled`), or one domain or URL a line,
+    /// `#` starting a comment. `-` reads standard input.
+    Import {
+        file: String,
+        /// Crawl them; otherwise they are added paused, to approve later.
+        #[arg(long)]
+        approve: bool,
+        /// Also rows with enabled=false.
+        #[arg(long)]
+        all: bool,
+        /// Only this country's (ISO code, e.g. GB).
+        #[arg(long)]
+        country: Option<String>,
+    },
+    /// Mark sites invalid: never crawled, and never added again (by
+    /// imports or articles sent) until approved.
+    Reject {
+        #[arg(required = true)]
+        urls: Vec<String>,
+        /// Why, kept with the site.
+        #[arg(long, default_value = "")]
+        reason: String,
+        /// Delete their stored articles too.
+        #[arg(long)]
+        purge: bool,
+    },
+    /// Crawl sites again: undo a rejection, or start one imported paused.
+    Approve {
+        #[arg(required = true)]
+        urls: Vec<String>,
+    },
+    /// Forget sites (they can be added again; see `reject`).
+    Remove {
+        #[arg(required = true)]
+        urls: Vec<String>,
+    },
+    /// Pause scheduled crawls of a site, or of all sites.
+    Pause { url: Option<String> },
+    /// Resume scheduled crawls of a site, or of all sites.
+    Resume { url: Option<String> },
+    /// Crawl a site (or all sites) now.
+    Crawl { url: Option<String> },
 }
 
 #[cfg(feature = "client")]
@@ -819,6 +884,8 @@ fn run(cli: Cli) -> Res<()> {
         Some(Cmd::Mcp) => mcp(g, &profiles),
         #[cfg(feature = "client")]
         Some(Cmd::Daemon { cmd }) => daemon_cmd(&client(g)?, cmd),
+        #[cfg(feature = "client")]
+        Some(Cmd::Sources { cmd }) => sources_cmd(&client(g)?, cmd),
         #[cfg(feature = "client")]
         Some(Cmd::Settings { cmd, json }) => settings_cmd(&client(g)?, cmd, json),
         #[cfg(feature = "client")]
@@ -2227,6 +2294,118 @@ fn interests_cmd(c: &newspaper::client::Client, cmd: Option<InterestCmd>, json: 
 }
 
 #[cfg(feature = "client")]
+fn sources_cmd(c: &newspaper::client::Client, cmd: SourcesCmd) -> Res<()> {
+    match cmd {
+        SourcesCmd::List { all, json } => {
+            let mut s = c.status()?;
+            s.sources.retain(|x| all || !x.rejected);
+            if json {
+                let v: Vec<_> = s
+                    .sources
+                    .iter()
+                    .map(|x| {
+                        serde_json::json!({
+                            "url": x.url, "site": x.site, "title": x.title, "country": x.country,
+                            "paused": x.paused, "rejected": x.rejected, "reason": x.reason,
+                            "crawling": x.crawling, "last_crawl": x.last_crawl,
+                            "next_crawl": x.next_crawl, "crawls": x.crawls,
+                            "last_found": x.last_found, "last_new": x.last_new,
+                            "last_error": x.last_error,
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                for x in &s.sources {
+                    let state = if x.rejected {
+                        "rejected"
+                    } else if x.crawling {
+                        "crawling"
+                    } else if x.paused {
+                        "paused"
+                    } else {
+                        "active"
+                    };
+                    let mut line = format!("{state:<9} {}", x.url);
+                    if !x.title.is_empty() {
+                        line += &format!("  {}", x.title);
+                    }
+                    if !x.reason.is_empty() {
+                        line += &format!("  ({})", x.reason);
+                    }
+                    println!("{line}");
+                }
+                eprintln!("{} sites", s.sources.len());
+            }
+        }
+        SourcesCmd::Add(a) => daemon_cmd(c, DaemonCmd::Add(a))?,
+        SourcesCmd::Import {
+            file,
+            approve,
+            all,
+            country,
+        } => {
+            let text = if file == "-" {
+                std::io::read_to_string(std::io::stdin())?
+            } else {
+                std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?
+            };
+            let list = newspaper::client::read_site_list(&text, all, country.as_deref());
+            let r = c.import_sources(&list.sites, approve)?;
+            let added = if approve {
+                format!("{} added as active", r.active)
+            } else {
+                format!("{} added paused", r.paused)
+            };
+            println!(
+                "{added}, {} already known, {} rejected before, {} invalid ({} rows skipped)",
+                r.known,
+                r.rejected,
+                r.invalid.len() + list.invalid,
+                list.skipped
+            );
+            for u in r.invalid.iter().take(20) {
+                eprintln!("invalid: {u}");
+            }
+        }
+        SourcesCmd::Reject {
+            urls,
+            reason,
+            purge,
+        } => {
+            for u in &urls {
+                let r = c.reject_source(u, &reason, purge)?;
+                let mut line = format!("rejected {u}");
+                if !r.rejected {
+                    line += " (was not a source; kept rejected)";
+                }
+                if purge {
+                    line += &format!(", {} articles deleted", r.purged);
+                }
+                println!("{line}");
+            }
+        }
+        SourcesCmd::Approve { urls } => {
+            for u in &urls {
+                if !c.approve_source(u)? {
+                    return Err(format!("no source {u}").into());
+                }
+                println!("approved {u}");
+            }
+        }
+        SourcesCmd::Remove { urls } => {
+            for url in urls {
+                daemon_cmd(c, DaemonCmd::Remove { url })?;
+            }
+        }
+        SourcesCmd::Pause { url } => daemon_cmd(c, DaemonCmd::Pause { url })?,
+        SourcesCmd::Resume { url } => daemon_cmd(c, DaemonCmd::Resume { url })?,
+        SourcesCmd::Crawl { url } => daemon_cmd(c, DaemonCmd::Crawl { url })?,
+    }
+    Ok(())
+}
+
+#[cfg(feature = "client")]
 fn daemon_cmd(c: &newspaper::client::Client, cmd: DaemonCmd) -> Res<()> {
     use newspaper::client::pb;
 
@@ -2274,7 +2453,9 @@ fn daemon_cmd(c: &newspaper::client::Client, cmd: DaemonCmd) -> Res<()> {
             s.db
         );
         for x in &s.sources {
-            let state = if x.crawling {
+            let state = if x.rejected {
+                "rejected"
+            } else if x.crawling {
                 "crawling"
             } else if x.paused {
                 "paused"
