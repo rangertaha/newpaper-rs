@@ -31,7 +31,7 @@ impl Default for Limits {
         Limits {
             min_free_memory_mb: 0,
             max_load_per_core: 1.5,
-            max_scale: 4.0,
+            max_scale: 16.0,
         }
     }
 }
@@ -43,6 +43,8 @@ pub struct Reading {
     pub total: u64,
     pub load: f64,
     pub cores: usize,
+    /// The memory is a cgroup's limit, not the machine's.
+    pub limited: bool,
 }
 
 #[derive(Debug)]
@@ -111,9 +113,11 @@ fn read() -> Option<Reading> {
         .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse().ok()))
         .unwrap_or(0.0);
     let (mut available, mut total) = (kb("MemAvailable:")?, kb("MemTotal:")?);
+    let mut limited = false;
     // Inside a memory-limited cgroup (a systemd scope with MemoryMax), its
     // limit is the memory there is.
     if let Some((max, current)) = cgroup_memory() {
+        limited = max < total;
         total = total.min(max);
         available = available.min(max.saturating_sub(current));
     }
@@ -122,6 +126,7 @@ fn read() -> Option<Reading> {
         total,
         load,
         cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+        limited,
     })
 }
 
@@ -139,9 +144,12 @@ fn cgroup_memory() -> Option<(u64, u64)> {
 }
 
 /// The memory floor in bytes, if any.
-fn floor(l: &Limits, total: u64) -> Option<u64> {
+fn floor(l: &Limits, total: u64, limited: bool) -> Option<u64> {
     match l.min_free_memory_mb {
         n if n < 0 => None,
+        // In a cgroup the system keeps its own memory: a tenth of the
+        // limit is enough.
+        0 if limited => Some(total / 10),
         0 => Some((1536u64 << 20).max(total / 10)),
         n => Some((n as u64) << 20),
     }
@@ -163,7 +171,7 @@ pub fn step(r: Reading) {
 fn next(s: &mut State, r: Reading, waiting: bool) {
     let l = s.limits;
     // How much more (above 1) or less (below 1) the machine can take.
-    let mem = floor(&l, r.total).map(|f| r.available as f64 / (2 * f).max(1) as f64);
+    let mem = floor(&l, r.total, r.limited).map(|f| r.available as f64 / (2 * f).max(1) as f64);
     let load = (l.max_load_per_core >= 0.0)
         .then(|| 0.75 * l.max_load_per_core * r.cores as f64 / r.load.max(0.05));
     let room = match (mem, load) {
@@ -262,6 +270,7 @@ mod tests {
             total: 16 * GB,
             load,
             cores: 4,
+            limited: false,
         }
     }
 
@@ -294,10 +303,10 @@ mod tests {
         for _ in 0..40 {
             n = step(at(12 * GB, 0.5), true);
         }
-        assert_eq!(n, 64);
+        assert_eq!(n, 256);
         // At the limit's three quarters with nothing waiting: it holds.
         let held = step(at(12 * GB, 4.5), false);
-        assert!((32..=64).contains(&held), "{held}");
+        assert!((128..=256).contains(&held), "{held}");
         // No floor, no load limit: never held back.
         let mut s = State {
             limits: Limits {

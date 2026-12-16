@@ -53,17 +53,20 @@
 # sources = ["https://www.example.com"]
 
 [load]
-# newspaperd watches the machine's free memory and load every two seconds
-# and takes on more or less work to keep it healthy: under pressure the
-# crawl workers, fetchers and feed readers halve at each reading (down to
-# one each); healthy, they grow back; with room to spare and work waiting,
-# up to max_scale times the configured. Work already running finishes.
+# newspaperd watches free memory and load every two seconds and sizes its
+# work to the headroom: each reading moves the crawl workers, fetchers,
+# feed readers and requests per site part of the way to what keeps free
+# memory at twice the floor and the load at three quarters of the limit.
+# It shrinks with a busy machine and grows into a quiet one, up to
+# max_scale times the configured counts, and never stops: at least one of
+# each keeps going. Inside a memory-limited cgroup (systemd MemoryMax) the
+# limit is the memory it counts.
 # Memory kept free, MB: 0 for the larger of 1536 and a tenth of the
-# memory; -1 for none. Under half of it, new work pauses.
+# memory (a tenth of a cgroup's limit); -1 for none.
 # min_free_memory_mb = 0
 # Highest one-minute load per core; -1 for none.
 # max_load_per_core = 1.5
-# max_scale = 4
+# max_scale = 16
 
 [metrics]
 # Prometheus metrics (GET /metrics), with /healthz and /readyz. Empty: on
