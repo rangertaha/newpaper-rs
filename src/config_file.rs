@@ -1,6 +1,6 @@
 //! Configuration files.
 //!
-//! The client (`newspaper`) and the service (`newspaperd`) have files of
+//! The client (`newsr`) and the service (`newspaperd`) have files of
 //! their own, both created with a commented template on first run:
 //!
 //! - the client reads `/etc/newspaper/config.toml`, then the user's
@@ -137,7 +137,7 @@ section!(
         feed_max_interval: u64,
         /// File of the sources and their schedule.
         state: PathBuf,
-        /// Sites added on start, besides those added with `newspaper daemon add`.
+        /// Sites added on start, besides those added with `newsr daemon add`.
         sources: Vec<String>,
     }
 );

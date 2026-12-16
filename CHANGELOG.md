@@ -113,6 +113,10 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- The command-line tool is now `newsr` (it was `newspaper`). The crate,
+  the `newspaperd` service, and the configuration and data directories
+  keep their names.
+
 - The body extractor considers divs of text written as lines between `<br>`s
   (Blogger posts, older sites), never takes the body from reader comments
   unless nothing else is left, and the text formatter no longer deletes the

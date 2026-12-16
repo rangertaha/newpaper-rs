@@ -42,16 +42,16 @@ run. The user unit uses the same port as the system one: run one of them.
 $ newspaper add example.com                      # same as daemon add
 $ newspaper add example.com --every 2h           # about every 2 hours, adapting
 $ newspaper add news.example.org --every 30m --fixed   # exactly every 30 minutes
-$ newspaper daemon add https://news.example.org --only-homepage -n 20
-$ newspaper daemon status [--json]
-$ newspaper daemon crawl [SITE]          # now
-$ newspaper daemon pause [SITE]          # all sites without SITE
-$ newspaper daemon resume [SITE]
-$ newspaper daemon remove URL
-$ newspaper daemon metrics [--prometheus]
-$ newspaper daemon feeds [SITE] [--all] [--json]   # feeds it reads
-$ newspaper daemon add-feed URL
-$ newspaper daemon remove-feed URL
+$ newsr daemon add https://news.example.org --only-homepage -n 20
+$ newsr daemon status [--json]
+$ newsr daemon crawl [SITE]          # now
+$ newsr daemon pause [SITE]          # all sites without SITE
+$ newsr daemon resume [SITE]
+$ newsr daemon remove URL
+$ newsr daemon metrics [--prometheus]
+$ newsr daemon feeds [SITE] [--all] [--json]   # feeds it reads
+$ newsr daemon add-feed URL
+$ newsr daemon remove-feed URL
 ```
 
 Sites added this way are kept across restarts. Sites in the `sources` list
@@ -59,13 +59,13 @@ of the `[daemon]` section are added on start; that does not change the
 settings of sites already there.
 
 Every user of the machine can use the service through its gRPC address:
-`newspaper tui`, `newspaper mcp` and `newspaper daemon` are its clients.
+`newsr tui`, `newsr mcp` and `newsr daemon` are its clients.
 The database itself belongs to the service's dynamic user.
 
 ## Articles sent by clients
 
 `AddArticles` takes up to 200 articles a call, such as the results of
-`newspaper discover QUERY --add`. newspaperd downloads and stores those it
+`newsr discover QUERY --add`. newspaperd downloads and stores those it
 does not have, under the same rules as crawls (no private addresses unless
 `allow_private_hosts`), and adds the site of each as a source, crawled on
 the schedule from then on.
@@ -95,10 +95,10 @@ matching `[watch]`, `[notifications]` sends a desktop notification through
 `NEWSPAPER_BODY`, `NEWSPAPER_SOURCE`, `NEWSPAPER_MATCHES` (the rules
 matched) and `NEWSPAPER_URLS` (one per line). New articles that match
 nothing are not notified, and neither are errors: those go to the log
-(the journal under systemd) and to the metrics (`newspaper daemon metrics`,
+(the journal under systemd) and to the metrics (`newsr daemon metrics`,
 `GET /metrics`): `daemon.crawl_errors`, `daemon.store_errors` and
 `daemon.notification_errors`. A failed crawl is also kept with the crawl's
-record (`newspaper db crawls`) and shown by `newspaper daemon status`.
+record (`newsr db crawls`) and shown by `newsr daemon status`.
 
 ## Schedule
 
@@ -113,7 +113,7 @@ With fewer than one, each empty crawl in a row doubles it, up to sixteen
 times. Matches of the watch rules in the last five crawls halve it. It
 always stays between `min_interval` and `max_interval`. Only articles not
 already in the database are downloaded.
-Each crawl is recorded with its counts and metrics (`newspaper db crawls`).
+Each crawl is recorded with its counts and metrics (`newsr db crawls`).
 
 ## Feeds
 
@@ -141,10 +141,10 @@ none makes it half as long again; a failure doubles it. It starts at
 `feed_max_interval` (360). Removing a site stops its feeds; pausing it
 pauses them.
 
-`newspaper daemon feeds` lists them, the most productive first:
+`newsr daemon feeds` lists them, the most productive first:
 
 ```console
-$ newspaper daemon feeds bbc.com
+$ newsr daemon feeds bbc.com
 rss       41 new  every    7m  next in 3m      https://feeds.bbci.co.uk/news/rss.xml
 sitemap   12 new  every   22m  next in 15m     https://www.bbc.com/sitemaps/https-sitemap-com-news-1.xml
 ```

@@ -1,16 +1,16 @@
 # AI agents (MCP)
 
-`newspaper mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
+`newsr mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
 server on standard input and output. Agents can extract articles, look up
 stored ones, and review them; reviews train the engine like
-`newspaper feedback`.
+`newsr feedback`.
 
 ## Connecting
 
 Claude Code:
 
 ```console
-$ claude mcp add newspaper -- newspaper mcp
+$ claude mcp add newsr -- newsr mcp
 ```
 
 Any MCP client:
@@ -28,7 +28,7 @@ database or configuration.
 
 ## Tools
 
-`newspaper mcp` works through the servers of the client's configuration
+`newsr mcp` works through the servers of the client's configuration
 (all of them, or the one `--server` names): stored articles come from
 them, each article once, and reviews go to every server that stores the
 article.

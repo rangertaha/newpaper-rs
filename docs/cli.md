@@ -1,16 +1,16 @@
 # Command line
 
-`newspaper --help` and `man newspaper` list every option. Options of
+`newsr --help` and `man newspaper` list every option. Options of
 newspaper4k's command line work the same.
 
 ## Articles
 
 ```console
-$ newspaper -u URL                                  # one article, as JSON
-$ newspaper -u URL1 -u URL2 --of csv -o out.csv     # several, as CSV
-$ newspaper --urls-from-file urls.txt --of text
-$ cat urls.txt | newspaper --urls-from-stdin
-$ newspaper --html-from-file page.html -u URL       # a page you already have
+$ newsr -u URL                                  # one article, as JSON
+$ newsr -u URL1 -u URL2 --of csv -o out.csv     # several, as CSV
+$ newsr --urls-from-file urls.txt --of text
+$ cat urls.txt | newsr --urls-from-stdin
+$ newsr --html-from-file page.html -u URL       # a page you already have
 ```
 
 | option | |
@@ -36,9 +36,9 @@ Each of these can also be set in the [configuration](configuration.md).
 ## News sites
 
 ```console
-$ newspaper source https://www.example.com --dry-run        # article URLs only
-$ newspaper source https://www.example.com -n 20 --save
-$ newspaper source https://www.example.com --only-homepage
+$ newsr source https://www.example.com --dry-run        # article URLs only
+$ newsr source https://www.example.com -n 20 --save
+$ newsr source https://www.example.com --only-homepage
 ```
 
 `source` reads the home page, finds the category pages and RSS feeds, and
@@ -48,13 +48,13 @@ to keep them). `-n` limits how many are downloaded and parsed.
 ## The database
 
 ```console
-$ newspaper db list [--site S] [--kind K] [--status pending|reviewed|rejected]
-$ newspaper db search WORDS... [--site S]
-$ newspaper db get ID|URL [--format json|csv|text]
-$ newspaper db revisions ID|URL
-$ newspaper db delete ID|URL
-$ newspaper db crawls [--site S]
-$ newspaper db stats
+$ newsr db list [--site S] [--kind K] [--status pending|reviewed|rejected]
+$ newsr db search WORDS... [--site S]
+$ newsr db get ID|URL [--format json|csv|text]
+$ newsr db revisions ID|URL
+$ newsr db delete ID|URL
+$ newsr db crawls [--site S]
+$ newsr db stats
 ```
 
 ## Servers
@@ -64,15 +64,15 @@ default first (see [configuration](configuration.md)). `--server NAME`, or
 a URL, picks another for one command.
 
 ```console
-$ newspaper servers [--json]                 # which answer, their articles and sites
-$ newspaper --server newsbox daemon status
+$ newsr servers [--json]                 # which answer, their articles and sites
+$ newsr --server newsbox daemon status
 ```
 
 ## Sites to crawl
 
 ```console
 $ newspaper add example.com --every 2h      # the default server crawls it
-$ newspaper --server newsbox add example.org --every 1d --fixed
+$ newsr --server newsbox add example.org --every 1d --fixed
 ```
 
 A domain is enough; https is assumed. `--every` takes `30m`, `2h`, `1d` or
@@ -86,11 +86,11 @@ Search providers find articles and the news sites they are on. Google News
 client only.
 
 ```console
-$ newspaper discover open source               # articles
-$ newspaper discover climate --sites           # the sites they are on
-$ newspaper discover --country GB --limit 20   # top stories
-$ newspaper discover rate cut --add            # send them to the server
-$ newspaper providers
+$ newsr discover open source               # articles
+$ newsr discover climate --sites           # the sites they are on
+$ newsr discover --country GB --limit 20   # top stories
+$ newsr discover rate cut --add            # send them to the server
+$ newsr providers
 ```
 
 With `--add` the server (`--server`, or the default) downloads and stores
@@ -100,9 +100,9 @@ first resolved to the articles' own addresses.
 ## Reading in the terminal
 
 ```console
-$ newspaper tui                           # all servers as one list
-$ newspaper --server newsbox tui          # one server
-$ newspaper tui --source human:alice      # who the reviews are from
+$ newsr tui                           # all servers as one list
+$ newsr --server newsbox tui          # one server
+$ newsr tui --source human:alice      # who the reviews are from
 ```
 
 The TUI is a client of [the service](daemon.md): it reads and reviews the
@@ -138,21 +138,21 @@ video, `mg` gallery, `mp` paywall, `me` error page, `ma` advertisement,
 `cw` authors, `cp` date, `ci` image, `cl` language, `cb` or `T` the text in
 `$EDITOR`), `r1` to `r5` rate the extraction and `u` clears what is
 pending; corrections show in yellow until sent, and `s` or `:w` sends them
-alone. A review is saved and trains the engine like `newspaper feedback`,
+alone. A review is saved and trains the engine like `newsr feedback`,
 on every server that has the article, and the review queue moves on.
 
 ## Reviews
 
 ```console
-$ newspaper review                                   # what to review first
-$ newspaper feedback URL --article --rating 4
-$ newspaper feedback URL --kind listing              # not an article
-$ newspaper feedback URL -c 'title=The Right Title' -c 'authors=Jane Doe, John Roe'
-$ newspaper feedback URL -c text=@body.txt           # a value from a file
-$ newspaper feedback URL -s 'title=h1.headline'      # a selector for the site
-$ newspaper feedback URL --remove 'div.newsletter'   # drop elements on the site
-$ newspaper feedback URL --strip 'title= \| Example News$'
-$ newspaper feedback --json review.json              # the whole review as JSON
+$ newsr review                                   # what to review first
+$ newsr feedback URL --article --rating 4
+$ newsr feedback URL --kind listing              # not an article
+$ newsr feedback URL -c 'title=The Right Title' -c 'authors=Jane Doe, John Roe'
+$ newsr feedback URL -c text=@body.txt           # a value from a file
+$ newsr feedback URL -s 'title=h1.headline'      # a selector for the site
+$ newsr feedback URL --remove 'div.newsletter'   # drop elements on the site
+$ newsr feedback URL --strip 'title= \| Example News$'
+$ newsr feedback --json review.json              # the whole review as JSON
 ```
 
 Kinds are `article`, `listing`, `video`, `gallery`, `paywall`, `error`,
@@ -162,9 +162,9 @@ Kinds are `article`, `listing`, `video`, `gallery`, `paywall`, `error`,
 ## What was learned
 
 ```console
-$ newspaper stats                    # every site, and the classifier
-$ newspaper stats example.com
-$ newspaper stats --prometheus       # this process's metrics
+$ newsr stats                    # every site, and the classifier
+$ newsr stats example.com
+$ newsr stats --prometheus       # this process's metrics
 $ newspaper forget example.com
 $ newspaper forget                   # everything
 ```
@@ -177,11 +177,11 @@ $ newspaper forget                   # everything
 $ newspaper languages
 $ newspaper popular              # home pages of popular news sites
 $ newspaper hot                  # trending search terms
-$ newspaper mcp                  # see MCP
-$ newspaper servers              # the servers of the configuration
-$ newspaper providers            # the search providers
-$ newspaper daemon ...           # see the service
-$ newspaper config path|show|init
+$ newsr mcp                  # see MCP
+$ newsr servers              # the servers of the configuration
+$ newsr providers            # the search providers
+$ newsr daemon ...           # see the service
+$ newsr config path|show|init
 ```
 
 ## Global options

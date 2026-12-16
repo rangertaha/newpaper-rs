@@ -3,7 +3,7 @@
 //! whether a page is an article, correct its fields and suggest cleaning
 //! rules. Reviews train the engine like [`crate::Article::learn`].
 //!
-//! With a [`crate::client::Pool`] (`newspaper mcp`), stored articles come
+//! With a [`crate::client::Pool`] (`newsr mcp`), stored articles come
 //! from the newspaperd servers of the configuration, each article once, and
 //! reviews go to every server that stores the article; agents can also
 //! list the servers, add sites and start crawls. Without one, a local
