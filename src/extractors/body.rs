@@ -65,6 +65,15 @@ pub struct BodyExtractor<'a> {
     stopwords: &'a StopWords,
 }
 
+/// True if the element holds at least two paragraphs of a few words.
+fn has_paragraphs(doc: &Document, n: NodeId) -> bool {
+    doc.find_all(n, "p")
+        .into_iter()
+        .filter(|&p| doc.text(p).split_whitespace().count() >= 8)
+        .nth(1)
+        .is_some()
+}
+
 fn elem_parent(doc: &Document, n: NodeId) -> Option<NodeId> {
     doc.parent(n).filter(|&p| doc.is_element(p))
 }
@@ -145,6 +154,21 @@ impl<'a> BodyExtractor<'a> {
             Some("div"),
             &[("class", &re)],
         ));
+        // Elements the page marks as its article text but that hold it
+        // outside paragraphs (Blogger's post body keeps it in spans): their
+        // text is scored only through them. Marked elements with paragraphs
+        // are found through those, which keeps galleries and widgets beside
+        // the paragraphs out.
+        let body_class =
+            parsers::ci_regex(r"\b(entry-content|post-body|article-body|article-text)\b");
+        let mut marked = parsers::by_attribs(doc, root, &[("itemprop", "articleBody")]);
+        marked.extend(parsers::get_tags_regex(
+            doc,
+            root,
+            Some("div"),
+            &[("class", &body_class)],
+        ));
+        divs.extend(marked.into_iter().filter(|&m| !has_paragraphs(doc, m)));
         if divs.is_empty() && out.len() < 5 {
             divs.extend(doc.find_all(root, "div"));
         } else {
@@ -359,6 +383,23 @@ fn highly_likely(doc: &Document, node: NodeId) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn marked_article_text_without_paragraphs_is_found() {
+        let post = "The certification body has published documents about the new device, and many people have been wondering what it is and when it will be sold. ".repeat(4);
+        let html = format!(
+            r#"<html><body><div id="header"><div class="descriptionwrapper"><p>The best site for all phone users and news of the phone world and the apps that you love to use.</p></div></div>
+            <div class="post-body entry-content" itemprop="articleBody"><br/><div><span>{post}</span></div><span>{post}</span></div></body></html>"#
+        );
+        let mut doc = Document::parse(&html);
+        let sw = StopWords::new("en").unwrap();
+        let top = BodyExtractor::new(&sw).extract(&mut doc).top_node.unwrap();
+        assert!(
+            doc.text(top).contains("certification body"),
+            "{}",
+            doc.text(top)
+        );
+    }
+
     use super::*;
 
     #[test]
