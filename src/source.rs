@@ -72,6 +72,12 @@ fn domain_to_filename(domain: &str) -> String {
     format!("{}.txt", f.trim_end_matches('-'))
 }
 
+/// Requests at once to one site.
+pub const MAX_PER_SITE: usize = 4;
+/// Downloads refused as too many (429) tried again, one at a time, per batch.
+const MAX_RETRIES: usize = 20;
+const RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
 /// A news site.
 #[derive(Debug, Clone)]
 pub struct Source {
@@ -154,6 +160,7 @@ impl Source {
             self.set_categories();
             self.download_categories();
             self.traverse_deeper();
+            self.keep_own_page();
         }
         self.parse_categories();
         if !only_homepage {
@@ -199,6 +206,7 @@ impl Source {
     }
 
     /// Downloads `urls` that robots.txt allows; others give `None`.
+    /// At most [`MAX_PER_SITE`] at a time.
     fn fetch_all(&self, urls: &[String]) -> Vec<Option<FetchResponse>> {
         let allowed: Vec<bool> = urls.iter().map(|u| self.allowed(u)).collect();
         let to_get: Vec<String> = urls
@@ -207,7 +215,24 @@ impl Source {
             .filter(|(_, a)| **a)
             .map(|(u, _)| u.clone())
             .collect();
-        let mut got = network::multithread_request(&to_get, &self.config).into_iter();
+        // One site at a time: a few requests at once, and those it refuses
+        // as too many (429) once more, slowly.
+        let mut polite = self.config.clone();
+        polite.number_threads = polite.number_threads.clamp(1, MAX_PER_SITE);
+        let mut got = network::multithread_request(&to_get, &polite);
+        let mut retries = 0;
+        for (r, u) in got.iter_mut().zip(&to_get) {
+            if retries >= MAX_RETRIES || !r.as_ref().is_some_and(|x| x.status == 429) {
+                continue;
+            }
+            retries += 1;
+            std::thread::sleep(RETRY_WAIT);
+            metrics::incr("source.retry_429");
+            if let Ok(again) = network::fetch(&network::FetchRequest::get(u), &self.config) {
+                *r = Some(again);
+            }
+        }
+        let mut got = got.into_iter();
         allowed
             .into_iter()
             .map(|a| if a { got.next().flatten() } else { None })
@@ -292,6 +317,31 @@ impl Source {
             .profiles
             .plan_traversal(&self.site(), urls, MAX_CATEGORIES);
         self.categories = planned.iter().map(|u| Category::new(u)).collect();
+    }
+
+    /// The page the source was given (`https://www.dw.com/en`) is one of
+    /// its categories even when the site's root (`/`) is another page, such
+    /// as a language picker; its HTML is already here.
+    fn keep_own_page(&mut self) {
+        if self.html.is_empty() {
+            return;
+        }
+        let me = urls::normalize_url(&self.url);
+        if self
+            .categories
+            .iter()
+            .any(|c| urls::normalize_url(&c.url) == me)
+        {
+            return;
+        }
+        self.categories.insert(
+            0,
+            Category {
+                url: self.url.clone(),
+                html: Some(self.html.clone()),
+                doc: self.doc.clone(),
+            },
+        );
     }
 
     pub fn download_categories(&mut self) {
@@ -482,8 +532,9 @@ impl Source {
     }
 
     fn new_article(&self, url: &str, from: &str, title: &str) -> Option<Article> {
+        let url = urls::strip_tracking(url);
         let mut a =
-            Article::with_source(url, from, title, &self.read_more_link, self.config.clone())
+            Article::with_source(&url, from, title, &self.read_more_link, self.config.clone())
                 .ok()?;
         a.discovered_from = Some(from.to_string());
         Some(a)
@@ -587,6 +638,14 @@ impl Source {
         let urls = self.article_urls();
         let responses = self.fetch_all(&urls);
         let mut failed = 0;
+        for (resp, u) in responses.iter().zip(&urls) {
+            if let Some(r) = resp
+                && r.status >= 400
+            {
+                metrics::incr(&format!("source.http_{}", r.status));
+                log::warn!("status {} for {u}", r.status);
+            }
+        }
         for (resp, a) in responses.into_iter().zip(self.articles.iter_mut()) {
             match resp.and_then(|r| network::response_html(&r, &a.config).map(|h| (h, r.history))) {
                 Some((html, history)) => {

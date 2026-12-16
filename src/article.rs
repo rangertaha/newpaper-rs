@@ -271,7 +271,8 @@ impl Article {
 
     /// Sets the text, cut to `max_text` characters.
     pub fn set_text(&mut self, t: &str) {
-        self.text = truncate_chars(t, self.config.max_text);
+        let t = drop_stamps(t);
+        self.text = truncate_chars(&t, self.config.max_text);
     }
 
     fn set_summary(&mut self, t: &str) {
@@ -828,6 +829,42 @@ mod tests {
             "{sel} {:?} {}",
             b.config.profiles.selector("daily.com", "body"),
             b.text
+        );
+    }
+}
+
+/// The text without paragraphs that are only a time ("02:40", "9.15 pm"),
+/// as live blogs put before each post.
+fn drop_stamps(t: &str) -> std::borrow::Cow<'_, str> {
+    static STAMP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)^\s*\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s*(?:[ap]\.?m\.?)?\s*(?:[A-Z]{2,4})?\s*$",
+        )
+        .unwrap()
+    });
+    if !t.split("\n\n").any(|p| STAMP.is_match(p)) {
+        return std::borrow::Cow::Borrowed(t);
+    }
+    std::borrow::Cow::Owned(
+        t.split("\n\n")
+            .filter(|p| !STAMP.is_match(p))
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    )
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    #[test]
+    fn time_stamps_are_not_text() {
+        let t = "02:40\n\nThe council changed hands.\n\n9.15 pm\n\nA recount: 3:2 for the leader.\n\n23:10 GMT";
+        assert_eq!(
+            super::drop_stamps(t),
+            "The council changed hands.\n\nA recount: 3:2 for the leader."
+        );
+        assert_eq!(
+            super::drop_stamps("No stamps 12:30 here."),
+            "No stamps 12:30 here."
         );
     }
 }

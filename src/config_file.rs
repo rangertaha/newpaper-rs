@@ -127,21 +127,14 @@ section!(
 );
 
 section!(
-    /// `[notifications]`: desktop notifications of newspaperd.
+    /// `[notifications]`: desktop notifications of newspaperd, sent only
+    /// for new articles that match `[watch]`.
     Notifications {
         enabled: bool,
-        /// After a crawl that stored new articles.
-        new_articles: bool,
-        /// Fewest new articles worth a notification.
-        min_new: u64,
-        /// After a crawl that failed.
-        errors: bool,
-        /// After a crawl that stored articles matching `[watch]`.
-        matches: bool,
         /// Command run instead of `notify-send`, by `sh -c`, with the
-        /// notification in `NEWSPAPER_EVENT`, `NEWSPAPER_TITLE`,
-        /// `NEWSPAPER_BODY`, `NEWSPAPER_SOURCE`, `NEWSPAPER_NEW` and
-        /// `NEWSPAPER_MATCHES`.
+        /// notification in `NEWSPAPER_TITLE`, `NEWSPAPER_BODY`,
+        /// `NEWSPAPER_SOURCE`, `NEWSPAPER_MATCHES` (the rules matched) and
+        /// `NEWSPAPER_URLS` (one per line).
         command: String,
     }
 );

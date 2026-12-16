@@ -108,7 +108,7 @@ pub fn extract(doc: &Document, language: &str) -> String {
     }
 
     if !used_delimiter {
-        for d in ["|", "-", "_", "/", " » "] {
+        for d in ["|", "｜", "-", "_", "/", " » "] {
             if title_text.contains(d) {
                 title_text = split_title(&title_text, d, &title_h1);
                 break;

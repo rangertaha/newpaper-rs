@@ -1,7 +1,8 @@
 # The crawling service
 
 `newspaperd` crawls news sites on a schedule, stores new articles in its
-database, watches them for words and patterns, and sends notifications.
+database, watches them for words and patterns, and notifies users of
+the articles that match.
 Clients on the same machine talk to it by gRPC; remote ones by HTTP/JSON.
 Clients find new sites with their [search providers](cli.md#finding-news)
 and send it what they find: it stores those articles and crawls their sites
@@ -85,12 +86,16 @@ a crawl's `limit`, the links likeliest to match are downloaded first;
 sections that gave matches are visited first and a level deeper; sites with
 matches in their last five crawls are crawled twice as often.
 
-`[notifications]` sends desktop notifications through `notify-send`, or
-runs a `command` instead, after crawls that stored new articles
-(`new_articles`, `min_new`), stored matches (`matches`) or failed
-(`errors`). The command gets `NEWSPAPER_EVENT` (`new_articles`, `matches`
-or `error`), `NEWSPAPER_TITLE`, `NEWSPAPER_BODY`, `NEWSPAPER_SOURCE`,
-`NEWSPAPER_NEW` and `NEWSPAPER_MATCHES`.
+Users are notified only of matches: after a crawl that stored articles
+matching `[watch]`, `[notifications]` sends a desktop notification through
+`notify-send`, or runs its `command` instead, with `NEWSPAPER_TITLE`,
+`NEWSPAPER_BODY`, `NEWSPAPER_SOURCE`, `NEWSPAPER_MATCHES` (the rules
+matched) and `NEWSPAPER_URLS` (one per line). New articles that match
+nothing are not notified, and neither are errors: those go to the log
+(the journal under systemd) and to the metrics (`newspaper daemon metrics`,
+`GET /metrics`): `daemon.crawl_errors`, `daemon.store_errors` and
+`daemon.notification_errors`. A failed crawl is also kept with the crawl's
+record (`newspaper db crawls`) and shown by `newspaper daemon status`.
 
 ## Schedule
 
