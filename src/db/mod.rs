@@ -695,7 +695,8 @@ pub mod entity_type {
     pub const ORG: &str = "ORG";
     pub const LOCATION: &str = "LOCATION";
     pub const MISC: &str = "MISC";
-    pub const ALL: &[&str] = &[PERSON, ORG, LOCATION, MISC];
+    pub const EVENT: &str = "EVENT";
+    pub const ALL: &[&str] = &[PERSON, ORG, LOCATION, EVENT, MISC];
 
     /// The type a name stands for, case ignored: also "organization",
     /// "place", "GPE"...
@@ -704,7 +705,8 @@ pub mod entity_type {
             "PERSON" | "PER" | "PEOPLE" => PERSON,
             "ORG" | "ORGANIZATION" | "ORGANISATION" | "COMPANY" => ORG,
             "LOCATION" | "LOC" | "PLACE" | "GPE" | "COUNTRY" | "CITY" => LOCATION,
-            "MISC" | "OTHER" | "EVENT" => MISC,
+            "EVENT" | "EVENTS" => EVENT,
+            "MISC" | "OTHER" => MISC,
             _ => return None,
         })
     }
@@ -773,7 +775,7 @@ pub fn clean_entity_name(entity_type: &str, name: &str) -> Option<String> {
         .or_else(|| n.strip_suffix("\u{2019}s"))
         .unwrap_or(n)
         .trim();
-    if n.is_empty()
+    if n.chars().count() < 2
         || n.eq_ignore_ascii_case("nil")
         || !n.chars().any(char::is_uppercase)
         || (entity_type == entity_type::MISC && !n.contains(char::is_whitespace))
@@ -1496,6 +1498,22 @@ fn kind_name(k: PageKind) -> String {
 }
 
 impl SqliteStore {
+    /// Whether exactly one PERSON entity has `surname` (a key) as the last
+    /// word of a longer name.
+    fn one_person_named(&self, surname: &str) -> Result<bool> {
+        let like = format!("% {surname}");
+        self.block(async {
+            let n = entity::Entity::find()
+                .filter(entity::Column::EntityType.eq(entity_type::PERSON))
+                .filter(entity::Column::Key.like(like))
+                .limit(2)
+                .all(&self.db)
+                .await?
+                .len();
+            Ok(n == 1)
+        })
+    }
+
     /// The first column of the first row of `sql`, as a number (0 if
     /// none): for reports such as [`crate::quality`].
     pub fn sql_number(&self, sql: &str) -> Result<f64> {
@@ -2483,7 +2501,15 @@ impl Store for SqliteStore {
         let mut named: Vec<(String, String)> = Vec::new();
         let mut given: Vec<&NamedEntity> = Vec::new();
         for e in entities {
-            let t = entity_type::parse(&e.entity_type).unwrap_or(entity_type::MISC);
+            let mut t = entity_type::parse(&e.entity_type).unwrap_or(entity_type::MISC);
+            // A lone word cleaning would drop ("Trump") is the person when
+            // exactly one stored person has it for a surname.
+            if t == entity_type::MISC && !e.name.trim().contains(char::is_whitespace) {
+                let key = entity_key(&e.name);
+                if key.chars().count() >= 3 && self.one_person_named(&key)? {
+                    t = entity_type::PERSON;
+                }
+            }
             if let Some(name) = clean_entity_name(t, &e.name) {
                 named.push((t.to_string(), name));
                 given.push(e);
@@ -3069,7 +3095,7 @@ mod tests {
                 ("LOCATION", "U.S.", 3),
                 ("PERSON", "Jane Doe", 1),
                 ("LOCATION", "Paris", 1),
-                ("MISC", "World Cup", 1)
+                ("EVENT", "World Cup", 1)
             ],
         );
         let us = &got[0].0;
@@ -3305,6 +3331,32 @@ mod tests {
         let who = entity_of(&s, f, "world health organization");
         let g = with_names(&s, 7, &[("ORG", "WHO", "")]);
         assert_eq!(entity_of(&s, g, "who"), who);
+    }
+
+    #[test]
+    fn a_surname_alone_is_the_one_person_with_it() {
+        // Shared cases 13-15 with the Go port.
+        let s = SqliteStore::memory().unwrap();
+        let a = with_names(
+            &s,
+            13,
+            &[
+                ("PERSON", "Donald Trump", ""),
+                ("LOCATION", "Washington", ""),
+            ],
+        );
+        let trump = entity_of(&s, a, "donald trump");
+        let b = with_names(&s, 14, &[("MISC", "Trump", ""), ("LOCATION", "Moscow", "")]);
+        assert_eq!(entity_of(&s, b, "trump"), trump);
+        let c = with_names(&s, 15, &[("PERSON", "Trump", "")]);
+        assert_eq!(entity_of(&s, c, "trump"), trump);
+        let strays = s
+            .top_entities(None, 100)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.name == "Trump")
+            .count();
+        assert_eq!(strays, 0);
     }
 
     #[test]

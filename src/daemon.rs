@@ -1276,6 +1276,12 @@ impl Daemon {
             f.failures = 0;
             f.last_error.clear();
         }
+        // Items left for the next read must be fetched again: a 304 to
+        // the conditional request would hide them until the feed changed.
+        if backlog > 0 {
+            f.etag.clear();
+            f.last_modified.clear();
+        }
         f.last_new = new as i64;
         f.new_total += new as i64;
         let watching = !self.watch().is_empty();

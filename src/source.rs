@@ -451,7 +451,12 @@ impl Source {
         queue.retain(|u| !crate::sitemap::media_sitemap(u));
         queue.sort_by_key(|u| !u.to_ascii_lowercase().contains("news"));
         if queue.is_empty() {
-            for p in ["news-sitemap.xml", "sitemap.xml"] {
+            for p in [
+                "news-sitemap.xml",
+                "sitemap-google-news.xml",
+                "sitemap_news.xml",
+                "sitemap.xml",
+            ] {
                 queue.push(format!("{}://{}/{p}", self.scheme, self.domain));
             }
         }

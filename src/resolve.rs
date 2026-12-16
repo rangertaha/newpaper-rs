@@ -351,6 +351,23 @@ pub fn decide(g: &Group, wikidata: Option<&str>, cands: &[Candidate]) -> Option<
     {
         return Some(c.id);
     }
+    // A surname alone ("Trump") is the one person named with it ("Donald
+    // Trump"); with two ("Smith"), scoring decides.
+    if !g.key.contains(' ')
+        && (g.entity_type == entity_type::PERSON || g.entity_type == entity_type::MISC)
+    {
+        let people: Vec<&&Candidate> = cands
+            .iter()
+            .filter(|c| {
+                c.entity_type == entity_type::PERSON
+                    && c.key.contains(' ')
+                    && c.key.rsplit(' ').next() == Some(g.key.as_str())
+            })
+            .collect();
+        if let [one] = people.as_slice() {
+            return Some(one.id);
+        }
+    }
     let mut scored: Vec<(f64, i64)> = cands
         .iter()
         .map(|c| (score(&g.entity_type, c), c.id))
