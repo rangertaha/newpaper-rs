@@ -89,9 +89,36 @@ pub fn get_tags_regex(
         .collect()
 }
 
-/// Compiles a case-insensitive regex.
+/// Compiles a case-insensitive regex (once: see [`regex()`]).
 pub fn ci_regex(pattern: &str) -> Regex {
-    Regex::new(&format!("(?i){pattern}")).expect("valid regex")
+    regex(&format!("(?i){pattern}"))
+}
+
+/// Compiles a regex once per process: extraction asks for the same few
+/// patterns for every element of every page, and compiling one costs far
+/// more than matching. A compiled regex is cheap to clone.
+pub fn regex(pattern: &str) -> Regex {
+    try_regex(pattern).expect("valid regex")
+}
+
+/// [`regex()`] for patterns that may be invalid (from site profiles): `None`
+/// for those.
+pub fn try_regex(pattern: &str) -> Option<Regex> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, RwLock};
+    static CACHE: LazyLock<RwLock<HashMap<String, Regex>>> =
+        LazyLock::new(|| RwLock::new(HashMap::new()));
+    if let Some(r) = CACHE.read().unwrap_or_else(|e| e.into_inner()).get(pattern) {
+        return Some(r.clone());
+    }
+    let r = Regex::new(pattern).ok()?;
+    let mut c = CACHE.write().unwrap_or_else(|e| e.into_inner());
+    // Patterns come from the code and the site profiles: a few hundred.
+    if c.len() >= 4096 {
+        c.clear();
+    }
+    c.insert(pattern.to_string(), r.clone());
+    Some(r)
 }
 
 /// `<meta>` elements anywhere in the document whose `name`, `property` or
@@ -197,6 +224,15 @@ pub fn is_highlink_density(doc: &Document, node: NodeId, stopwords: Option<&Stop
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regexes_are_compiled_once() {
+        let a = regex(r"^cached-\d+$");
+        let b = regex(r"^cached-\d+$");
+        assert!(a.is_match("cached-12") && a.as_str() == b.as_str());
+        assert!(ci_regex("^Story").is_match("STORY time"));
+        assert!(try_regex("(unclosed").is_none());
+    }
 
     #[test]
     fn attribute_matching() {

@@ -126,7 +126,7 @@ fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
     s.limit = a.limit.or(fd.limit).unwrap_or(50);
     s.feeds.min = minutes(fd.feed_min_interval.unwrap_or(5).max(1));
     s.feeds.max = minutes(fd.feed_max_interval.unwrap_or(360)).max(s.feeds.min);
-    s.feeds.start = minutes(fd.feed_interval.unwrap_or(15)).clamp(s.feeds.min, s.feeds.max);
+    s.feeds.start = minutes(fd.feed_interval.unwrap_or(10)).clamp(s.feeds.min, s.feeds.max);
     s.notify = newspaper::notify::Notifier::from_config(&file.notifications);
     s.watch = newspaper::watch::Watch::new(
         file.watch.keywords.iter().flatten(),

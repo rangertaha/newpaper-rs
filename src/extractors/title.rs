@@ -1,8 +1,6 @@
 //! The article title, chosen between `<title>`, the longest `<h1>` and the
 //! Open Graph and other meta titles.
 
-use regex::Regex;
-
 use crate::dom::Document;
 use crate::languages::language_regex;
 use crate::parsers;
@@ -32,7 +30,7 @@ fn meta_title(doc: &Document) -> String {
 /// Of the pieces of `title` split on `delimiter`, the one containing `hint`
 /// or else the longest.
 fn split_title(title: &str, delimiter: &str, hint: &str) -> String {
-    let filter = Regex::new(r"[^a-zA-Z0-9 ]").unwrap();
+    let filter = crate::parsers::regex(r"[^a-zA-Z0-9 ]");
     let hint = if hint.is_empty() {
         String::new()
     } else {
@@ -86,7 +84,7 @@ pub fn extract(doc: &Document, language: &str) -> String {
     }
     let title_fb = meta_title(doc);
 
-    let filter = Regex::new(&format!("[^{}]", language_regex(language))).unwrap();
+    let filter = crate::parsers::regex(&format!("[^{}]", language_regex(language)));
     let norm = |s: &str| filter.replace_all(s, "").to_lowercase();
     let f_title = norm(&title_text);
     let f_h1 = norm(&title_h1);

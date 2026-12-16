@@ -234,7 +234,7 @@ impl Extractor for FieldRulesStep {
         let rules = a.config.profiles.cleaning(&site_of(&a.url));
         for (field, pats) in &rules.strip_patterns {
             for p in pats {
-                let Ok(re) = regex::Regex::new(p) else {
+                let Some(re) = crate::parsers::try_regex(p) else {
                     continue;
                 };
                 let apply = |s: &str| re.replace_all(s, "").trim().to_string();

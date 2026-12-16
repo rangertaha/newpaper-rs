@@ -2105,7 +2105,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{feeds:#?}"))
             .clone();
         assert_eq!(rss.kind, "rss");
-        assert!(rss.next_read > now() + 600, "{rss:?}");
+        assert!(rss.next_read > now() + 540, "{rss:?}");
         let section = feeds
             .iter()
             .find(|f| f.url.ends_with("/section/atom.xml"))
@@ -2132,14 +2132,14 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        assert_eq!(f.interval, 450, "half of 15 minutes");
+        assert_eq!(f.interval, 300, "half of 10 minutes");
         assert_eq!(f.etag, "\"v4\"");
 
         // Nothing new (304): read less often.
         d.read_feed(f.clone());
         let f = read(&rss.url);
         assert_eq!((f.last_status, f.last_new, f.reads), (304, 0, 2), "{f:?}");
-        assert_eq!(f.interval, 675);
+        assert_eq!(f.interval, 450);
 
         // The section's feed is missing: dropped after two tries.
         d.read_feed(section.clone());
