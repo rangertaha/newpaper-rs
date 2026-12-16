@@ -34,6 +34,11 @@ service Newspaperd {
   // Topics and named entities. Matching links are downloaded first, and
   // matching articles steer the crawl and are notified.
   rpc ListInterests(ListInterestsRequest) returns (ListInterestsReply);
+  // Settings that can change while the service runs. The configuration
+  // file gives the defaults; a change is kept by the server across
+  // restarts until reset.
+  rpc ListSettings(ListSettingsRequest) returns (ListSettingsReply);
+  rpc SetSetting(SetSettingRequest) returns (Setting);
   rpc AddInterest(AddInterestRequest) returns (AddInterestReply);
   rpc RemoveInterest(RemoveInterestRequest) returns (RemoveInterestReply);
 
@@ -126,6 +131,21 @@ message Interest {
   repeated string matches = 5;
   string created_at = 6;
 }
+message Setting {
+  // As in the configuration file: section.key, e.g. http.max_per_site.
+  string key = 1;
+  // The value in force.
+  string value = 2;
+  // What it is.
+  string about = 3;
+  // A client changed it (else it is the configuration file's).
+  bool changed = 4;
+}
+message ListSettingsRequest {}
+message ListSettingsReply { repeated Setting settings = 1; }
+// reset: back to the configuration file's value (value is ignored).
+message SetSettingRequest { string key = 1; string value = 2; bool reset = 3; }
+
 message ListInterestsRequest {}
 message ListInterestsReply { repeated Interest interests = 1; }
 // A topic is given by IPTC code or label.

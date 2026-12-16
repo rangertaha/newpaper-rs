@@ -195,6 +195,7 @@ pub fn annotations(tool: &str) -> Value {
             | "get_story"
             | "list_entities"
             | "list_interests"
+            | "list_settings"
             | "quality_report"
             | "news_sites"
     );
