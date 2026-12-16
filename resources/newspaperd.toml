@@ -7,7 +7,7 @@
 # Every setting is optional: uncomment what you want to change.
 
 [daemon]
-# Address of the gRPC API, for `newsr`, its terminal reader and its MCP
+# Address of the gRPC API, for `rnews`, its terminal reader and its MCP
 # server on this machine. A loopback address: 127.0.0.1 or [::1].
 # listen = "127.0.0.1:7171"
 # Address of the HTTP/JSON API, for clients on other machines; off unless
@@ -49,8 +49,21 @@
 # feed_max_interval = 360
 # File of the sources and their schedule; default DATA_DIR/sources.json.
 # state = "~/.local/share/newspaper/sources.json"
-# Sites added on start, besides those added with `newsr daemon add`.
+# Sites added on start, besides those added with `rnews daemon add`.
 # sources = ["https://www.example.com"]
+
+[load]
+# newspaperd watches the machine's free memory and load every two seconds
+# and takes on more or less work to keep it healthy: under pressure the
+# crawl workers, fetchers and feed readers halve at each reading (down to
+# one each); healthy, they grow back; with room to spare and work waiting,
+# up to max_scale times the configured. Work already running finishes.
+# Memory kept free, MB: 0 for the larger of 1536 and a tenth of the
+# memory; -1 for none. Under half of it, new work pauses.
+# min_free_memory_mb = 0
+# Highest one-minute load per core; -1 for none.
+# max_load_per_core = 1.5
+# max_scale = 4
 
 [tracing]
 # Each article's way through the service, timed stage by stage (queue
@@ -181,7 +194,7 @@
 # profiles = "~/.local/share/newspaper/profiles.json"
 
 [backfill]
-# `newsr db backfill SITE --from DAY`: a site's articles of past dates,
+# `rnews db backfill SITE --from DAY`: a site's articles of past dates,
 # found in its archive sitemaps.
 # Also look in the Wayback Machine's index (web.archive.org) for sites
 # without archive sitemaps.

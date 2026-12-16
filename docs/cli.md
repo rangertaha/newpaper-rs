@@ -1,16 +1,16 @@
 # Command line
 
-`newsr --help` and `man newspaper` list every option. Options of
+`rnews --help` and `man newspaper` list every option. Options of
 newspaper4k's command line work the same.
 
 ## Articles
 
 ```console
-$ newsr -u URL                                  # one article, as JSON
-$ newsr -u URL1 -u URL2 --of csv -o out.csv     # several, as CSV
-$ newsr --urls-from-file urls.txt --of text
-$ cat urls.txt | newsr --urls-from-stdin
-$ newsr --html-from-file page.html -u URL       # a page you already have
+$ rnews -u URL                                  # one article, as JSON
+$ rnews -u URL1 -u URL2 --of csv -o out.csv     # several, as CSV
+$ rnews --urls-from-file urls.txt --of text
+$ cat urls.txt | rnews --urls-from-stdin
+$ rnews --html-from-file page.html -u URL       # a page you already have
 ```
 
 | option | |
@@ -36,9 +36,9 @@ Each of these can also be set in the [configuration](configuration.md).
 ## News sites
 
 ```console
-$ newsr source https://www.example.com --dry-run        # article URLs only
-$ newsr source https://www.example.com -n 20 --save
-$ newsr source https://www.example.com --only-homepage
+$ rnews source https://www.example.com --dry-run        # article URLs only
+$ rnews source https://www.example.com -n 20 --save
+$ rnews source https://www.example.com --only-homepage
 ```
 
 `source` reads the home page, finds the category pages and RSS feeds, and
@@ -48,13 +48,13 @@ to keep them). `-n` limits how many are downloaded and parsed.
 ## The database
 
 ```console
-$ newsr db list [--site S] [--kind K] [--status pending|reviewed|rejected]
-$ newsr db search WORDS... [--site S]
-$ newsr db get ID|URL [--format json|csv|text]
-$ newsr db revisions ID|URL
-$ newsr db delete ID|URL
-$ newsr db crawls [--site S]
-$ newsr db stats
+$ rnews db list [--site S] [--kind K] [--status pending|reviewed|rejected]
+$ rnews db search WORDS... [--site S]
+$ rnews db get ID|URL [--format json|csv|text]
+$ rnews db revisions ID|URL
+$ rnews db delete ID|URL
+$ rnews db crawls [--site S]
+$ rnews db stats
 ```
 
 ## Servers
@@ -64,15 +64,15 @@ default first (see [configuration](configuration.md)). `--server NAME`, or
 a URL, picks another for one command.
 
 ```console
-$ newsr servers [--json]                 # which answer, their articles and sites
-$ newsr --server newsbox daemon status
+$ rnews servers [--json]                 # which answer, their articles and sites
+$ rnews --server newsbox daemon status
 ```
 
 ## Sites to crawl
 
 ```console
 $ newspaper add example.com --every 2h      # the default server crawls it
-$ newsr --server newsbox add example.org --every 1d --fixed
+$ rnews --server newsbox add example.org --every 1d --fixed
 ```
 
 A domain is enough; https is assumed. `--every` takes `30m`, `2h`, `1d` or
@@ -86,11 +86,11 @@ Search providers find articles and the news sites they are on. Google News
 client only.
 
 ```console
-$ newsr discover open source               # articles
-$ newsr discover climate --sites           # the sites they are on
-$ newsr discover --country GB --limit 20   # top stories
-$ newsr discover rate cut --add            # send them to the server
-$ newsr providers
+$ rnews discover open source               # articles
+$ rnews discover climate --sites           # the sites they are on
+$ rnews discover --country GB --limit 20   # top stories
+$ rnews discover rate cut --add            # send them to the server
+$ rnews providers
 ```
 
 With `--add` the server (`--server`, or the default) downloads and stores
@@ -100,9 +100,9 @@ first resolved to the articles' own addresses.
 ## Reading in the terminal
 
 ```console
-$ newsr tui                           # all servers as one list
-$ newsr --server newsbox tui          # one server
-$ newsr tui --source human:alice      # who the reviews are from
+$ rnews tui                           # all servers as one list
+$ rnews --server newsbox tui          # one server
+$ rnews tui --source human:alice      # who the reviews are from
 ```
 
 The TUI is a client of [the service](daemon.md): it reads and reviews the
@@ -138,21 +138,21 @@ video, `mg` gallery, `mp` paywall, `me` error page, `ma` advertisement,
 `cw` authors, `cp` date, `ci` image, `cl` language, `cb` or `T` the text in
 `$EDITOR`), `r1` to `r5` rate the extraction and `u` clears what is
 pending; corrections show in yellow until sent, and `s` or `:w` sends them
-alone. A review is saved and trains the engine like `newsr feedback`,
+alone. A review is saved and trains the engine like `rnews feedback`,
 on every server that has the article, and the review queue moves on.
 
 ## Reviews
 
 ```console
-$ newsr review                                   # what to review first
-$ newsr feedback URL --article --rating 4
-$ newsr feedback URL --kind listing              # not an article
-$ newsr feedback URL -c 'title=The Right Title' -c 'authors=Jane Doe, John Roe'
-$ newsr feedback URL -c text=@body.txt           # a value from a file
-$ newsr feedback URL -s 'title=h1.headline'      # a selector for the site
-$ newsr feedback URL --remove 'div.newsletter'   # drop elements on the site
-$ newsr feedback URL --strip 'title= \| Example News$'
-$ newsr feedback --json review.json              # the whole review as JSON
+$ rnews review                                   # what to review first
+$ rnews feedback URL --article --rating 4
+$ rnews feedback URL --kind listing              # not an article
+$ rnews feedback URL -c 'title=The Right Title' -c 'authors=Jane Doe, John Roe'
+$ rnews feedback URL -c text=@body.txt           # a value from a file
+$ rnews feedback URL -s 'title=h1.headline'      # a selector for the site
+$ rnews feedback URL --remove 'div.newsletter'   # drop elements on the site
+$ rnews feedback URL --strip 'title= \| Example News$'
+$ rnews feedback --json review.json              # the whole review as JSON
 ```
 
 Kinds are `article`, `listing`, `video`, `gallery`, `paywall`, `error`,
@@ -162,9 +162,9 @@ Kinds are `article`, `listing`, `video`, `gallery`, `paywall`, `error`,
 ## What was learned
 
 ```console
-$ newsr stats                    # every site, and the classifier
-$ newsr stats example.com
-$ newsr stats --prometheus       # this process's metrics
+$ rnews stats                    # every site, and the classifier
+$ rnews stats example.com
+$ rnews stats --prometheus       # this process's metrics
 $ newspaper forget example.com
 $ newspaper forget                   # everything
 ```
@@ -174,17 +174,17 @@ $ newspaper forget                   # everything
 ## Other commands
 
 ```console
-$ newsr languages
-$ newsr popular              # home pages of popular news sites
-$ newsr sites --country gb   # known news sites (14,000+), by country or name
-$ newsr sites https://www.bbc.co.uk/news   # is this a known news site?
-$ newsr sites --country de --limit 20 --add   # crawl them on the server
-$ newsr hot                  # trending search terms
-$ newsr mcp                  # see MCP
-$ newsr servers              # the servers of the configuration
-$ newsr providers            # the search providers
-$ newsr daemon ...           # see the service
-$ newsr config path|show|init
+$ rnews languages
+$ rnews popular              # home pages of popular news sites
+$ rnews sites --country gb   # known news sites (14,000+), by country or name
+$ rnews sites https://www.bbc.co.uk/news   # is this a known news site?
+$ rnews sites --country de --limit 20 --add   # crawl them on the server
+$ rnews hot                  # trending search terms
+$ rnews mcp                  # see MCP
+$ rnews servers              # the servers of the configuration
+$ rnews providers            # the search providers
+$ rnews daemon ...           # see the service
+$ rnews config path|show|init
 ```
 
 ## Global options

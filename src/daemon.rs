@@ -104,6 +104,18 @@ pub mod live {
             "notifications.enabled",
             "desktop notifications of watched stories: true or false",
         ),
+        (
+            "load.min_free_memory_mb",
+            "memory kept free, MB; 0: the larger of 1536 and a tenth; -1: none",
+        ),
+        (
+            "load.max_load_per_core",
+            "highest one-minute load per core; -1: no limit",
+        ),
+        (
+            "load.max_scale",
+            "most the work grows to with room to spare, times the configured",
+        ),
     ];
 
     fn mins(d: Duration) -> String {
@@ -128,6 +140,9 @@ pub mod live {
             "http.host_delay_jitter" => c.host_delay_jitter.to_string(),
             "http.request_timeout" => c.request_timeout.as_secs().to_string(),
             "notifications.enabled" => s.notify.enabled.to_string(),
+            "load.min_free_memory_mb" => s.load.min_free_memory_mb.to_string(),
+            "load.max_load_per_core" => s.load.max_load_per_core.to_string(),
+            "load.max_scale" => s.load.max_scale.to_string(),
             _ => String::new(),
         }
     }
@@ -166,6 +181,19 @@ pub mod live {
             "http.request_timeout" => c.request_timeout = Duration::from_secs(positive()?),
             "notifications.enabled" => {
                 s.notify.enabled = v.parse().map_err(|_| bad())?;
+            }
+            "load.min_free_memory_mb" => {
+                s.load.min_free_memory_mb = v.parse().map_err(|_| bad())?;
+            }
+            "load.max_load_per_core" => {
+                s.load.max_load_per_core = v.parse().map_err(|_| bad())?;
+            }
+            "load.max_scale" => {
+                let x: f64 = v.parse().map_err(|_| bad())?;
+                if !(1.0..=16.0).contains(&x) {
+                    return Err(bad());
+                }
+                s.load.max_scale = x;
             }
             _ => {
                 let known: Vec<&str> = KEYS.iter().map(|(k, _)| *k).collect();
@@ -215,6 +243,8 @@ pub struct Settings {
     pub feeds: crate::feeds::Schedule,
     /// Writes AI stories this often, when set (`[stories]`).
     pub stories: Option<(crate::stories::Options, Duration)>,
+    /// How far the machine's memory and load let the work grow or shrink.
+    pub load: crate::load::Limits,
 }
 
 impl Default for Settings {
@@ -234,6 +264,7 @@ impl Default for Settings {
             watch: crate::watch::Watch::default(),
             feeds: crate::feeds::Schedule::default(),
             stories: None,
+            load: crate::load::Limits::default(),
         }
     }
 }
@@ -653,6 +684,7 @@ impl Daemon {
                 log::warn!("ignoring the setting {k} = {v}: {e}");
             }
         }
+        crate::load::set_limits(s.load);
         *self.settings.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(s);
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(c);
         Ok(())
@@ -794,17 +826,23 @@ impl Daemon {
         if self.running.swap(true, Ordering::SeqCst) {
             return;
         }
+        crate::load::set_limits(self.settings().load);
+        crate::load::start();
         crate::frontier::install(self.settings().fetchers);
         let (tx, rx) = mpsc::channel::<String>();
         *lock(&self.jobs) = Some(tx);
         let rx = Arc::new(Mutex::new(rx));
-        for i in 0..self.settings().workers.max(1) {
+        let workers = self.settings().workers.max(1);
+        // Enough threads for the load share's growth; those past the share
+        // wait.
+        for i in 0..crate::load::most(workers) {
             let d = Arc::clone(self);
             let rx = Arc::clone(&rx);
             std::thread::Builder::new()
                 .name(format!("crawl-{i}"))
                 .spawn(move || {
                     loop {
+                        crate::load::gate(i, workers);
                         let job = lock(&rx).recv();
                         match job {
                             Ok(url) => d.run_crawl(&url),
@@ -967,7 +1005,15 @@ impl Daemon {
             }
             // Feeds of different sites are read at once, as many as the
             // workers; each site's own requests stay within its slots.
-            let n = self.settings().workers.max(1);
+            // As many as the load share allows; none while paused.
+            let n = crate::load::slots(self.settings().workers.max(1));
+            if n == 0 {
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+            if due.len() > n {
+                crate::load::waiting();
+            }
             let pool = rayon::ThreadPoolBuilder::new().num_threads(n).build();
             let read = |f: crate::db::Feed| {
                 if !lock(&self.state).stop {
@@ -1344,6 +1390,9 @@ impl Daemon {
                     rotation(u),
                 )
             });
+            if due.len() > self.settings().workers {
+                crate::load::waiting();
+            }
             if !due.is_empty()
                 && let Some(tx) = lock(&self.jobs).as_ref()
             {

@@ -11,7 +11,7 @@ name="newspaper-$version-$target"
 stage="dist/$name"
 
 mkdir -p "$stage/completions" "$stage/systemd"
-cp "$dir/newsr" "$dir/newspaperd" README.md LICENSE NOTICE GOOSE-LICENSE.txt "$stage/"
+cp "$dir/rnews" "$dir/newspaperd" README.md LICENSE NOTICE GOOSE-LICENSE.txt "$stage/"
 "$dir/newspaper" --man > "$stage/newspaper.1"
 "$dir/newspaperd" --man > "$stage/newspaperd.1"
 "$dir/newspaper" --completions bash > "$stage/completions/newspaper.bash"

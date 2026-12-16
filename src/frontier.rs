@@ -69,11 +69,13 @@ pub fn install(fetchers: usize) {
     if GLOBAL.set(Arc::clone(&f)).is_err() {
         return;
     }
-    for i in 0..fetchers {
+    // Enough threads for the load share's growth; those past the share
+    // wait ([`crate::load::gate`]).
+    for i in 0..crate::load::most(fetchers) {
         let f = Arc::clone(&f);
         std::thread::Builder::new()
             .name(format!("fetch-{i}"))
-            .spawn(move || f.run())
+            .spawn(move || f.run(i, fetchers))
             .expect("fetch thread");
     }
     log::info!("URL frontier: {fetchers} fetchers");
@@ -185,9 +187,13 @@ impl Frontier {
         }
     }
 
-    fn run(&self) {
+    fn run(&self, index: usize, fetchers: usize) {
         loop {
+            crate::load::gate(index, fetchers);
             let job = self.take();
+            if self.queue.lock().unwrap_or_else(|e| e.into_inner()).0.len() > fetchers {
+                crate::load::waiting();
+            }
             crate::spans::span(
                 &job.url,
                 "queue_wait",
@@ -278,7 +284,7 @@ mod tests {
         let f = Arc::new(Frontier::new());
         for _ in 0..3 {
             let f = Arc::clone(&f);
-            std::thread::spawn(move || f.run());
+            std::thread::spawn(move || f.run(0, 3));
         }
         let mut c = Config::default();
         c.fetcher = Some(Arc::new(Echo));

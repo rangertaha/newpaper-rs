@@ -1,4 +1,4 @@
-//! The `newsr` command line tool.
+//! The `rnews` command line tool.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Read, Write};
@@ -15,7 +15,7 @@ mod tui;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "newsr",
+    name = "rnews",
     version,
     about = "Download news articles and extract their title, authors, date, text, images, keywords and summary"
 )]
@@ -167,7 +167,7 @@ struct ParseOpts {
 
 impl Default for ParseOpts {
     fn default() -> Self {
-        OptsOnly::parse_from(["newsr"]).opts
+        OptsOnly::parse_from(["rnews"]).opts
     }
 }
 
@@ -200,6 +200,15 @@ enum Cmd {
         limit: u64,
         #[arg(long, value_enum, default_value_t = Format::Json)]
         format: Format,
+    },
+    /// Run the news server (newspaperd): crawl sites on a schedule, store
+    /// articles, serve clients. `rnews server --help` lists its options.
+    #[cfg(feature = "daemon")]
+    #[command(disable_help_flag = true)]
+    Server {
+        /// The server's options, as newspaperd takes them.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
     },
     /// Read and review the articles of newspaperd in a full-screen terminal interface.
     #[cfg(feature = "tui")]
@@ -273,7 +282,7 @@ enum Cmd {
     Discover {
         /// Words to search for; none for the top stories.
         query: Vec<String>,
-        /// Use only this provider (repeatable); see `newsr providers`.
+        /// Use only this provider (repeatable); see `rnews providers`.
         #[arg(long = "provider", value_name = "NAME")]
         providers: Vec<String>,
         /// Language of the results, e.g. en [default: the provider's].
@@ -495,7 +504,7 @@ enum DaemonCmd {
     },
     /// Add a site to crawl.
     /// Crawl a news site on a schedule, or change the schedule of one the
-    /// server has: `newsr daemon add example.com --every 2h`.
+    /// server has: `rnews daemon add example.com --every 2h`.
     Add(AddArgs),
     /// Stop crawling a site.
     Remove { url: String },
@@ -658,6 +667,18 @@ fn main() {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
+    // `rnews server ...` is newspaperd, with its own options and logging.
+    #[cfg(feature = "daemon")]
+    {
+        let mut args = std::env::args_os();
+        let _ = args.next();
+        if args.next().is_some_and(|a| a == "server") {
+            newspaper::server::main_from(
+                std::iter::once(std::ffi::OsString::from("rnews server")).chain(args),
+            );
+            return;
+        }
+    }
     let cli = Cli::parse();
     let level = match cli.global.verbose {
         0 => "warn",
@@ -666,7 +687,7 @@ fn main() {
     };
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(level)).init();
     if let Err(e) = run(cli) {
-        eprintln!("newsr: {e}");
+        eprintln!("rnews: {e}");
         std::process::exit(1);
     }
 }
@@ -679,7 +700,7 @@ fn run(cli: Cli) -> Res<()> {
         return Ok(());
     }
     if let Some(shell) = cli.completions {
-        clap_complete::generate(shell, &mut Cli::command(), "newsr", &mut std::io::stdout());
+        clap_complete::generate(shell, &mut Cli::command(), "rnews", &mut std::io::stdout());
         return Ok(());
     }
     let g = &cli.global;
@@ -687,7 +708,7 @@ fn run(cli: Cli) -> Res<()> {
         newspaper::config_file::ConfigFile::load_client(g.config.as_deref())?;
     if let Some(p) = created {
         eprintln!(
-            "newsr: wrote {} (first run); edit it to add servers",
+            "rnews: wrote {} (first run); edit it to add servers",
             p.display()
         );
     }
@@ -704,6 +725,9 @@ fn run(cli: Cli) -> Res<()> {
     let result = match cli.command {
         None => articles(&cli.article, g, &profiles),
         Some(Cmd::Source(a)) => source(&a, g, &profiles),
+        // Run from main() before the command line is parsed.
+        #[cfg(feature = "daemon")]
+        Some(Cmd::Server { .. }) => Ok(()),
         #[cfg(feature = "db")]
         Some(Cmd::Db(c)) => db_cmd(c, g),
         #[cfg(feature = "db")]
@@ -1154,7 +1178,7 @@ fn articles(a: &ArticleArgs, g: &Global, profiles: &Profiles) -> Res<()> {
             Ok(x) => ok.push(x),
             Err(e) => {
                 failed += 1;
-                eprintln!("newsr: {e}");
+                eprintln!("rnews: {e}");
             }
         }
     }
@@ -1981,7 +2005,7 @@ fn discover(
 enum SettingCmd {
     /// List them (the default).
     List,
-    /// Change one now: `newsr settings set http.max_per_site 4`.
+    /// Change one now: `rnews settings set http.max_per_site 4`.
     Set { key: String, value: String },
     /// Back to the configuration file's value.
     Reset { key: String },
@@ -2014,7 +2038,7 @@ fn settings_cmd(c: &newspaper::client::Client, cmd: Option<SettingCmd>, json: bo
 enum InterestCmd {
     /// List them (the default).
     List,
-    /// Watch for one more: `newsr interests add keyword climate`,
+    /// Watch for one more: `rnews interests add keyword climate`,
     /// `add topic election`, `add entity "Volodymyr Zelensky"`,
     /// `add regex "\bAI\b"`.
     Add {

@@ -195,7 +195,7 @@ fn otlp(spans: &[serde_json::Value]) -> serde_json::Value {
         .collect();
     json!({"resourceSpans": [{
         "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "newspaperd"}}]},
-        "scopeSpans": [{"scope": {"name": "newsr"}, "spans": spans}],
+        "scopeSpans": [{"scope": {"name": "rnews"}, "spans": spans}],
     }]})
 }
 
