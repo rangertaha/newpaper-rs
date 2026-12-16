@@ -451,6 +451,29 @@ pub mod hosts {
         named: bool,
         /// The name was tried already (it is tried once per host).
         name_tried: bool,
+        /// When the last requests were sent, the oldest first.
+        sent: std::collections::VecDeque<Instant>,
+    }
+
+    /// How long request times are remembered.
+    const SENT_WINDOW: Duration = Duration::from_secs(600);
+
+    /// The requests sent in the last `window` (at most 10 minutes) to the
+    /// hosts of `site`: the site itself and its subdomains.
+    pub fn recent_requests(site: &str, window: Duration) -> usize {
+        let since = Instant::now().checked_sub(window);
+        let map = HOSTS.lock().unwrap_or_else(|e| e.into_inner());
+        map.iter()
+            .filter(|(h, _)| {
+                h.as_str() == site || h.strip_suffix(site).is_some_and(|p| p.ends_with('.'))
+            })
+            .map(|(_, h)| {
+                h.sent
+                    .iter()
+                    .filter(|&&t| since.is_none_or(|s| t >= s))
+                    .count()
+            })
+            .sum()
     }
 
     static HOSTS: LazyLock<Mutex<HashMap<String, Host>>> =
@@ -465,6 +488,7 @@ pub mod hosts {
             crawl_delay: Duration::ZERO,
             named: false,
             name_tried: false,
+            sent: std::collections::VecDeque::new(),
         });
         f(h)
     }
@@ -510,6 +534,10 @@ pub mod hosts {
             }
             let start = h.next.max(now);
             h.next = start + delay.max(h.crawl_delay);
+            while h.sent.front().is_some_and(|&t| t + SENT_WINDOW < now) {
+                h.sent.pop_front();
+            }
+            h.sent.push_back(start);
             Ok(start)
         });
         match start {
@@ -840,6 +868,17 @@ pub fn random_user_agent() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requests_are_counted_per_site() {
+        let w = Duration::from_secs(60);
+        for h in ["www.count.example", "feeds.count.example", "count.example"] {
+            hosts::wait_turn(h, Duration::ZERO).unwrap();
+        }
+        hosts::wait_turn("notcount.example", Duration::ZERO).unwrap();
+        assert_eq!(hosts::recent_requests("count.example", w), 3);
+        assert_eq!(hosts::recent_requests("other.example", w), 0);
+    }
 
     #[test]
     fn private_hosts() {
