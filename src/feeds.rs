@@ -210,7 +210,7 @@ pub struct Schedule {
 impl Default for Schedule {
     fn default() -> Self {
         Schedule {
-            start: Duration::from_secs(15 * 60),
+            start: Duration::from_secs(10 * 60),
             min: Duration::from_secs(5 * 60),
             max: Duration::from_secs(6 * 3600),
         }
@@ -348,10 +348,7 @@ mod tests {
     fn schedules_adapt() {
         let s = Schedule::default();
         let m = |x: u64| Duration::from_secs(x * 60);
-        assert_eq!(
-            s.next(Duration::ZERO, 0, false),
-            m(22) + Duration::from_secs(30)
-        );
+        assert_eq!(s.next(Duration::ZERO, 0, false), m(15));
         assert_eq!(s.next(m(20), 3, false), m(10));
         assert_eq!(s.next(m(6), 3, false), m(5), "never below min");
         assert_eq!(s.next(m(300), 0, false), m(360), "never above max");

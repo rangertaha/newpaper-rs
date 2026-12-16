@@ -137,7 +137,7 @@ Each feed is read on its own, with a conditional request (`If-None-Match`,
 articles not in the database yet are downloaded, newest first, up to
 `limit`. A read with new articles halves the feed's interval; a read with
 none makes it half as long again; a failure doubles it. It starts at
-`feed_interval` (15 minutes) and stays between `feed_min_interval` (5) and
+`feed_interval` (10 minutes) and stays between `feed_min_interval` (5) and
 `feed_max_interval` (360). Removing a site stops its feeds; pausing it
 pauses them.
 

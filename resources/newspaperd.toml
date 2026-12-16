@@ -26,7 +26,7 @@
 # Feeds (RSS, Atom, JSON Feed, news sitemaps) found while crawling are kept
 # and each read on its own schedule: minutes before the second read, then
 # shorter when it has new articles and longer when not, within the bounds.
-# feed_interval = 15
+# feed_interval = 10
 # feed_min_interval = 5
 # feed_max_interval = 360
 # File of the sources and their schedule; default DATA_DIR/sources.json.

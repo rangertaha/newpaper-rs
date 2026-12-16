@@ -868,7 +868,7 @@ mod tests {
     fn one_browser_per_host() {
         let a = browser_user_agent("https://www.example.com/a");
         assert_eq!(a, browser_user_agent("https://www.example.com/b/c"));
-        assert!(a.starts_with("Mozilla/5.0 ("));
+        assert!(BROWSERS.contains(&a), "{a}");
         let all: std::collections::HashSet<&str> = (0..200)
             .map(|i| browser_user_agent(&format!("https://site{i}.example/")))
             .collect();
