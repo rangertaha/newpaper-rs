@@ -1,5 +1,5 @@
 # Configuration of the newspaper client: the command line, the terminal
-# reader (`newspaper tui`) and the MCP server (`newspaper mcp`).
+# reader (`newsr tui`) and the MCP server (`newsr mcp`).
 #
 # Written on first run. Read from /etc/newspaper/config.toml, then
 # ~/.config/newspaper/config.toml ($XDG_CONFIG_HOME); later files,
@@ -8,7 +8,7 @@
 # newspaperd.toml. Every setting is optional: uncomment what you want to change.
 
 # Servers (newspaperd) to connect to, the default first; choose one with
-# `--server NAME` (or a URL), or switch with S in `newspaper tui`. A server
+# `--server NAME` (or a URL), or switch with S in `newsr tui`. A server
 # on this machine is reached by gRPC (grpc://), a remote one by HTTP/JSON
 # (http:// or https://, its `public` address). Neither has authentication.
 [[servers]]
@@ -23,7 +23,7 @@ url = "grpc://127.0.0.1:7171"
 # name = "newsbox"
 # url = "http://newsbox.lan:8080"
 
-# News search providers, for `newspaper discover` and the MCP tool of the
+# News search providers, for `newsr discover` and the MCP tool of the
 # same name: they find articles and the sites they are on, and --add sends
 # those to a server, which stores them and crawls the sites from then on.
 # Google News (gnews) is built in; set its language and country here:
@@ -44,8 +44,8 @@ url = "grpc://127.0.0.1:7171"
 # command = "/usr/local/bin/mysearch-newspaper"
 # options = { api_key = "..." }
 
-# How articles are downloaded and extracted on this machine (`newspaper -u`,
-# `newspaper source`, the MCP extract tools).
+# How articles are downloaded and extracted on this machine (`newsr -u`,
+# `newsr source`, the MCP extract tools).
 [http]
 # Keep downloaded pages in the cache directory (~/.cache/newspaper/http)
 # and ask sites only whether they changed (If-None-Match), so unchanged
@@ -108,7 +108,7 @@ url = "grpc://127.0.0.1:7171"
 # profiles = "~/.local/share/newspaper/profiles.json"
 
 [backfill]
-# `newspaper db backfill SITE --from DAY`: a site's articles of past dates,
+# `newsr db backfill SITE --from DAY`: a site's articles of past dates,
 # found in its archive sitemaps.
 # Also look in the Wayback Machine's index (web.archive.org) for sites
 # without archive sitemaps.
@@ -117,5 +117,5 @@ url = "grpc://127.0.0.1:7171"
 # pages_per_run = 1000
 
 [storage]
-# Database of `--save` and `newspaper db` on this machine.
+# Database of `--save` and `newsr db` on this machine.
 # database = "~/.local/share/newspaper/articles.db"

@@ -1,6 +1,6 @@
 # Configuration
 
-The client (`newspaper`, its terminal reader and its MCP server) and the
+The client (`newsr`, its terminal reader and its MCP server) and the
 service (`newspaperd`) have files of their own. Each is written from a
 commented template the first time the program runs.
 
@@ -19,9 +19,9 @@ Later ones win:
 reported instead of ignored, and so are the service's sections.
 
 ```console
-$ newspaper config init     # write a commented ~/.config/newspaper/config.toml
-$ newspaper config path     # files read, data and cache directories
-$ newspaper config show     # the settings the files give
+$ newsr config init     # write a commented ~/.config/newspaper/config.toml
+$ newsr config path     # files read, data and cache directories
+$ newsr config show     # the settings the files give
 ```
 
 ### Servers
@@ -43,7 +43,7 @@ url = "http://newsbox.lan:8080"
 ### Search providers
 
 `[[providers]]` holds the settings of the search providers, for
-`newspaper discover`: those of the built-in Google News (`gnews`), and
+`newsr discover`: those of the built-in Google News (`gnews`), and
 plugins. A plugin is a command run by `sh -c` with the search in
 `NEWSPAPER_QUERY`, `NEWSPAPER_LANGUAGE`, `NEWSPAPER_COUNTRY` and
 `NEWSPAPER_LIMIT`, and each of its `options` in `NEWSPAPER_OPTION_<KEY>`.

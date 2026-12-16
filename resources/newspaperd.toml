@@ -7,7 +7,7 @@
 # Every setting is optional: uncomment what you want to change.
 
 [daemon]
-# Address of the gRPC API, for `newspaper`, its terminal reader and its MCP
+# Address of the gRPC API, for `newsr`, its terminal reader and its MCP
 # server on this machine. A loopback address: 127.0.0.1 or [::1].
 # listen = "127.0.0.1:7171"
 # Address of the HTTP/JSON API, for clients on other machines; off unless
@@ -31,7 +31,7 @@
 # feed_max_interval = 360
 # File of the sources and their schedule; default DATA_DIR/sources.json.
 # state = "~/.local/share/newspaper/sources.json"
-# Sites added on start, besides those added with `newspaper daemon add`.
+# Sites added on start, besides those added with `newsr daemon add`.
 # sources = ["https://www.example.com"]
 
 [notifications]
@@ -142,7 +142,7 @@
 # profiles = "~/.local/share/newspaper/profiles.json"
 
 [backfill]
-# `newspaper db backfill SITE --from DAY`: a site's articles of past dates,
+# `newsr db backfill SITE --from DAY`: a site's articles of past dates,
 # found in its archive sitemaps.
 # Also look in the Wayback Machine's index (web.archive.org) for sites
 # without archive sitemaps.

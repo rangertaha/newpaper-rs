@@ -27,7 +27,7 @@ command line and its JSON output, and adds:
   cleaning rules for a site. They train the classifier, fix the stored
   article with a revision history, and change how the site is parsed
 * storage of articles in SQLite (sea-orm), with search and a review queue
-* `newspaper mcp`, a Model Context Protocol server for AI agents
+* `newsr mcp`, a Model Context Protocol server for AI agents
 * `newspaperd`, a systemd service that crawls sites on an adaptive
   schedule, keeps the feeds it finds (RSS, Atom, JSON Feed, news
   sitemaps) and reads each on its own schedule, watches new articles for keywords and regular expressions,
@@ -38,7 +38,7 @@ command line and its JSON output, and adds:
 * search providers on the client, Google News built in and plugins, to find
   news sites: what they find is sent to a server, which stores the
   articles and crawls their sites from then on
-* `newspaper tui`, a terminal reader with Neovim-style keys
+* `newsr tui`, a terminal reader with Neovim-style keys
 * a pluggable pipeline: add, replace or remove extraction steps, and bring
   your own HTTP fetcher
 
@@ -52,7 +52,7 @@ command line and its JSON output, and adds:
 
 Download the `.deb`, `.rpm` or tarball for x86_64 or aarch64 from the
 [Releases](https://github.com/rangertaha/newspaper-rs/releases) page. They
-hold static `newspaper` and `newspaperd` binaries, the man pages, bash, zsh
+hold static `newsr` and `newspaperd` binaries, the man pages, bash, zsh
 and fish completions and the systemd unit.
 
 ```bash
@@ -80,33 +80,33 @@ make install      # into ~/.local/bin
 One article, as JSON:
 
 ```bash
-newspaper -u https://www.example.com/2024/05/01/some-story.html
+newsr -u https://www.example.com/2024/05/01/some-story.html
 ```
 
 Many articles, as CSV or text:
 
 ```bash
-newspaper --urls-from-file urls.txt --output-format csv -o articles.csv
-cat urls.txt | newspaper --urls-from-stdin --of text
+newsr --urls-from-file urls.txt --output-format csv -o articles.csv
+cat urls.txt | newsr --urls-from-stdin --of text
 ```
 
 A page you already have:
 
 ```bash
-newspaper --html-from-file page.html -u https://www.example.com/story.html
+newsr --html-from-file page.html -u https://www.example.com/story.html
 ```
 
 The options of newspaper4k's command line work the same: `-l/--language`,
 `--browser-user-agent`, `--proxy`, `--request-timeout`, `--cookies`,
 `--skip-ssl-verify`, `--max-nr-keywords`, `--skip-fetch-images`,
 `--follow-meta-refresh`, `--skip-nlp`, `--read-more-link`. See
-`newspaper --help` and `man newspaper`.
+`newsr --help` and `man newspaper`.
 
 ### News sites
 
 ```bash
-newspaper source https://www.example.com --dry-run          # article URLs only
-newspaper source https://www.example.com -n 20 --save       # download, parse and store 20
+newsr source https://www.example.com --dry-run          # article URLs only
+newsr source https://www.example.com -n 20 --save       # download, parse and store 20
 ```
 
 ### Stored articles
@@ -115,17 +115,17 @@ newspaper source https://www.example.com -n 20 --save       # download, parse an
 [Configuration and files](#configuration-and-files)).
 
 ```bash
-newspaper db list --site example.com
-newspaper db search climate summit
-newspaper db get 42
-newspaper db revisions 42
-newspaper db stats
+newsr db list --site example.com
+newsr db search climate summit
+newsr db get 42
+newsr db revisions 42
+newsr db stats
 ```
 
 ### Reading in the terminal
 
 ```sh
-newspaper tui                # the articles of all servers, each once
+newsr tui                # the articles of all servers, each once
 ```
 
 The articles of the crawling services in a table that loads more as you
@@ -138,21 +138,21 @@ server, and `a`, `x` or `m` followed by a kind review the selected article
 ### Finding news sites
 
 ```sh
-newspaper discover open source --sites   # Google News, by site
-newspaper discover climate --add         # stored by the server, sites crawled from then on
+newsr discover open source --sites   # Google News, by site
+newsr discover climate --add         # stored by the server, sites crawled from then on
 ```
 
 ### Reviews and corrections
 
 ```bash
-newspaper review                     # stored articles the classifier is least sure of
-newspaper feedback URL --article --rating 4 \
+newsr review                     # stored articles the classifier is least sure of
+newsr feedback URL --article --rating 4 \
     -c 'title=The Right Title' -c 'authors=Jane Doe, John Roe'
-newspaper feedback URL --kind listing                 # not an article
-newspaper feedback URL --strip 'title= \| Example News$' --remove 'div.newsletter-signup'
-newspaper feedback URL -s 'title=h1.headline'         # selector for the site
-newspaper stats example.com                           # what was learned about a site
-newspaper forget example.com
+newsr feedback URL --kind listing                 # not an article
+newsr feedback URL --strip 'title= \| Example News$' --remove 'div.newsletter-signup'
+newsr feedback URL -s 'title=h1.headline'         # selector for the site
+newsr stats example.com                           # what was learned about a site
+newsr forget example.com
 ```
 
 A review is stored, applied to the stored article (each changed field is a
@@ -161,13 +161,13 @@ in the profiles file; `--no-learn` neither uses nor changes it.
 
 ### AI agents (MCP)
 
-`newspaper mcp` serves the Model Context Protocol on standard input and
+`newsr mcp` serves the Model Context Protocol on standard input and
 output. Tools: `extract_article`, `fulltext`, `build_source`,
 `search_articles`, `get_article`, `review_queue`, `submit_review`,
 `site_profile` and `db_stats`. For Claude Code:
 
 ```bash
-claude mcp add newspaper -- newspaper mcp
+claude mcp add newsr -- newsr mcp
 ```
 
 or in any MCP client's configuration:
@@ -183,15 +183,15 @@ article, and send corrections and cleaning rules with `submit_review`.
 
 ```bash
 sudo systemctl enable --now newspaperd
-newspaper daemon add https://www.example.com
-newspaper daemon add https://news.example.org --only-homepage -n 20
-newspaper daemon status
-newspaper daemon crawl                 # all sites now
-newspaper daemon pause example.com
-newspaper daemon resume
-newspaper daemon metrics --prometheus
-newspaper daemon feeds                 # feeds found while crawling
-newspaper servers
+newsr daemon add https://www.example.com
+newsr daemon add https://news.example.org --only-homepage -n 20
+newsr daemon status
+newsr daemon crawl                 # all sites now
+newsr daemon pause example.com
+newsr daemon resume
+newsr daemon metrics --prometheus
+newsr daemon feeds                 # feeds found while crawling
+newsr servers
 ```
 
 The service reads `/etc/newspaper/newspaperd.toml`, keeps its database,
@@ -244,9 +244,9 @@ Settings come from, in order, later ones winning:
 are errors, so typos are caught.
 
 ```bash
-newspaper config init      # write a commented ~/.config/newspaper/config.toml
-newspaper config path      # files read, data and cache directories
-newspaper config show      # the settings the files give
+newsr config init      # write a commented ~/.config/newspaper/config.toml
+newsr config path      # files read, data and cache directories
+newsr config show      # the settings the files give
 ```
 
 ```toml

@@ -34,11 +34,11 @@ install: ## Install newspaper and newspaperd into PREFIX/bin
 
 assets: build ## Generate the man pages and shell completions
 	mkdir -p $(ASSETS)
-	$(BIN_DIR)/newspaper --man > $(ASSETS)/newspaper.1
+	$(BIN_DIR)/newsr --man > $(ASSETS)/newsr.1
 	$(BIN_DIR)/newspaperd --man > $(ASSETS)/newspaperd.1
-	$(BIN_DIR)/newspaper --completions bash > $(ASSETS)/newspaper.bash
-	$(BIN_DIR)/newspaper --completions zsh > $(ASSETS)/_newspaper
-	$(BIN_DIR)/newspaper --completions fish > $(ASSETS)/newspaper.fish
+	$(BIN_DIR)/newsr --completions bash > $(ASSETS)/newsr.bash
+	$(BIN_DIR)/newsr --completions zsh > $(ASSETS)/_newsr
+	$(BIN_DIR)/newsr --completions fish > $(ASSETS)/newsr.fish
 
 test: ## Run the tests
 	$(CARGO) test --locked --all-features

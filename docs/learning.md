@@ -3,7 +3,7 @@
 ## The pipeline
 
 An article goes through these steps. Each is timed and counted
-(`newspaper stats --prometheus`, `newspaper daemon metrics`).
+(`newsr stats --prometheus`, `newsr daemon metrics`).
 
 1. **fetch**: HTTP with a timeout learned from the site's response times,
    a browser User-Agent for sites that refused the default, robots.txt.
@@ -35,12 +35,12 @@ file:
 | fields | selectors, accuracy of each field | extraction of the field |
 | cleaning | elements to remove, patterns to strip | the page and fields |
 
-`newspaper stats SITE` shows a site's profile; `newspaper forget SITE`
+`newsr stats SITE` shows a site's profile; `newspaper forget SITE`
 clears it.
 
 ## Reviews
 
-A review, from `newspaper feedback`, MCP's `submit_review` or the library,
+A review, from `newsr feedback`, MCP's `submit_review` or the library,
 says whether a page is an article and what its fields should be. It:
 
 - trains the article classifier on the page's features;
@@ -105,8 +105,8 @@ state folder under systemd):
 | `models/blocks-TIME.json` | every model that was kept |
 | `history.jsonl` | every training run with its scores, kept or not |
 
-The command line extracts with the learned model too. `newspaper model
-status` shows the labelled pages and the last runs, `newspaper model train`
-trains now, and `newspaper model reset` goes back to the shipped model.
+The command line extracts with the learned model too. `newsr model
+status` shows the labelled pages and the last runs, `newsr model train`
+trains now, and `newsr model reset` goes back to the shipped model.
 The metrics `learn.examples`, `learn.runs`, `learn.accepted` and
 `learn.rejected` count what it does.

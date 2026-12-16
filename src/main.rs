@@ -1,4 +1,4 @@
-//! The `newspaper` command line tool.
+//! The `newsr` command line tool.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Read, Write};
@@ -15,7 +15,7 @@ mod tui;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "newspaper",
+    name = "newsr",
     version,
     about = "Download news articles and extract their title, authors, date, text, images, keywords and summary"
 )]
@@ -167,7 +167,7 @@ struct ParseOpts {
 
 impl Default for ParseOpts {
     fn default() -> Self {
-        OptsOnly::parse_from(["newspaper"]).opts
+        OptsOnly::parse_from(["newsr"]).opts
     }
 }
 
@@ -244,7 +244,7 @@ enum Cmd {
     Discover {
         /// Words to search for; none for the top stories.
         query: Vec<String>,
-        /// Use only this provider (repeatable); see `newspaper providers`.
+        /// Use only this provider (repeatable); see `newsr providers`.
         #[arg(long = "provider", value_name = "NAME")]
         providers: Vec<String>,
         /// Language of the results, e.g. en [default: the provider's].
@@ -447,7 +447,7 @@ enum DaemonCmd {
     },
     /// Add a site to crawl.
     /// Crawl a news site on a schedule, or change the schedule of one the
-    /// server has: `newspaper daemon add example.com --every 2h`.
+    /// server has: `newsr daemon add example.com --every 2h`.
     Add(AddArgs),
     /// Stop crawling a site.
     Remove { url: String },
@@ -618,7 +618,7 @@ fn main() {
     };
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(level)).init();
     if let Err(e) = run(cli) {
-        eprintln!("newspaper: {e}");
+        eprintln!("newsr: {e}");
         std::process::exit(1);
     }
 }
@@ -634,7 +634,7 @@ fn run(cli: Cli) -> Res<()> {
         clap_complete::generate(
             shell,
             &mut Cli::command(),
-            "newspaper",
+            "newsr",
             &mut std::io::stdout(),
         );
         return Ok(());
@@ -644,7 +644,7 @@ fn run(cli: Cli) -> Res<()> {
         newspaper::config_file::ConfigFile::load_client(g.config.as_deref())?;
     if let Some(p) = created {
         eprintln!(
-            "newspaper: wrote {} (first run); edit it to add servers",
+            "newsr: wrote {} (first run); edit it to add servers",
             p.display()
         );
     }
@@ -1057,7 +1057,7 @@ fn articles(a: &ArticleArgs, g: &Global, profiles: &Profiles) -> Res<()> {
             Ok(x) => ok.push(x),
             Err(e) => {
                 failed += 1;
-                eprintln!("newspaper: {e}");
+                eprintln!("newsr: {e}");
             }
         }
     }
