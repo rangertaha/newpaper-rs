@@ -49,6 +49,139 @@ pub use crate::client::pb;
 /// Default address of the HTTP API.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7171";
 
+/// The settings clients can change while the service runs, by name as
+/// in the configuration file (`section.key`).
+pub mod live {
+    use super::Settings;
+    use crate::{Config, Error, Result};
+    use std::time::Duration;
+
+    /// Name and what it is.
+    pub const KEYS: &[(&str, &str)] = &[
+        ("daemon.limit", "most articles downloaded per crawl"),
+        (
+            "daemon.interval",
+            "minutes between crawls of a site without history",
+        ),
+        (
+            "daemon.min_interval",
+            "shortest wait between crawls of a site, in minutes",
+        ),
+        (
+            "daemon.max_interval",
+            "longest wait between crawls of a site, in minutes",
+        ),
+        (
+            "daemon.feed_min_interval",
+            "shortest wait between reads of a feed, in minutes",
+        ),
+        (
+            "daemon.feed_max_interval",
+            "longest wait between reads of a feed, in minutes",
+        ),
+        (
+            "daemon.down_retry_max_hours",
+            "longest wait between tries of a site or feed that is down",
+        ),
+        (
+            "daemon.article_ttl_days",
+            "days articles are kept; 0 for ever",
+        ),
+        (
+            "http.max_per_site",
+            "most requests open at once to one site; 0 for no limit",
+        ),
+        (
+            "http.host_delay_ms",
+            "least milliseconds between two requests to one site",
+        ),
+        (
+            "http.host_delay_jitter",
+            "random share of that wait, 0 to 1",
+        ),
+        ("http.request_timeout", "seconds to wait for a response"),
+        (
+            "notifications.enabled",
+            "desktop notifications of watched stories: true or false",
+        ),
+    ];
+
+    fn mins(d: Duration) -> String {
+        (d.as_secs() / 60).to_string()
+    }
+
+    /// The value in force of `key`.
+    pub fn get(s: &Settings, c: &Config, key: &str) -> String {
+        match key {
+            "daemon.limit" => s.limit.to_string(),
+            "daemon.interval" => mins(s.interval),
+            "daemon.min_interval" => mins(s.min_interval),
+            "daemon.max_interval" => mins(s.max_interval),
+            "daemon.feed_min_interval" => mins(s.feeds.min),
+            "daemon.feed_max_interval" => mins(s.feeds.max),
+            "daemon.down_retry_max_hours" => (s.down_retry_max.as_secs() / 3600).to_string(),
+            "daemon.article_ttl_days" => {
+                s.article_ttl.map_or(0, |t| t.as_secs() / 86400).to_string()
+            }
+            "http.max_per_site" => c.max_per_site.to_string(),
+            "http.host_delay_ms" => c.host_delay.as_millis().to_string(),
+            "http.host_delay_jitter" => c.host_delay_jitter.to_string(),
+            "http.request_timeout" => c.request_timeout.as_secs().to_string(),
+            "notifications.enabled" => s.notify.enabled.to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// Sets `key` to `value` in `s` and `c`; an error for an unknown key
+    /// or a value out of range, and nothing changes then.
+    pub fn apply(s: &mut Settings, c: &mut Config, key: &str, value: &str) -> Result<()> {
+        let v = value.trim();
+        let bad = || Error::Config(format!("{key}: bad value {v:?}"));
+        let n = || v.parse::<u64>().map_err(|_| bad());
+        let positive = || n().and_then(|x| if x > 0 { Ok(x) } else { Err(bad()) });
+        match key {
+            "daemon.limit" => s.limit = positive()?.min(u32::MAX as u64) as u32,
+            "daemon.interval" => s.interval = Duration::from_secs(positive()? * 60),
+            "daemon.min_interval" => s.min_interval = Duration::from_secs(positive()? * 60),
+            "daemon.max_interval" => s.max_interval = Duration::from_secs(positive()? * 60),
+            "daemon.feed_min_interval" => s.feeds.min = Duration::from_secs(positive()? * 60),
+            "daemon.feed_max_interval" => s.feeds.max = Duration::from_secs(positive()? * 60),
+            "daemon.down_retry_max_hours" => {
+                s.down_retry_max = Duration::from_secs(positive()? * 3600)
+            }
+            "daemon.article_ttl_days" => {
+                s.article_ttl = Some(n()?)
+                    .filter(|&d| d > 0)
+                    .map(|d| Duration::from_secs(d * 86400))
+            }
+            "http.max_per_site" => c.max_per_site = n()? as usize,
+            "http.host_delay_ms" => c.host_delay = Duration::from_millis(n()?),
+            "http.host_delay_jitter" => {
+                let j: f64 = v.parse().map_err(|_| bad())?;
+                if !(0.0..=1.0).contains(&j) {
+                    return Err(bad());
+                }
+                c.host_delay_jitter = j;
+            }
+            "http.request_timeout" => c.request_timeout = Duration::from_secs(positive()?),
+            "notifications.enabled" => {
+                s.notify.enabled = v.parse().map_err(|_| bad())?;
+            }
+            _ => {
+                let known: Vec<&str> = KEYS.iter().map(|(k, _)| *k).collect();
+                return Err(Error::Config(format!(
+                    "no setting {key} that can change while running: {}",
+                    known.join(", ")
+                )));
+            }
+        }
+        // Bounds that must stay ordered.
+        s.max_interval = s.max_interval.max(s.min_interval);
+        s.feeds.max = s.feeds.max.max(s.feeds.min);
+        Ok(())
+    }
+}
+
 /// How the daemon runs.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -364,8 +497,14 @@ struct State {
 
 /// The daemon: its sources, schedule, store and crawl workers.
 pub struct Daemon {
-    pub settings: Settings,
-    pub config: Config,
+    /// The settings and download configuration in force: the service's
+    /// configuration file, then the changes clients made through the API
+    /// ([`Daemon::set_setting`]), kept in the database.
+    settings: RwLock<Arc<Settings>>,
+    config: RwLock<Arc<Config>>,
+    /// As the configuration file has them, before clients' changes.
+    base: (Settings, Config),
+    profiles: Profiles,
     pub store: Arc<SqliteStore>,
     state: Mutex<State>,
     /// Wakes the scheduler when the schedule changes.
@@ -412,9 +551,13 @@ impl Daemon {
         };
         let model = Arc::new(RwLock::new(config.block_model.clone()));
         let watch = RwLock::new(Arc::new(settings.watch.clone()));
+        let settings = settings;
+        let profiles = config.profiles.clone();
         let d = Arc::new(Daemon {
-            settings,
-            config,
+            settings: RwLock::new(Arc::new(settings.clone())),
+            config: RwLock::new(Arc::new(config.clone())),
+            base: (settings, config),
+            profiles,
             learner: Mutex::new(None),
             pending: Mutex::new(BTreeMap::new()),
             scores: Mutex::new((0, Arc::new(HashMap::new()))),
@@ -431,8 +574,72 @@ impl Daemon {
             started: now(),
             running: AtomicBool::new(false),
         });
+        d.apply_settings()?;
         d.reload_watch()?;
         Ok(d)
+    }
+
+    /// Applies the changes clients made ([`Daemon::set_setting`]) over
+    /// the configuration file's settings.
+    fn apply_settings(&self) -> Result<()> {
+        let overrides = self.store.settings_overrides()?;
+        let (mut s, mut c) = (self.base.0.clone(), self.base.1.clone());
+        for (k, v) in &overrides {
+            if let Err(e) = live::apply(&mut s, &mut c, k, v) {
+                log::warn!("ignoring the setting {k} = {v}: {e}");
+            }
+        }
+        *self.settings.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(s);
+        *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(c);
+        Ok(())
+    }
+
+    /// The settings clients can change, with their values in force and
+    /// whether a client changed them.
+    pub fn live_settings(&self) -> Result<Vec<(String, String, bool)>> {
+        let overrides = self.store.settings_overrides()?;
+        let (s, c) = (self.settings(), self.config());
+        Ok(live::KEYS
+            .iter()
+            .map(|(k, _)| {
+                (
+                    k.to_string(),
+                    live::get(&s, &c, k),
+                    overrides.contains_key(*k),
+                )
+            })
+            .collect())
+    }
+
+    /// Changes a setting now and keeps the change across restarts; `None`
+    /// goes back to the configuration file's value. Returns the value in
+    /// force.
+    pub fn set_setting(&self, key: &str, value: Option<&str>) -> Result<String> {
+        let (mut s, mut c) = (self.base.0.clone(), self.base.1.clone());
+        if let Some(v) = value {
+            // Checked before it is kept.
+            live::apply(&mut s, &mut c, key, v)?;
+        } else if !live::KEYS.iter().any(|(k, _)| *k == key) {
+            return Err(crate::Error::Config(format!("no setting {key}")));
+        }
+        self.store.set_setting_override(key, value)?;
+        self.apply_settings()?;
+        log::info!(
+            "setting {key} = {}",
+            live::get(&self.settings(), &self.config(), key)
+        );
+        self.changed.notify_all();
+        Ok(live::get(&self.settings(), &self.config(), key))
+    }
+
+    /// The settings in force.
+    pub fn settings(&self) -> Arc<Settings> {
+        Arc::clone(&self.settings.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The download configuration in force.
+    pub fn config(&self) -> Arc<Config> {
+        Arc::clone(&self.config.read().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// What is watched now.
@@ -443,7 +650,7 @@ impl Daemon {
     /// Builds the watch again from the configuration's and the stored
     /// interests.
     fn reload_watch(&self) -> Result<()> {
-        let base = &self.settings.watch;
+        let base = &self.base.0.watch;
         let w = crate::interests::watch(
             Some(self.store.as_ref() as &dyn crate::db::Store),
             base.keywords(),
@@ -480,26 +687,26 @@ impl Daemon {
     }
 
     fn profiles(&self) -> &Profiles {
-        &self.config.profiles
+        &self.profiles
     }
 
     fn save_state(&self, st: &State) {
         let list: Vec<&SourceState> = st.sources.values().collect();
         let write = || -> std::io::Result<()> {
             if let Some(dir) = self
-                .settings
+                .settings()
                 .state
                 .parent()
                 .filter(|d| !d.as_os_str().is_empty())
             {
                 std::fs::create_dir_all(dir)?;
             }
-            let tmp = self.settings.state.with_extension("tmp");
+            let tmp = self.settings().state.with_extension("tmp");
             std::fs::write(&tmp, serde_json::to_vec_pretty(&list)?)?;
-            std::fs::rename(tmp, &self.settings.state)
+            std::fs::rename(tmp, &self.settings().state)
         };
         if let Err(e) = write() {
-            log::error!("cannot save {}: {e}", self.settings.state.display());
+            log::error!("cannot save {}: {e}", self.settings().state.display());
         }
     }
 
@@ -523,11 +730,11 @@ impl Daemon {
         if self.running.swap(true, Ordering::SeqCst) {
             return;
         }
-        crate::frontier::install(self.settings.fetchers);
+        crate::frontier::install(self.settings().fetchers);
         let (tx, rx) = mpsc::channel::<String>();
         *lock(&self.jobs) = Some(tx);
         let rx = Arc::new(Mutex::new(rx));
-        for i in 0..self.settings.workers.max(1) {
+        for i in 0..self.settings().workers.max(1) {
             let d = Arc::clone(self);
             let rx = Arc::clone(&rx);
             std::thread::Builder::new()
@@ -548,19 +755,17 @@ impl Daemon {
             .name("scheduler".into())
             .spawn(move || d.schedule_loop())
             .expect("scheduler thread");
-        if self.settings.article_ttl.is_some() {
-            let d = Arc::clone(self);
-            std::thread::Builder::new()
-                .name("expiry".into())
-                .spawn(move || d.expiry_loop())
-                .expect("expiry thread");
-        }
+        let d = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("expiry".into())
+            .spawn(move || d.expiry_loop())
+            .expect("expiry thread");
         let d = Arc::clone(self);
         std::thread::Builder::new()
             .name("feeds".into())
             .spawn(move || d.feed_loop())
             .expect("feed thread");
-        if self.settings.stories.is_some() {
+        if self.settings().stories.is_some() {
             let d = Arc::clone(self);
             std::thread::Builder::new()
                 .name("stories".into())
@@ -572,13 +777,16 @@ impl Daemon {
     /// Deletes articles older than their time to live, every 10 minutes, a
     /// batch at a time so the database is never held long.
     fn expiry_loop(&self) {
-        let Some(ttl) = self.settings.article_ttl else {
-            return;
-        };
         loop {
             if lock(&self.state).stop {
                 return;
             }
+            // Read each time: a client may change it.
+            let Some(ttl) = self.settings().article_ttl else {
+                let st = lock(&self.state);
+                let _ = self.changed.wait_timeout(st, Duration::from_secs(600));
+                continue;
+            };
             let before = Utc::now() - chrono::Duration::from_std(ttl).unwrap_or_default();
             let mut gone = 0;
             loop {
@@ -609,7 +817,7 @@ impl Daemon {
     /// Writes stories every interval: the first run after one interval, so
     /// a starting service crawls first.
     fn stories_loop(&self) {
-        let Some((opts, every)) = self.settings.stories.clone() else {
+        let Some((opts, every)) = self.settings().stories.clone() else {
             return;
         };
         loop {
@@ -641,12 +849,12 @@ impl Daemon {
                     metrics::add("daemon.stories_written", r.written.len() as u64);
                     for m in &r.matched {
                         if let Some(n) = self
-                            .settings
+                            .settings()
                             .notify
                             .story_notice(&m.title, &m.rules, &m.urls)
                         {
                             metrics::incr("daemon.notifications");
-                            self.settings.notify.send(&n);
+                            self.settings().notify.send(&n);
                         }
                     }
                     log::info!(
@@ -695,7 +903,7 @@ impl Daemon {
             }
             // Feeds of different sites are read at once, as many as the
             // workers; each site's own requests stay within its slots.
-            let n = self.settings.workers.max(1);
+            let n = self.settings().workers.max(1);
             let pool = rayon::ThreadPoolBuilder::new().num_threads(n).build();
             let read = |f: crate::db::Feed| {
                 if !lock(&self.state).stop {
@@ -726,7 +934,7 @@ impl Daemon {
         site: &str,
         from: &str,
     ) {
-        let sched = self.settings.feeds;
+        let sched = self.settings().feeds;
         let t = now();
         let first = sched.start.as_secs() as i64;
         let mut kept = 0u64;
@@ -795,7 +1003,7 @@ impl Daemon {
     /// Keeps feed links a crawl did not check, to be read when due: the feed
     /// reader checks them then, and drops those that are not feeds.
     fn keep_unchecked_feeds(&self, urls: &[String], site: &str, from: &str) {
-        let next = now() + self.settings.feeds.start.as_secs() as i64;
+        let next = now() + self.settings().feeds.start.as_secs() as i64;
         for u in urls.iter().filter(|u| !crate::feedback::media_link(u)) {
             let f = crate::db::NewFeed {
                 url: u.clone(),
@@ -804,7 +1012,7 @@ impl Daemon {
                 title: String::new(),
                 found_on: from.to_string(),
                 next_read: next,
-                interval: self.settings.feeds.start.as_secs() as i64,
+                interval: self.settings().feeds.start.as_secs() as i64,
             };
             if let Err(e) = self.store.add_feed(&f, false) {
                 log::error!("cannot save the feed {u}: {e}");
@@ -839,14 +1047,14 @@ impl Daemon {
             req.headers
                 .push(("If-Modified-Since".into(), f.last_modified.clone()));
         }
-        let sched = self.settings.feeds;
+        let sched = self.settings().feeds;
         let cur = Duration::from_secs(f.interval.max(0) as u64);
         let mut new = 0;
         let mut backlog = 0;
         let mut failed = false;
         let mut outage = false;
         let mut hits = Vec::new();
-        match network::fetch(&req, &self.config) {
+        match network::fetch(&req, &self.config()) {
             Err(crate::Error::HostBackoff(_, secs)) => {
                 // The site asked us to wait: not the feed's fault.
                 f.next_read = now() + secs as i64 + 5;
@@ -930,7 +1138,7 @@ impl Daemon {
             BACKLOG_WAIT
         } else if outage && f.failures >= 3 {
             // Down for a while: tried less and less often, up to a day.
-            retry_wait(f.failures.max(0) as u32).min(self.settings.down_retry_max)
+            retry_wait(f.failures.max(0) as u32).min(self.settings().down_retry_max)
         } else {
             sched.next(cur, new, failed)
         };
@@ -946,10 +1154,10 @@ impl Daemon {
             f.interval
         );
         metrics::add("daemon.feed_articles_new", new);
-        if self.settings.stories.is_some() {
-        } else if let Some(n) = self.settings.notify.notice(&f.url, &f.site, &hits) {
+        if self.settings().stories.is_some() {
+        } else if let Some(n) = self.settings().notify.notice(&f.url, &f.site, &hits) {
             metrics::incr("daemon.notifications");
-            self.settings.notify.send(&n);
+            self.settings().notify.send(&n);
         }
     }
 
@@ -963,7 +1171,7 @@ impl Daemon {
         let home = crate::providers::home_page(&f.found_on)
             .or_else(|| crate::providers::home_page(&f.url))
             .unwrap_or_else(|| f.url.clone());
-        let mut c = self.config.clone();
+        let mut c = (*self.config()).clone();
         c.memorize_articles = false;
         c.block_model = self.model.read().unwrap().clone();
         let mut src = Source::new(&home, c)?;
@@ -996,7 +1204,7 @@ impl Daemon {
         if !watch.is_empty() {
             fresh.sort_by_key(|a| title_rank(watch, &a.title));
         }
-        let take = FEED_ITEMS_PER_READ.min(self.settings.limit.max(1) as usize);
+        let take = FEED_ITEMS_PER_READ.min(self.settings().limit.max(1) as usize);
         let backlog = fresh.len().saturating_sub(take) as u64;
         fresh.truncate(take);
         if fresh.is_empty() {
@@ -1131,10 +1339,11 @@ impl Daemon {
             self.profiles()
                 .record_crawl_matches(&site, r.hits.len() as u64);
         }
-        let notify = &self.settings.notify;
+        let settings = self.settings();
+        let notify = &settings.notify;
         // With stories on, users are notified of matching stories; matching
         // articles still teach the crawler (above).
-        if self.settings.stories.is_some() {
+        if self.settings().stories.is_some() {
         } else if let Some(n) = notify.notice(url, &site, &r.hits) {
             metrics::incr("daemon.notifications");
             notify.send(&n);
@@ -1142,7 +1351,7 @@ impl Daemon {
         if let Err(e) = self.profiles().save() {
             log::error!("cannot save the profiles: {e}");
         }
-        let s = &self.settings;
+        let s = self.settings();
         let (own, fixed) = lock(&self.state)
             .sources
             .get(url)
@@ -1178,7 +1387,7 @@ impl Daemon {
             let wait = match paused {
                 Some(p) => p,
                 None if !err.is_empty() => {
-                    retry_wait(src.failures).min(self.settings.down_retry_max)
+                    retry_wait(src.failures).min(self.settings().down_retry_max)
                 }
                 None if failed => retry_wait(src.failures).min(wait),
                 None => wait,
@@ -1231,7 +1440,7 @@ impl Daemon {
     /// labelled pages came in; crawls use a kept model from then on.
     fn train_body_model(&self, l: &Arc<Learner>) {
         let model = self.model.clone();
-        l.train_in_background(self.config.clone(), move |m| {
+        l.train_in_background((*self.config()).clone(), move |m| {
             log::info!("body model replaced: {}", m.trained_on);
             *model.write().unwrap() = Some(m);
         });
@@ -1245,7 +1454,7 @@ impl Daemon {
     /// database, not the URL memo, says what was seen before.
     pub fn crawl(&self, spec: &SourceState) -> Result<CrawlResult> {
         let _t = metrics::Timer::new("daemon.crawl");
-        let mut c = self.config.clone();
+        let mut c = (*self.config()).clone();
         c.memorize_articles = false;
         c.block_model = self.model.read().unwrap().clone();
         // A crawl's requests go first to articles: a few sections, the most
@@ -1257,7 +1466,7 @@ impl Daemon {
         // its share and every site gets its turn before the first is
         // crawled deeply.
         let due = {
-            let soon = now() + self.settings.min_interval.as_secs() as i64;
+            let soon = now() + self.settings().min_interval.as_secs() as i64;
             lock(&self.state)
                 .sources
                 .values()
@@ -1274,7 +1483,7 @@ impl Daemon {
             } else {
                 MAX_SECTIONS_PER_CRAWL
             },
-            self.settings.workers,
+            self.settings().workers,
             due,
         );
         c.max_categories = c.max_categories.min(sections);
@@ -1314,20 +1523,20 @@ impl Daemon {
         let limit = if spec.limit > 0 {
             spec.limit
         } else {
-            self.settings.limit
+            self.settings().limit
         } as usize;
         let limit = if first {
             limit.min(FIRST_CRAWL_LINKS)
         } else {
             limit
         };
-        let (limit, _) = fair_share(limit, 0, self.settings.workers, due);
+        let (limit, _) = fair_share(limit, 0, self.settings().workers, due);
         // Within the limit, the links worth most go first: likely
         // articles, likely matches of the watch rules, fresh; when
         // watching, those whose titles name a watched term before all.
         let watch = self.watch();
         let watch = &*watch;
-        let profiles = &self.config.profiles;
+        let profiles = &self.profiles;
         if fresh.len() > limit && !resumed {
             profiles.rank_links(&mut fresh, !watch.is_empty());
             if !watch.is_empty() {
@@ -1383,14 +1592,14 @@ impl Daemon {
         let learner = self.learner();
         let watch = self.watch();
         let watch = &*watch;
-        let profiles = &self.config.profiles;
+        let profiles = &self.profiles;
         let mut r = CrawlResult::default();
         for a in src.articles.iter_mut().filter(|a| a.is_parsed) {
             if let Err(e) = a.nlp() {
                 log::debug!("nlp of {} failed: {e}", a.url);
             }
             if let Some(l) = &learner {
-                l.collect(a, &self.config);
+                l.collect(a, &self.config());
             }
             // Every article checked trains the site's interest model.
             let rules = watch.matches(a);
@@ -1445,7 +1654,7 @@ impl Daemon {
         // A shorter interval than before takes effect now, not after the
         // wait already scheduled.
         if s.interval > 0 && (was == 0 || s.interval < was) && s.next_crawl > 0 {
-            let min = self.settings.min_interval.as_secs() as i64;
+            let min = self.settings().min_interval.as_secs() as i64;
             let at = s.last_crawl + (s.interval as i64 * 60).max(min);
             s.next_crawl = s.next_crawl.min(at.max(now()));
         }
@@ -1489,7 +1698,7 @@ impl Daemon {
                 done.status = "known".into();
                 done.id = m.id;
             } else {
-                match crate::Article::with_config(&url, self.config.clone()) {
+                match crate::Article::with_config(&url, (*self.config()).clone()) {
                     Ok(a) => todo.push((reply.articles.len(), a)),
                     Err(e) => {
                         done.status = "failed".into();
@@ -1499,7 +1708,7 @@ impl Daemon {
             }
             reply.articles.push(done);
         }
-        let threads = self.config.number_threads.max(1);
+        let threads = self.config().number_threads.max(1);
         let work = |v: &mut Vec<(usize, crate::Article)>| {
             v.par_iter_mut().for_each(|(_, a)| {
                 a.download();
@@ -1603,7 +1812,7 @@ impl Daemon {
             site: site_of(&url),
             found_on: String::new(),
             next_read: now(),
-            interval: self.settings.feeds.start.as_secs() as i64,
+            interval: self.settings().feeds.start.as_secs() as i64,
             url,
             ..Default::default()
         };
@@ -1673,7 +1882,7 @@ impl Daemon {
             version: env!("CARGO_PKG_VERSION").into(),
             started: self.started,
             paused: st.paused,
-            db: self.settings.db.display().to_string(),
+            db: self.settings().db.display().to_string(),
             articles,
             sources: st.sources.values().map(SourceState::info).collect(),
         }
@@ -1845,7 +2054,7 @@ impl Daemon {
     }
 
     fn submit_review(&self, fb: Feedback) -> Result<pb::ReviewReply> {
-        let r = crate::db::submit(self.store.as_ref(), &self.config, &fb)?;
+        let r = crate::db::submit(self.store.as_ref(), &self.config(), &fb)?;
         // A corrected text teaches the body model.
         if let (Some(l), Some(text)) = (self.learner(), fb.corrections.get("text")) {
             let html = self
@@ -1853,7 +2062,7 @@ impl Daemon {
                 .get_by_url(&fb.url)?
                 .and_then(|m| self.store.html(m.id).ok().flatten());
             if let Some(html) = html
-                && l.add(&fb.url, &html, text, "review", &self.config)
+                && l.add(&fb.url, &html, text, "review", &self.config())
             {
                 self.train_body_model(&l);
             }
@@ -1925,6 +2134,34 @@ fn interest_info(d: &Daemon, i: &crate::db::Interest) -> pb::Interest {
         matches: k.into_iter().chain(p).collect(),
         created_at: i.created_at.to_rfc3339(),
     }
+}
+
+fn setting_info(key: &str, value: String, changed: bool) -> pb::Setting {
+    pb::Setting {
+        key: key.into(),
+        value,
+        about: live::KEYS
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, a)| a.to_string())
+            .unwrap_or_default(),
+        changed,
+    }
+}
+
+fn list_settings(d: &Daemon) -> Result<pb::ListSettingsReply> {
+    Ok(pb::ListSettingsReply {
+        settings: d
+            .live_settings()?
+            .into_iter()
+            .map(|(k, v, c)| setting_info(&k, v, c))
+            .collect(),
+    })
+}
+
+fn set_setting(d: &Daemon, q: &pb::SetSettingRequest) -> Result<pb::Setting> {
+    let value = d.set_setting(&q.key, (!q.reset).then_some(q.value.as_str()))?;
+    Ok(setting_info(&q.key, value, !q.reset))
 }
 
 fn list_interests(d: &Daemon) -> Result<pb::ListInterestsReply> {
@@ -2091,6 +2328,12 @@ pub fn router(daemon: Arc<Daemon>, local: bool) -> Router {
     let r = rpc!(r, "AddInterest", |d, q: pb::AddInterestRequest| {
         Ok(add_interest(d, &q)?)
     });
+    let r = rpc!(r, "ListSettings", |d, _q: pb::ListSettingsRequest| {
+        Ok(list_settings(d)?)
+    });
+    let r = rpc!(r, "SetSetting", |d, q: pb::SetSettingRequest| {
+        Ok(set_setting(d, &q)?)
+    });
     let r = rpc!(r, "RemoveInterest", |d, q: pb::RemoveInterestRequest| Ok(
         pb::RemoveInterestReply {
             removed: d.remove_interest(q.id)?
@@ -2224,6 +2467,20 @@ impl pb::newspaperd_server::Newspaperd for Service {
     async fn add_feed(&self, r: tonic::Request<pb::AddFeedRequest>) -> Reply<pb::FeedInfo> {
         let q = r.into_inner();
         self.blocking(move |d| d.add_feed(&q.url).map(|f| feed_info(&f)))
+            .await
+            .map(tonic::Response::new)
+    }
+
+    async fn list_settings(
+        &self,
+        _r: tonic::Request<pb::ListSettingsRequest>,
+    ) -> Reply<pb::ListSettingsReply> {
+        self.blocking(list_settings).await.map(tonic::Response::new)
+    }
+
+    async fn set_setting(&self, r: tonic::Request<pb::SetSettingRequest>) -> Reply<pb::Setting> {
+        let q = r.into_inner();
+        self.blocking(move |d| set_setting(d, &q))
             .await
             .map(tonic::Response::new)
     }
@@ -2594,6 +2851,44 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn settings_change_live_and_last_until_reset() {
+        let dir = std::env::temp_dir().join(format!("np-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = daemon(&dir);
+        assert_eq!(d.config().max_per_site, 2);
+        assert_eq!(d.set_setting("http.max_per_site", Some("4")).unwrap(), "4");
+        assert_eq!(d.config().max_per_site, 4);
+        assert_eq!(
+            d.set_setting("daemon.article_ttl_days", Some("30"))
+                .unwrap(),
+            "30"
+        );
+        assert_eq!(
+            d.settings().article_ttl,
+            Some(Duration::from_secs(30 * 86400))
+        );
+        // Bad values and unknown keys change nothing.
+        assert!(d.set_setting("http.host_delay_jitter", Some("3")).is_err());
+        assert!(d.set_setting("daemon.workers", Some("8")).is_err());
+        assert!(d.set_setting("daemon.limit", Some("0")).is_err());
+        let listed = d.live_settings().unwrap();
+        assert!(
+            listed.contains(&("http.max_per_site".into(), "4".into(), true)),
+            "{listed:?}"
+        );
+        assert!(listed.iter().any(|(k, _, c)| k == "daemon.limit" && !c));
+        drop(d);
+        // Kept across a restart.
+        let d = daemon(&dir);
+        assert_eq!(d.config().max_per_site, 4);
+        // Reset: the configuration's value again.
+        assert_eq!(d.set_setting("http.max_per_site", None).unwrap(), "2");
+        assert_eq!(d.config().max_per_site, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn daemon(dir: &std::path::Path) -> Arc<Daemon> {
         let settings = Settings {

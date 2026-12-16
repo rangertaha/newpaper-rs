@@ -123,6 +123,11 @@ fn tools(with_db: bool, with_servers: bool, providers: &[String]) -> Vec<Value> 
                        "server": server}), &["url"])}),
             json!({"name": "crawl_now", "description": "Crawl one site now, or all sites of the servers.",
                    "inputSchema": schema(json!({"url": {"type": "string"}, "server": server}), &[])}),
+            json!({"name": "list_settings", "description": "Settings of the servers that can change while they run (crawl limits and intervals, per-site request limits and delays, article time to live, notifications), with their values in force and whether a client changed them.",
+                   "inputSchema": schema(json!({"server": server}), &[])}),
+            json!({"name": "set_setting", "description": "Change a server setting now (see list_settings for the keys); kept across restarts. reset: true goes back to the configuration file's value.",
+                   "inputSchema": schema(json!({"key": {"type": "string"}, "value": {"type": "string"},
+                       "reset": {"type": "boolean"}, "server": server}), &["key"])}),
             json!({"name": "list_interests", "description": "What the servers watch for: keywords, regexes, IPTC Media Topics and named entities, each with the terms it matches by. Matching links are downloaded first, matching articles steer the crawl, matching stories are notified.",
                    "inputSchema": schema(json!({"server": server}), &[])}),
             json!({"name": "add_interest", "description": "Have the servers watch for something: a keyword, a regex, an IPTC Media Topic (code like 20000568 or label like 'election'; narrower topics included) or a named entity (a name, matched with its aliases).",
@@ -849,6 +854,25 @@ mod remote {
                     let mut v = serde_json::to_value(r).unwrap_or_default();
                     v["server"] = json!(pool.client(s).name());
                     Ok(v)
+                }
+                "list_settings" | "set_setting" => {
+                    let mut out = serde_json::Map::new();
+                    for s in chosen(pool, a)? {
+                        let c = pool.client(s);
+                        let r = if name == "list_settings" {
+                            c.settings().map(|l| json!({"settings": l}))
+                        } else {
+                            let reset = a.get("reset").and_then(Value::as_bool).unwrap_or(false);
+                            let key = arg_str(a, "key").unwrap_or_default();
+                            c.set_setting(key, (!reset).then(|| arg_str(a, "value").unwrap_or_default()))
+                                .map(|s| json!({"setting": s}))
+                        };
+                        out.insert(
+                            c.name().into(),
+                            r.unwrap_or_else(|err| json!({"error": err.to_string()})),
+                        );
+                    }
+                    Ok(Value::Object(out))
                 }
                 "list_interests" | "add_interest" | "remove_interest" => {
                     let mut out = serde_json::Map::new();

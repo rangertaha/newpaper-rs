@@ -244,6 +244,16 @@ enum Cmd {
     /// What the server watches for: keywords, regexes, IPTC Media Topics
     /// and named entities. Matching links are downloaded first, matching
     /// articles steer the crawl, and matching stories are notified.
+    /// Settings of the server that can change while it runs: list them,
+    /// or `set KEY VALUE` / `reset KEY`. Its configuration file gives the
+    /// defaults; a change is kept by the server until reset.
+    #[cfg(feature = "client")]
+    Settings {
+        #[command(subcommand)]
+        cmd: Option<SettingCmd>,
+        #[arg(long)]
+        json: bool,
+    },
     #[cfg(feature = "client")]
     Interests {
         #[command(subcommand)]
@@ -743,6 +753,8 @@ fn run(cli: Cli) -> Res<()> {
         Some(Cmd::Mcp) => mcp(g, &profiles),
         #[cfg(feature = "client")]
         Some(Cmd::Daemon { cmd }) => daemon_cmd(&client(g)?, cmd),
+        #[cfg(feature = "client")]
+        Some(Cmd::Settings { cmd, json }) => settings_cmd(&client(g)?, cmd, json),
         #[cfg(feature = "client")]
         Some(Cmd::Interests { cmd, json }) => interests_cmd(&client(g)?, cmd, json),
         #[cfg(feature = "client")]
@@ -1959,6 +1971,39 @@ fn discover(
         for l in &leads {
             let date = l.published.get(5..16).unwrap_or(&l.published);
             println!("{date:<11}  {:<24.24}  {}", l.publisher, l.title);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "client")]
+#[derive(Subcommand, Debug)]
+enum SettingCmd {
+    /// List them (the default).
+    List,
+    /// Change one now: `newsr settings set http.max_per_site 4`.
+    Set { key: String, value: String },
+    /// Back to the configuration file's value.
+    Reset { key: String },
+}
+
+#[cfg(feature = "client")]
+fn settings_cmd(c: &newspaper::client::Client, cmd: Option<SettingCmd>, json: bool) -> Res<()> {
+    let show = |s: &newspaper::client::pb::Setting| {
+        let mark = if s.changed { "*" } else { " " };
+        println!("{mark} {:<30} {:<8} {}", s.key, s.value, s.about);
+    };
+    let out = match cmd.unwrap_or(SettingCmd::List) {
+        SettingCmd::List => c.settings()?,
+        SettingCmd::Set { key, value } => vec![c.set_setting(&key, Some(&value))?],
+        SettingCmd::Reset { key } => vec![c.set_setting(&key, None)?],
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        out.iter().for_each(show);
+        if out.iter().any(|s| s.changed) {
+            println!("(* changed through the API; reset to go back to the configuration file)");
         }
     }
     Ok(())

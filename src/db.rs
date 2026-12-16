@@ -162,6 +162,26 @@ pub mod crawl_run {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// Settings clients changed through the API, by name (`http.max_per_site`),
+/// applied over the service's configuration file.
+pub mod setting_override {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "settings")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub key: String,
+        pub value: String,
+        pub updated_at: ChronoDateTimeUtc,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 /// What the user wants watched, sent from a client: keywords, regular
 /// expressions, IPTC Media Topics (by code) and named entities.
 pub mod interest {
@@ -965,6 +985,10 @@ pub trait Store: Send + Sync {
     fn expire_articles(&self, before: chrono::DateTime<Utc>, limit: u64) -> Result<u64>;
     /// How well the stored data is extracted ([`crate::quality`]).
     fn quality(&self) -> Result<Value>;
+    /// Settings clients changed, by name.
+    fn settings_overrides(&self) -> Result<std::collections::BTreeMap<String, String>>;
+    /// Keeps a changed setting; `None` forgets it.
+    fn set_setting_override(&self, key: &str, value: Option<&str>) -> Result<()>;
     /// The interests sent by clients, the oldest first.
     fn interests(&self) -> Result<Vec<Interest>>;
     /// Keeps an interest (already normalized); one kept already is
@@ -1316,6 +1340,7 @@ impl SqliteStore {
             table!(crawl_run::Entity);
             table!(site::Entity);
             table!(interest::Entity);
+            table!(setting_override::Entity);
             table!(feed::Entity);
             table!(story::Entity);
             table!(story_article::Entity);
@@ -1703,6 +1728,29 @@ impl Store for SqliteStore {
 
     fn quality(&self) -> Result<Value> {
         crate::quality::report(self)
+    }
+
+    fn settings_overrides(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        Ok(self
+            .block(setting_override::Entity::find().all(&self.db))?
+            .into_iter()
+            .map(|m| (m.key, m.value))
+            .collect())
+    }
+
+    fn set_setting_override(&self, key: &str, value: Option<&str>) -> Result<()> {
+        self.block(setting_override::Entity::delete_by_id(key.to_string()).exec(&self.db))?;
+        if let Some(v) = value {
+            self.block(
+                setting_override::ActiveModel {
+                    key: Set(key.to_string()),
+                    value: Set(v.to_string()),
+                    updated_at: Set(Utc::now()),
+                }
+                .insert(&self.db),
+            )?;
+        }
+        Ok(())
     }
 
     fn expire_articles(&self, before: chrono::DateTime<Utc>, limit: u64) -> Result<u64> {

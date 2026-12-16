@@ -486,6 +486,32 @@ impl Client {
         self.call("AddFeed", q, |mut c, q| async move { c.add_feed(q).await })
     }
 
+    /// The settings that can change while the server runs, with their
+    /// values in force.
+    pub fn settings(&self) -> Result<Vec<pb::Setting>> {
+        let r: pb::ListSettingsReply = self.call(
+            "ListSettings",
+            pb::ListSettingsRequest {},
+            |mut c, q| async move { c.list_settings(q).await },
+        )?;
+        Ok(r.settings)
+    }
+
+    /// Changes a setting on the server now (kept across its restarts);
+    /// `None` goes back to its configuration file's value.
+    pub fn set_setting(&self, key: &str, value: Option<&str>) -> Result<pb::Setting> {
+        let q = pb::SetSettingRequest {
+            key: key.into(),
+            value: value.unwrap_or_default().into(),
+            reset: value.is_none(),
+        };
+        self.call(
+            "SetSetting",
+            q,
+            |mut c, q| async move { c.set_setting(q).await },
+        )
+    }
+
     /// What the server watches for that clients sent.
     pub fn interests(&self) -> Result<Vec<pb::Interest>> {
         let r: pb::ListInterestsReply = self.call(
