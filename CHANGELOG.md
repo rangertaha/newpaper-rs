@@ -181,6 +181,7 @@ All notable changes to this project are kept here. The format follows
   errors go to the log and the metrics.
 
 ### Fixed
+- Tables of figures (at least 3 rows of short cells) in their own block are kept in the article text.
 - A crawl or feed read that stored new articles and left more new links than its share is followed by another pass after 15 seconds, not after the whole interval, so short runs no longer stop with links unread.
 - Video, image, podcast, tag and author sitemaps, and index children unchanged for 45 days, are no longer read; news sitemaps from robots.txt are read first.
 
