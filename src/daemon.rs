@@ -262,11 +262,14 @@ const MIN_WAIT: Duration = Duration::from_secs(60);
 /// short passes, not after the whole interval.
 const BACKLOG_WAIT: Duration = Duration::from_secs(15);
 
-/// Whether a pass that stored `new` articles and left `backlog` links is
-/// followed by another one soon. One that stored nothing waits the whole
-/// interval, so the follow-ups stop by themselves.
-fn follow_up(new: u64, backlog: u64) -> bool {
-    new > 0 && backlog > 0
+/// Whether a pass that stored `new` articles, `hits` of them matching the
+/// watch rules, and left `backlog` links is followed by another one soon.
+/// When watching, only a pass that found matches is: the links left are
+/// ranked below those taken, so a pass without matches predicts no more.
+/// One that stored nothing waits the whole interval, so the follow-ups stop
+/// by themselves.
+fn follow_up(new: u64, hits: u64, backlog: u64, watching: bool) -> bool {
+    backlog > 0 && if watching { hits > 0 } else { new > 0 }
 }
 
 /// How long to wait after the `n`th failed crawl in a row: 1 minute, then
@@ -714,7 +717,8 @@ impl Daemon {
         }
         f.last_new = new as i64;
         f.new_total += new as i64;
-        let wait = if !failed && follow_up(new, backlog) {
+        let watching = !self.settings.watch.is_empty();
+        let wait = if !failed && follow_up(new, hits.len() as u64, backlog, watching) {
             BACKLOG_WAIT
         } else {
             sched.next(cur, new, failed)
@@ -940,7 +944,8 @@ impl Daemon {
             };
             // Zero intervals would crawl the site over and over; a pass
             // that left new links is followed by another soon.
-            let wait = if !failed && follow_up(r.new, r.backlog) {
+            let watching = !self.settings.watch.is_empty();
+            let wait = if !failed && follow_up(r.new, r.hits.len() as u64, r.backlog, watching) {
                 BACKLOG_WAIT
             } else {
                 wait.max(MIN_WAIT)
@@ -2190,10 +2195,13 @@ impl Drop for Background {
 mod tests {
     #[test]
     fn a_pass_that_left_links_is_followed_soon() {
-        assert!(follow_up(3, 40));
-        // Nothing left, or nothing stored: the whole interval.
-        assert!(!follow_up(3, 0));
-        assert!(!follow_up(0, 40));
+        assert!(follow_up(3, 0, 40, false));
+        assert!(follow_up(3, 1, 40, true));
+        // Nothing left, nothing stored, or no matches when watching: the
+        // whole interval.
+        assert!(!follow_up(3, 1, 0, true));
+        assert!(!follow_up(0, 0, 40, false));
+        assert!(!follow_up(3, 0, 40, true));
         assert!(BACKLOG_WAIT < MIN_WAIT);
     }
 
