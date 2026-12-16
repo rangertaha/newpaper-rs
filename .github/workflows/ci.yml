@@ -1,10 +1,9 @@
 name: CI
 
-# Runs for release tags only (and by hand); day-to-day changes are checked
-# locally with `make check`.
+# Runs only by hand, to keep CI cheap: day-to-day changes are checked
+# locally with `make check`, and a release tag runs the same checks in the
+# Release workflow's verify job (and Pages builds the site).
 on:
-  push:
-    tags: ['v*.*.*']
   workflow_dispatch:
 
 permissions:
@@ -21,6 +20,7 @@ jobs:
   check:
     name: fmt, clippy, test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       # rust-toolchain.toml picks the toolchain and components.
@@ -33,6 +33,7 @@ jobs:
   msrv:
     name: minimum Rust version
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: rust-version from Cargo.toml
@@ -44,6 +45,7 @@ jobs:
 
   docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       RUSTDOCFLAGS: -D warnings
     steps:
@@ -54,6 +56,7 @@ jobs:
   site:
     name: documentation site
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - run: |
@@ -64,6 +67,7 @@ jobs:
   deny:
     name: advisories, licenses, sources
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
