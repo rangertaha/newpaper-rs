@@ -320,10 +320,12 @@ fn last_segment_shape(url: &str) -> String {
 }
 
 /// Video, audio, gallery, live and puzzle pages: rarely articles to read.
-fn media_link(url: &str) -> bool {
+/// True if the address is of a video, gallery, podcast, puzzle... page or
+/// section rather than of news.
+pub(crate) fn media_link(url: &str) -> bool {
     static MEDIA: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)/(?:videos?|live|gallery|galleries|photos?|pictures|podcasts?|audio|watch|programs?|puzzles?(?:-and-games)?|crosswords?|quiz(?:zes)?|newsletters?)(?:[/-]|$)",
+            r"(?i)/(?:videos?|live|gallery|galleries|photos?|(?:in)?pictures|podcasts?|audio|watch|programs?|puzzles?(?:-and-games)?|crosswords?|quiz(?:zes)?|newsletters?)(?:[/-]|$)",
         )
         .unwrap()
     });
@@ -487,6 +489,8 @@ impl Profiles {
             // Smoothed towards the prior.
             Some(y) => (y.hits as f64 + 1.0) / (y.tries as f64 + 2.0),
             None if media_link(url) => 0.15,
+            // A feed or a news sitemap lists articles, newest first.
+            None if listed_by_feed(source) => 0.9,
             None => match last_segment_shape(url).as_str() {
                 ":id" | ":slug" => 0.7,
                 ":a-#" | ":article-#" | ":story-#" | ":news-#" => 0.8,
@@ -920,6 +924,13 @@ impl Profiles {
     }
 }
 
+/// True if a link was found in a feed or a sitemap rather than on a page.
+fn listed_by_feed(source: &str) -> bool {
+    !source.is_empty()
+        && (crate::feeds::looks_like_feed(source)
+            || source.to_ascii_lowercase().contains("sitemap"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1265,6 +1276,40 @@ mod link_tests {
         );
         assert!((freshness("https://a.example/2026-12-11/story", today) - 0.55).abs() < 1e-9);
         assert_eq!(freshness("https://a.example/news/story", today), 0.6);
+    }
+
+    #[test]
+    fn feed_links_before_page_links() {
+        let p = Profiles::new();
+        // A shape that says nothing about being an article.
+        let url = "https://news.example/world/europe";
+        let page = p.link_value(url, "https://news.example/", false);
+        let feed = p.link_value(url, "https://news.example/world/rss", false);
+        let sitemap = p.link_value(url, "https://news.example/news-sitemap.xml", false);
+        assert!(
+            feed > 2.0 * page && sitemap == feed,
+            "{page} {feed} {sitemap}"
+        );
+        for media in [
+            "crosswords/rss",
+            "podcasts/rss",
+            "inpictures/rss",
+            "us/video/rss",
+        ] {
+            assert!(
+                media_link(&format!("https://www.theguardian.com/{media}")),
+                "{media}"
+            );
+        }
+        assert!(!media_link("https://www.theguardian.com/world/rss"));
+        // Videos stay low even when a feed lists them.
+        assert!(
+            p.link_value(
+                "https://news.example/video/12345",
+                "https://news.example/rss",
+                false
+            ) < page
+        );
     }
 
     #[test]

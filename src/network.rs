@@ -245,9 +245,14 @@ impl Fetcher for HttpFetcher {
         loop {
             ensure_public(&url, config)?;
             let mut rb = client.get(&url);
-            let browser = config.user_agent() == Some(crate::config::RANDOM_USER_AGENT);
+            let random = config.user_agent() == Some(crate::config::RANDOM_USER_AGENT);
+            // A host that refused browsers but not the tool's name gets the name.
+            let named = random && hosts::named(&urls::get_domain(&url));
+            let browser = random && !named;
             for (k, v) in &config.headers {
-                if k.eq_ignore_ascii_case("user-agent") && browser {
+                if k.eq_ignore_ascii_case("user-agent") && named {
+                    rb = rb.header(k.as_str(), crate::config::USER_AGENT);
+                } else if k.eq_ignore_ascii_case("user-agent") && browser {
                     rb = rb.header(k.as_str(), browser_user_agent(&url));
                 } else {
                     rb = rb.header(k.as_str(), v.as_str());
@@ -341,10 +346,38 @@ pub fn fetch(req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
         hosts::wait_turn(&host, config.host_delay)?;
     }
     let start = Instant::now();
-    let res = fetcher.fetch(&req, config);
-    let elapsed = start.elapsed();
+    let mut res = fetcher.fetch(&req, config);
+    let mut elapsed = start.elapsed();
     if polite && let Ok(r) = &res {
         hosts::answered(&host, r);
+    }
+    // A 403 to a browser user agent is asked once more under the tool's own
+    // name; if that gets in, the host keeps the name.
+    let random = config.user_agent() == Some(crate::config::RANDOM_USER_AGENT);
+    if polite
+        && random
+        && res.as_ref().is_ok_and(|r| r.status == 403)
+        && hosts::first_name_try(&host)
+    {
+        hosts::set_named(&host, true);
+        hosts::wait_turn(&host, config.host_delay)?;
+        let start = Instant::now();
+        let again = fetcher.fetch(&req, config);
+        elapsed = start.elapsed();
+        match &again {
+            Ok(r) if r.status < 400 => {
+                metrics::incr("fetch.named_retry_ok");
+                log::info!("{host} refused a browser but let newspaper's own name in");
+            }
+            _ => {
+                metrics::incr("fetch.named_retry_refused");
+                hosts::set_named(&host, false);
+            }
+        }
+        if let Ok(r) = &again {
+            hosts::answered(&host, r);
+        }
+        res = again;
     }
     metrics::observe("fetch", elapsed);
     match &res {
@@ -387,6 +420,11 @@ pub mod hosts {
         until: Option<Instant>,
         refusals: u32,
         crawl_delay: Duration,
+        /// The host refused the browser user agent and let the tool's
+        /// own name in: the name is sent from then on.
+        named: bool,
+        /// The name was tried already (it is tried once per host).
+        name_tried: bool,
     }
 
     static HOSTS: LazyLock<Mutex<HashMap<String, Host>>> =
@@ -399,8 +437,30 @@ pub mod hosts {
             until: None,
             refusals: 0,
             crawl_delay: Duration::ZERO,
+            named: false,
+            name_tried: false,
         });
         f(h)
+    }
+
+    /// True if the host is sent the tool's own name, not a browser's.
+    pub fn named(host: &str) -> bool {
+        HOSTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(host)
+            .is_some_and(|h| h.named)
+    }
+
+    /// True the first time it is asked for a host: the tool's name is tried
+    /// once per host.
+    pub fn first_name_try(host: &str) -> bool {
+        with(host, |h| !std::mem::replace(&mut h.name_tried, true))
+    }
+
+    /// Sends the tool's own name to the host from now on (or not).
+    pub fn set_named(host: &str, named: bool) {
+        with(host, |h| h.named = named);
     }
 
     /// The host's robots.txt `Crawl-delay`, in seconds (at most 10).
@@ -531,6 +591,61 @@ pub mod hosts {
                 history: vec![],
                 elapsed: Duration::ZERO,
             }
+        }
+
+        #[test]
+        fn named_retry_after_a_403_to_browsers() {
+            // A server that refuses browsers and lets newspaper in.
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+            let log = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                for s in l.incoming().flatten() {
+                    use std::io::{BufRead, BufReader, Write};
+                    let mut r = BufReader::new(&s);
+                    let mut ua = String::new();
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).map_or(true, |n| n == 0) || h == "\r\n" {
+                            break;
+                        }
+                        if let Some(v) = h.to_ascii_lowercase().strip_prefix("user-agent:") {
+                            ua = v.trim().to_string();
+                        }
+                    }
+                    let ok = ua.starts_with("newspaper");
+                    log.lock().unwrap().push(ua);
+                    let (st, body) = if ok {
+                        ("200 OK", "<html>in</html>")
+                    } else {
+                        ("403 Forbidden", "no")
+                    };
+                    let _ = write!(
+                        &s,
+                        "HTTP/1.1 {st}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            });
+            let mut c = Config::default();
+            c.allow_private_hosts = true;
+            c.host_delay = Duration::ZERO;
+            let url = format!("http://{addr}/a");
+            let r = fetch(&FetchRequest::get(&url), &c).unwrap();
+            assert_eq!(r.status, 200);
+            let r = fetch(&FetchRequest::get(&format!("http://{addr}/b")), &c).unwrap();
+            assert_eq!(r.status, 200);
+            let seen = seen.lock().unwrap().clone();
+            assert_eq!(seen.len(), 3, "browser, name, then the name: {seen:?}");
+            assert!(
+                !seen[0].starts_with("newspaper"),
+                "a browser first: {seen:?}"
+            );
+            assert!(
+                seen[1..].iter().all(|u| u.starts_with("newspaper")),
+                "{seen:?}"
+            );
         }
 
         #[test]
@@ -666,22 +781,15 @@ pub fn multithread_request(urls: &[String], config: &Config) -> Vec<Option<Fetch
     }
 }
 
-/// Current desktop browsers' User-Agents: Chrome, Edge, Firefox and Safari
-/// on Windows, macOS and Linux.
-const BROWSERS: &[&str] = &[
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:146.0) Gecko/20100101 Firefox/146.0",
-    "Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0",
-    "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:145.0) Gecko/20100101 Firefox/145.0",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-];
+/// Browser User-Agent strings, one per line, from the BROWSERS list of
+/// uagent (github.com/rangertaha/uagent, src/uagent/uastrings.py).
+static BROWSERS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    include_str!("../resources/misc/useragents.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect()
+});
 
 /// The browser User-Agent sent to `url`'s host: picked at random once per
 /// host and process, so a site sees one browser, not a new one per request.
@@ -771,5 +879,6 @@ mod tests {
     fn user_agents() {
         let ua = random_user_agent();
         assert!(BROWSERS.contains(&ua.as_str()));
+        assert_eq!(BROWSERS.len(), 9371, "uagent's BROWSERS list");
     }
 }
