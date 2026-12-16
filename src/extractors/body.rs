@@ -388,15 +388,10 @@ const MIN_LOOSE_WORDS: usize = 40;
 fn loose_words(doc: &Document, node: NodeId) -> usize {
     doc.children(node)
         .iter()
-        .map(|&c| {
-            if !doc.is_element(c) {
-                doc.text(c).split_whitespace().count()
-            } else if matches!(doc.tag(c), "b" | "i" | "em" | "strong" | "u" | "font") {
-                doc.text(c).split_whitespace().count()
-            } else {
-                0
-            }
+        .filter(|&&c| {
+            !doc.is_element(c) || matches!(doc.tag(c), "b" | "i" | "em" | "strong" | "u" | "font")
         })
+        .map(|&c| doc.text(c).split_whitespace().count())
         .sum()
 }
 
