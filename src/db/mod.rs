@@ -639,6 +639,32 @@ pub mod entity {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// The forms an entity is named by, matched when names are resolved:
+/// the ones written (weight 1) and derived from them (0.7).
+pub mod name_form {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "names")]
+    pub struct Model {
+        /// A match key ([`crate::resolve::match_key`]).
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub name: String,
+        #[sea_orm(primary_key, auto_increment = false, indexed)]
+        pub entity: i64,
+        #[sea_orm(column_name = "type")]
+        pub entity_type: String,
+        pub weight: f64,
+        /// Articles naming the entity by this form.
+        pub articles: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 /// Which entities an article names, and how often.
 pub mod article_entity {
     use sea_orm::entity::prelude::*;
@@ -760,6 +786,156 @@ pub fn clean_entity_name(entity_type: &str, name: &str) -> Option<String> {
 /// Now in the stored form: RFC 3339 UTC with seconds.
 fn stamp() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// Steps 2 to 4 of resolution: the stored entity a group of names means,
+/// or none for a new one.
+async fn resolve_group(
+    db: &impl sea_orm::ConnectionTrait,
+    g: &crate::resolve::Group,
+    wikidata: Option<&str>,
+    article_topics: &[(String, f64)],
+    others: &[i64],
+) -> std::result::Result<Option<i64>, sea_orm::DbErr> {
+    use crate::resolve::{self, Candidate};
+    let forms: Vec<String> = g.forms.iter().map(|(f, _)| f.clone()).collect();
+    // The best weight of the group's forms naming each entity: the form's
+    // own weight times the stored one's.
+    let mut weight: std::collections::HashMap<i64, f64> = Default::default();
+    for n in name_form::Entity::find()
+        .filter(name_form::Column::Name.is_in(forms.clone()))
+        .all(db)
+        .await?
+    {
+        let mine = g
+            .forms
+            .iter()
+            .find(|(f, _)| *f == n.name)
+            .map_or(0.0, |f| f.1);
+        let w = weight.entry(n.entity).or_default();
+        *w = w.max(mine * n.weight);
+    }
+    // Entities stored before forms were: their key.
+    for e in entity::Entity::find()
+        .filter(entity::Column::Key.is_in(forms))
+        .all(db)
+        .await?
+    {
+        let w = weight.entry(e.id).or_default();
+        *w = w.max(if e.key == g.key {
+            1.0
+        } else {
+            resolve::DERIVED
+        });
+    }
+    if weight.is_empty() {
+        return Ok(None);
+    }
+    let ids: Vec<i64> = weight.keys().copied().collect();
+    let found = entity::Entity::find()
+        .filter(entity::Column::Id.is_in(ids))
+        .all(db)
+        .await?;
+    let mut cands = Vec::new();
+    for e in found {
+        if !resolve::compatible(&g.entity_type, &e.entity_type) {
+            continue;
+        }
+        let meta: Value = serde_json::from_str(&e.meta).unwrap_or(json!({}));
+        // Co-occurrence: the article's other entities sharing an article
+        // with it.
+        let cooccurrence = if others.is_empty() {
+            None
+        } else {
+            let mine: Vec<i64> = article_entity::Entity::find()
+                .filter(article_entity::Column::EntityId.eq(e.id))
+                .all(db)
+                .await?
+                .iter()
+                .map(|l| l.article_id)
+                .collect();
+            let shared = if mine.is_empty() {
+                0
+            } else {
+                let mut with: Vec<i64> = article_entity::Entity::find()
+                    .filter(article_entity::Column::ArticleId.is_in(mine))
+                    .filter(article_entity::Column::EntityId.is_in(others.to_vec()))
+                    .all(db)
+                    .await?
+                    .iter()
+                    .map(|l| l.entity_id)
+                    .collect();
+                with.sort();
+                with.dedup();
+                with.len()
+            };
+            Some((shared as f64 / (others.len().min(3)) as f64).min(1.0))
+        };
+        let topics = if article_topics.is_empty() {
+            None
+        } else {
+            let theirs: Vec<(String, f64)> = tag::Entity::find()
+                .filter(tag::Column::Kind.eq(kind::ENTITY))
+                .filter(tag::Column::Owner.eq(e.id))
+                .all(db)
+                .await?
+                .into_iter()
+                .map(|t| (t.code, t.score))
+                .collect();
+            (!theirs.is_empty()).then(|| resolve::topic_cosine(article_topics, &theirs))
+        };
+        cands.push(Candidate {
+            id: e.id,
+            entity_type: e.entity_type.clone(),
+            key: crate::resolve::match_key(&e.entity_type, &e.name),
+            name_weight: weight.get(&e.id).copied().unwrap_or(0.0),
+            articles: e.articles,
+            wikidata: meta
+                .get("wikidata")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            vector: None,
+            topics,
+            cooccurrence,
+        });
+    }
+    Ok(resolve::decide(g, wikidata, &cands))
+}
+
+/// Stores a group's forms for an entity: new ones at their weight, and
+/// one more article for each.
+async fn add_forms(
+    db: &impl sea_orm::ConnectionTrait,
+    id: i64,
+    g: &crate::resolve::Group,
+) -> std::result::Result<(), sea_orm::DbErr> {
+    for (form, w) in &g.forms {
+        let old = name_form::Entity::find_by_id((form.clone(), id))
+            .one(db)
+            .await?;
+        match old {
+            Some(n) => {
+                let mut a = name_form::ActiveModel::from(n.clone());
+                a.articles = Set(n.articles + 1);
+                if *w > n.weight {
+                    a.weight = Set(*w);
+                }
+                a.update(db).await?;
+            }
+            None => {
+                name_form::ActiveModel {
+                    name: Set(form.clone()),
+                    entity: Set(id),
+                    entity_type: Set(g.entity_type.clone()),
+                    weight: Set(*w),
+                    articles: Set(1),
+                }
+                .insert(db)
+                .await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// How strong a mention's role is: author, then publisher, then a name in
@@ -1484,6 +1660,7 @@ impl SqliteStore {
             table!(backfill::Entity);
             table!(entity::Entity);
             table!(article_entity::Entity);
+            table!(name_form::Entity);
             // UNIQUE(type, key), as in the Go port's schema.
             db.execute_unprepared(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_entities_type_key ON entities(type, key)",
@@ -1500,6 +1677,24 @@ impl SqliteStore {
     pub(crate) fn raw(&self, sql: &str) {
         self.block(self.db.execute_unprepared(sql))
             .expect("the SQL runs");
+    }
+
+    /// Two text columns of each row, as a map: for tests.
+    #[cfg(test)]
+    pub(crate) fn raw_rows(&self, sql: &str) -> std::collections::BTreeMap<String, String> {
+        self.block(self.db.query_all_raw(sea_orm::Statement::from_string(
+            sea_orm::DbBackend::Sqlite,
+            sql.to_string(),
+        )))
+        .expect("the SQL runs")
+        .into_iter()
+        .filter_map(|r| {
+            Some((
+                r.try_get_by_index::<String>(0).ok()?,
+                r.try_get_by_index::<String>(1).ok()?,
+            ))
+        })
+        .collect()
     }
 
     /// The first column of a query's first row: for tests.
@@ -2283,6 +2478,18 @@ impl Store for SqliteStore {
     }
 
     fn set_article_entities(&self, article_id: i64, entities: &[NamedEntity]) -> Result<()> {
+        use crate::resolve;
+        // Cleaned names, their types, and which given entity each is.
+        let mut named: Vec<(String, String)> = Vec::new();
+        let mut given: Vec<&NamedEntity> = Vec::new();
+        for e in entities {
+            let t = entity_type::parse(&e.entity_type).unwrap_or(entity_type::MISC);
+            if let Some(name) = clean_entity_name(t, &e.name) {
+                named.push((t.to_string(), name));
+                given.push(e);
+            }
+        }
+        let groups = resolve::group(&named);
         self.block(async {
             // One commit for the article's links, not one per row.
             let txn = self.db.begin().await?;
@@ -2298,55 +2505,80 @@ impl Store for SqliteStore {
                 .filter(article_entity::Column::ArticleId.eq(article_id))
                 .exec(db)
                 .await?;
-            // Mentions per entity, a name given twice counted once more;
-            // its role the strongest given (author, publisher, none).
+            let topics: Vec<(String, f64)> = tag::Entity::find()
+                .filter(tag::Column::Kind.eq(kind::ARTICLE))
+                .filter(tag::Column::Owner.eq(article_id))
+                .all(db)
+                .await?
+                .into_iter()
+                .map(|t| (t.code, t.score))
+                .collect();
+            // Mentions per entity, its role the strongest given (author,
+            // publisher, none).
             let mut links: std::collections::BTreeMap<i64, (String, i64)> = Default::default();
-            for e in entities {
-                let t = entity_type::parse(&e.entity_type).unwrap_or(entity_type::MISC);
-                let Some(name) = clean_entity_name(t, &e.name) else {
-                    continue;
-                };
-                let key = entity_key(&name);
+            let mut resolved: Vec<i64> = Vec::new();
+            for g in &groups {
+                let members: Vec<&NamedEntity> = g.members.iter().map(|&i| given[i]).collect();
+                let wikidata = members
+                    .iter()
+                    .find_map(|e| e.meta.get("wikidata").and_then(Value::as_str))
+                    .map(str::to_string);
+                let found = resolve_group(db, g, wikidata.as_deref(), &topics, &resolved).await?;
                 let now = stamp();
-                let old = entity::Entity::find()
-                    .filter(entity::Column::EntityType.eq(t))
-                    .filter(entity::Column::Key.eq(&key))
-                    .one(db)
-                    .await?;
-                let id = match old {
-                    Some(m) => {
+                let id = match found {
+                    Some(id) => {
+                        let Some(m) = entity::Entity::find_by_id(id).one(db).await? else {
+                            continue;
+                        };
                         // What is new about it is added: aliases, a title or
                         // description it lacked, meta keys.
                         let mut aliases: Vec<String> =
                             serde_json::from_str(&m.aliases).unwrap_or_default();
-                        merge_aliases(&mut aliases, &m.name, &e.aliases);
                         let mut meta: Value = serde_json::from_str(&m.meta).unwrap_or(json!({}));
-                        merge_meta(&mut meta, &e.meta);
-                        let id = m.id;
                         let mut a = entity::ActiveModel::from(m.clone());
+                        for &i in &g.members {
+                            merge_aliases(&mut aliases, &m.name, &[named[i].1.clone()]);
+                        }
+                        for e in &members {
+                            merge_aliases(&mut aliases, &m.name, &e.aliases);
+                            merge_meta(&mut meta, &e.meta);
+                            if m.title.is_empty() && !e.title.trim().is_empty() {
+                                a.title = Set(e.title.trim().to_string());
+                            }
+                            if m.description.is_empty() && !e.description.trim().is_empty() {
+                                a.description = Set(e.description.trim().to_string());
+                            }
+                        }
                         a.aliases = Set(json!(aliases).to_string());
                         a.meta = Set(meta.to_string());
-                        if m.title.is_empty() && !e.title.trim().is_empty() {
-                            a.title = Set(e.title.trim().to_string());
-                        }
-                        if m.description.is_empty() && !e.description.trim().is_empty() {
-                            a.description = Set(e.description.trim().to_string());
-                        }
                         a.last_seen = Set(now);
                         a.update(db).await?;
                         id
                     }
                     None => {
                         let mut aliases = Vec::new();
-                        merge_aliases(&mut aliases, &name, &e.aliases);
                         let mut meta = json!({});
-                        merge_meta(&mut meta, &e.meta);
+                        for &i in &g.members {
+                            merge_aliases(&mut aliases, &g.name, &[named[i].1.clone()]);
+                        }
+                        for e in &members {
+                            merge_aliases(&mut aliases, &g.name, &e.aliases);
+                            merge_meta(&mut meta, &e.meta);
+                        }
+                        let first = |f: fn(&NamedEntity) -> &str| {
+                            members
+                                .iter()
+                                .map(|e| f(e).trim())
+                                .find(|s| !s.is_empty())
+                                .unwrap_or_default()
+                                .to_string()
+                        };
                         entity::ActiveModel {
-                            entity_type: Set(t.to_string()),
-                            key: Set(key),
-                            name: Set(name),
-                            title: Set(e.title.trim().to_string()),
-                            description: Set(e.description.trim().to_string()),
+                            entity_type: Set(g.entity_type.clone()),
+                            key: Set(entity_key(&g.name)),
+                            name: Set(g.name.clone()),
+                            title: Set(first(|e| &e.title)),
+                            description: Set(first(|e| &e.description)),
                             aliases: Set(json!(aliases).to_string()),
                             meta: Set(meta.to_string()),
                             articles: Set(0),
@@ -2360,19 +2592,22 @@ impl Store for SqliteStore {
                         .id
                     }
                 };
+                add_forms(db, id, g).await?;
+                resolved.push(id);
                 let l = links.entry(id).or_default();
-                l.1 += Ord::max(e.mentions, 1);
-                if role_rank(&e.role) > role_rank(&l.0) {
-                    l.0 = e.role.clone();
+                for e in &members {
+                    l.1 += Ord::max(e.mentions, 1);
+                    if role_rank(&e.role) > role_rank(&l.0) {
+                        l.0 = e.role.clone();
+                    }
                 }
             }
             for (&entity_id, (role, mentions)) in &links {
-                let mentions = *mentions;
                 article_entity::ActiveModel {
                     article_id: Set(article_id),
                     entity_id: Set(entity_id),
                     role: Set(role.clone()),
-                    mentions: Set(mentions),
+                    mentions: Set(*mentions),
                 }
                 .insert(db)
                 .await?;
@@ -2990,6 +3225,136 @@ mod tests {
         assert_eq!(s.expire_articles(future, 100).unwrap(), 1);
         assert!(s.get(old).unwrap().is_none());
         assert!(s.get(kept).unwrap().is_some(), "reviewed articles stay");
+    }
+
+    /// Stores an article whose entities are the given (type, name, role).
+    fn with_names(s: &SqliteStore, n: usize, names: &[(&str, &str, &str)]) -> i64 {
+        let mut a = parsed(&format!("https://example.com/2024/01/02/r{n}.html"), HTML);
+        a.title = format!("Report {n}");
+        let id = s.save(&a).unwrap();
+        let given: Vec<NamedEntity> = names
+            .iter()
+            .map(|(t, name, role)| NamedEntity {
+                entity_type: t.to_string(),
+                name: name.to_string(),
+                role: role.to_string(),
+                mentions: 1,
+                ..Default::default()
+            })
+            .collect();
+        s.set_article_entities(id, &given).unwrap();
+        id
+    }
+
+    /// The entity an article names by a match key.
+    fn entity_of(s: &SqliteStore, article: i64, name: &str) -> i64 {
+        s.article_entities(article)
+            .unwrap()
+            .into_iter()
+            .find(|(e, _)| {
+                crate::resolve::match_key(&e.entity_type, &e.name) == name
+                    || serde_json::from_str::<Vec<String>>(&e.aliases)
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|a| crate::resolve::match_key(&e.entity_type, a) == name)
+            })
+            .unwrap_or_else(|| panic!("{name} in article {article}"))
+            .0
+            .id
+    }
+
+    #[test]
+    fn names_resolve_to_one_entity_each() {
+        let s = SqliteStore::memory().unwrap();
+        // A full name and its surname in one article: one person, linked
+        // again by the surname with a title.
+        let a = with_names(
+            &s,
+            1,
+            &[("PERSON", "Joe Biden", ""), ("PERSON", "Biden", "")],
+        );
+        assert_eq!(s.article_entities(a).unwrap().len(), 1);
+        let biden = entity_of(&s, a, "joe biden");
+        let b = with_names(&s, 2, &[("PERSON", "President Biden", "")]);
+        assert_eq!(entity_of(&s, b, "biden"), biden);
+        // Accents fold.
+        let c = with_names(&s, 3, &[("PERSON", "Emmanuel Macron", "")]);
+        let d = with_names(&s, 4, &[("PERSON", "Emmanuel Macrón", "")]);
+        assert_eq!(
+            entity_of(&s, c, "emmanuel macron"),
+            entity_of(&s, d, "emmanuel macron")
+        );
+        // A place and a person sharing a word stay apart.
+        let e = with_names(
+            &s,
+            5,
+            &[
+                ("LOCATION", "Washington", ""),
+                ("PERSON", "George Washington", ""),
+            ],
+        );
+        assert_eq!(s.article_entities(e).unwrap().len(), 2);
+        // An acronym written with its full name joins it, and is then
+        // linked alone.
+        let f = with_names(
+            &s,
+            6,
+            &[("ORG", "World Health Organization", ""), ("ORG", "WHO", "")],
+        );
+        assert_eq!(s.article_entities(f).unwrap().len(), 1);
+        let who = entity_of(&s, f, "world health organization");
+        let g = with_names(&s, 7, &[("ORG", "WHO", "")]);
+        assert_eq!(entity_of(&s, g, "who"), who);
+    }
+
+    #[test]
+    fn a_shared_surname_goes_to_the_one_named_with_the_same_company() {
+        let s = SqliteStore::memory().unwrap();
+        let a = with_names(
+            &s,
+            1,
+            &[("PERSON", "Anna Smith", ""), ("ORG", "Arsenal", "")],
+        );
+        let b = with_names(
+            &s,
+            2,
+            &[("PERSON", "John Smith", ""), ("ORG", "Senate", "")],
+        );
+        let anna = entity_of(&s, a, "anna smith");
+        let john = entity_of(&s, b, "john smith");
+        assert_ne!(anna, john);
+        let c = with_names(&s, 3, &[("PERSON", "Smith", ""), ("ORG", "Arsenal", "")]);
+        assert_eq!(entity_of(&s, c, "smith"), anna);
+        let d = with_names(&s, 4, &[("PERSON", "Smith", ""), ("ORG", "Senate", "")]);
+        assert_eq!(entity_of(&s, d, "smith"), john);
+        // Alone, it could be either: a new entity.
+        let e = with_names(&s, 5, &[("PERSON", "Smith", "")]);
+        let alone = entity_of(&s, e, "smith");
+        assert!(alone != anna && alone != john);
+    }
+
+    #[test]
+    fn bylines_and_publishers_are_entities_with_a_role() {
+        let s = SqliteStore::memory().unwrap();
+        let a = with_names(
+            &s,
+            1,
+            &[
+                ("PERSON", "Jane Doe", "author"),
+                ("ORG", "Associated Press", "author"),
+                ("ORG", "Example News", "publisher"),
+                ("PERSON", "Jane Doe", ""),
+            ],
+        );
+        let links = s.article_entities(a).unwrap();
+        assert_eq!(links.len(), 3, "one row per entity: {links:?}");
+        let roles: std::collections::BTreeMap<String, String> = s
+            .raw_rows(&format!("SELECT e.name, m.role FROM mentions m JOIN entities e ON e.id = m.entity WHERE m.article = {a}"));
+        assert_eq!(roles["Jane Doe"], "author");
+        assert_eq!(roles["Associated Press"], "author");
+        assert_eq!(roles["Example News"], "publisher");
+        let jane = links.iter().find(|(e, _)| e.name == "Jane Doe").unwrap();
+        assert_eq!(jane.1, 2, "the byline and the text mention");
     }
 
     #[test]

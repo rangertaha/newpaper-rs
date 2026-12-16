@@ -10,6 +10,7 @@ All notable changes to this project are kept here. The format follows
 - The database schema is shared with the Go port: one-word table and column names (`crawls`, `watches`, `members`, `snapshots`, `mentions`; `published`, `canonical`, `image`...), article, story and entity topics in one `topics` table, and all vectors in one `vectors` table. Older databases are upgraded in place when opened (`PRAGMA user_version` 2).
 
 ### Added
+- Entity resolution, shared with the Go port: names of an article are grouped (a surname or acronym joins its one full name), matched against every form an entity is known by (the new `names` table: written forms and derived surnames, initials and acronyms), and linked when the fit, the article's other entities and topics, and the entity's prominence clearly favour one; a different Wikidata ID never links. Accents and titles ("President", "Dr") are ignored when matching.
 - Every stored article gets its named entities and IPTC topics as it is saved: authors (bylines naming an agency or desk become organizations) and the publisher (JSON-LD, then `og:site_name`, then the domain) are entities with a role; names in the text are typed as people, organizations, places or events offline.
 - `rnews topics -u TARGET` and `rnews entities|entity|e -u TARGET`: the topics or entities of an article, a site or an address (IP, URL or domain), with crawl options for sites, `--type`, `--llm` and `--of json`.
 - `rnews db enrich` gives articles stored before this their entities and topics.

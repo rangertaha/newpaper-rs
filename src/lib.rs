@@ -55,6 +55,8 @@ pub mod pipeline;
 pub mod providers;
 #[cfg(feature = "db")]
 pub mod quality;
+#[cfg(feature = "db")]
+pub mod resolve;
 pub mod selector;
 #[cfg(feature = "daemon")]
 pub mod server;
