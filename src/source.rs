@@ -79,6 +79,15 @@ fn domain_to_filename(domain: &str) -> String {
     format!("{}.txt", f.trim_end_matches('-'))
 }
 
+/// Keeps the last `max` URLs of a memo: the newest, appended last. (Cutting
+/// its end instead forgot every URL seen once the memo was full, so they
+/// were all new again on every build.)
+fn keep_newest(seen: &mut Vec<String>, max: usize) {
+    if seen.len() > max {
+        seen.drain(..seen.len() - max);
+    }
+}
+
 /// Sitemaps read per level (robots.txt's, then children of indexes).
 const MAX_SITEMAPS: usize = 6;
 /// Sitemap entries kept, and how recent they must be when dated.
@@ -266,6 +275,11 @@ impl Source {
     /// Downloads `urls` that robots.txt allows; others give `None`.
     /// At most [`MAX_PER_SITE`] at a time.
     fn fetch_all(&self, urls: &[String]) -> Vec<Option<FetchResponse>> {
+        self.fetch_all_with(urls, &self.config)
+    }
+
+    /// [`Source::fetch_all`] with another configuration.
+    fn fetch_all_with(&self, urls: &[String], config: &Config) -> Vec<Option<FetchResponse>> {
         let allowed: Vec<bool> = urls.iter().map(|u| self.allowed(u)).collect();
         let to_get: Vec<String> = urls
             .iter()
@@ -275,7 +289,7 @@ impl Source {
             .collect();
         // One site at a time: a few requests at once, and those it refuses
         // as too many (429) once more, slowly.
-        let mut polite = self.config.clone();
+        let mut polite = config.clone();
         polite.number_threads = polite.number_threads.clamp(1, MAX_PER_SITE);
         let mut got = network::multithread_request(&to_get, &polite);
         let mut retries = 0;
@@ -286,7 +300,7 @@ impl Source {
             retries += 1;
             std::thread::sleep(RETRY_WAIT);
             metrics::incr("source.retry_429");
-            if let Ok(again) = network::fetch(&network::FetchRequest::get(u), &self.config) {
+            if let Ok(again) = network::fetch(&network::FetchRequest::get(u), config) {
                 *r = Some(again);
             }
         }
@@ -382,18 +396,22 @@ impl Source {
         queue.truncate(MAX_SITEMAPS);
         let mut read = BTreeSet::new();
         let mut entries: Vec<crate::sitemap::Entry> = Vec::new();
+        // Sitemaps are often gzip files (`sitemap.xml.gz`), which are not text.
+        let mut zipped = self.config.clone();
+        zipped.allow_binary_content = true;
         for _level in 0..3 {
-            queue.retain(|u| read.insert(u.clone()) && !u.ends_with(".gz"));
+            queue.retain(|u| read.insert(u.clone()));
             if queue.is_empty() {
                 break;
             }
             let mut next = Vec::new();
             let since = chrono::Utc::now() - chrono::Duration::days(SITEMAP_DAYS);
-            for (r, u) in self.fetch_all(&queue).into_iter().zip(&queue) {
+            for (r, u) in self.fetch_all_with(&queue, &zipped).into_iter().zip(&queue) {
                 let Some(r) = r.filter(|r| r.status < 300) else {
                     continue;
                 };
-                let s = crate::sitemap::parse(&r.text());
+                let s =
+                    crate::sitemap::parse(&crate::sitemap::body_text(&r.body, r.content_type()));
                 next.extend(crate::sitemap::pick_children(&s.children, 3));
                 if s.entries
                     .iter()
@@ -682,7 +700,7 @@ impl Source {
                 fresh.push(a);
             }
         }
-        seen.truncate(self.config.max_file_memo);
+        keep_newest(&mut seen, self.config.max_file_memo);
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -987,6 +1005,15 @@ mod tests {
         let mut b = a.clone();
         b.title = "hello world".into();
         assert_eq!(Source::fingerprint(&a), Source::fingerprint(&b));
+    }
+
+    #[test]
+    fn a_full_memo_keeps_the_newest_urls() {
+        let mut seen: Vec<String> = (0..5).map(|i| format!("u{i}")).collect();
+        keep_newest(&mut seen, 3);
+        assert_eq!(seen, ["u2", "u3", "u4"]);
+        keep_newest(&mut seen, 10);
+        assert_eq!(seen.len(), 3);
     }
 
     #[test]

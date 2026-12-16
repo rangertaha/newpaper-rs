@@ -155,6 +155,9 @@ pub struct SourceState {
     pub failures: u32,
     #[serde(skip)]
     pub crawling: bool,
+    /// Asked to crawl now while crawling: crawled again when done.
+    #[serde(skip)]
+    pub again: bool,
 }
 
 impl SourceState {
@@ -218,6 +221,9 @@ pub fn site_url(input: &str) -> Result<String> {
     }
     Ok(url)
 }
+
+/// Shortest wait between two crawls of a site, whatever the settings.
+const MIN_WAIT: Duration = Duration::from_secs(60);
 
 /// How long to wait after the `n`th failed crawl in a row: 1 minute, then
 /// doubling (capped by the source's normal wait).
@@ -577,6 +583,8 @@ impl Daemon {
         }
         let _t = metrics::Timer::new("daemon.feed_read");
         let mut req = network::FetchRequest::get(&f.url);
+        // News sitemaps may be gzip files.
+        req.allow_binary = f.kind == crate::feeds::kind::SITEMAP || f.url.ends_with(".gz");
         if !f.etag.is_empty() {
             req.headers.push(("If-None-Match".into(), f.etag.clone()));
         }
@@ -614,7 +622,7 @@ impl Daemon {
             }
             Ok(r) => {
                 f.last_status = r.status as i64;
-                match crate::feeds::parse(&r.text()) {
+                match crate::feeds::parse(&crate::sitemap::body_text(&r.body, r.content_type())) {
                     None => {
                         failed = true;
                         f.last_error = "not a feed".into();
@@ -846,8 +854,9 @@ impl Daemon {
         let wait = if fixed {
             base.max(s.min_interval)
         } else {
-            // The site's own interval widens the upper bound if above it.
-            let max = s.max_interval.max(base);
+            // The site's own interval widens the upper bound if above it;
+            // it is never below the lower one (`clamp` panics then).
+            let max = s.max_interval.max(base).max(s.min_interval);
             self.profiles()
                 .next_interval(&site, base, s.min_interval, max)
         };
@@ -862,13 +871,19 @@ impl Daemon {
             } else {
                 wait
             };
+            // Zero intervals would crawl the site over and over.
+            let wait = wait.max(MIN_WAIT);
             src.crawling = false;
             src.crawls += 1;
             src.last_crawl = started.timestamp();
             src.last_found = r.found;
             src.last_new = r.new;
             src.last_error = err;
-            src.next_crawl = now() + wait.as_secs() as i64;
+            src.next_crawl = if std::mem::take(&mut src.again) {
+                now()
+            } else {
+                now() + wait.as_secs() as i64
+            };
             log::info!(
                 "{url}: {} found, {} new; next crawl in {}s",
                 r.found,
@@ -1233,6 +1248,8 @@ impl Daemon {
         for s in st.sources.values_mut() {
             if url.is_empty() || s.url == url || site_of(&s.url) == url {
                 s.next_crawl = 0;
+                // The running crawl sets the next one when it ends.
+                s.again = s.crawling;
                 s.paused = false;
                 queued.push(s.url.clone());
             }
@@ -1304,8 +1321,12 @@ fn warn_if_remote(addr: &std::net::SocketAddr) {
 /// Most articles one AddArticles call takes.
 pub const MAX_ADD_ARTICLES: usize = 200;
 
+/// Largest offset or limit passed to the database: SQLite's are signed,
+/// and larger ones panicked in the query builder.
+const MAX_OFFSET: u64 = i64::MAX as u64;
+
 /// Most articles one list returns.
-pub const MAX_LIST: u64 = 1000;
+pub const MAX_LIST: u64 = crate::client::MAX_PAGE;
 
 /// A stored article as a protobuf message; `with_text` false leaves the text out.
 pub fn article_message(m: &crate::db::StoredArticle, with_text: bool) -> pb::Article {
@@ -1396,7 +1417,7 @@ impl Daemon {
             } else {
                 r.limit.min(MAX_LIST)
             }),
-            offset: Some(r.offset),
+            offset: Some(r.offset.min(MAX_OFFSET)),
         };
         let articles = self
             .store
@@ -1415,7 +1436,7 @@ impl Daemon {
         };
         let articles = self
             .store
-            .review_queue(r.offset + limit)?
+            .review_queue(r.offset.saturating_add(limit).min(MAX_OFFSET))?
             .iter()
             .skip(r.offset as usize)
             .map(|m| article_message(m, false))
@@ -2581,6 +2602,113 @@ mod tests {
             .find(|x| x.url == s.url)
             .unwrap();
         assert_eq!((st.interval, st.fixed), (30, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn odd_interval_settings_neither_panic_nor_spin() {
+        let dir = std::env::temp_dir().join(format!("np-odd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let links = Arc::new(Mutex::new(vec![
+            "/news/2024/05/01/a-story-of-the-week.html".to_string(),
+        ]));
+        let base = site(Arc::clone(&links));
+        let run = |name: &str, interval: u64, min: u64, max: u64| {
+            let mut c = Config::default();
+            c.profiles = Profiles::new();
+            c.allow_private_hosts = true;
+            c.fetch_images = false;
+            let settings = Settings {
+                db: dir.join(format!("{name}.db")),
+                state: dir.join(format!("{name}.json")),
+                interval: Duration::from_secs(interval),
+                min_interval: Duration::from_secs(min),
+                max_interval: Duration::from_secs(max),
+                ..Default::default()
+            };
+            let d = Daemon::new(settings, c).unwrap();
+            let o = SourceOptions {
+                only_homepage: true,
+                ..Default::default()
+            };
+            let s = d.add_source(&base, &o).unwrap();
+            d.run_crawl(&s.url);
+            let st = d
+                .status()
+                .sources
+                .into_iter()
+                .find(|x| x.url == s.url)
+                .unwrap();
+            st.next_crawl - st.last_crawl
+        };
+        // All zero: the site is not crawled again at once, for ever.
+        let wait = run("zero", 0, 0, 0);
+        assert!(wait >= 60, "{wait}");
+        // A lower bound above the upper one (`clamp` panicked).
+        let wait = run("inverted", 3600, 7200, 1800);
+        assert!(wait >= 7200, "{wait}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crawl_now_during_a_crawl_is_kept() {
+        let dir = std::env::temp_dir().join(format!("np-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let links = Arc::new(Mutex::new(vec![
+            "/news/2024/05/01/a-story-of-the-week.html".to_string(),
+        ]));
+        let base = site(Arc::clone(&links));
+        let mut c = Config::default();
+        c.profiles = Profiles::new();
+        c.allow_private_hosts = true;
+        c.fetch_images = false;
+        let settings = Settings {
+            db: dir.join("a.db"),
+            state: dir.join("sources.json"),
+            ..Default::default()
+        };
+        let d = Daemon::new(settings, c).unwrap();
+        let o = SourceOptions {
+            only_homepage: true,
+            ..Default::default()
+        };
+        let s = d.add_source(&base, &o).unwrap();
+        // The scheduler handed it to a worker; then a user asks for a crawl.
+        lock(&d.state).sources.get_mut(&s.url).unwrap().crawling = true;
+        assert_eq!(d.crawl_now(""), std::slice::from_ref(&s.url));
+        d.run_crawl(&s.url);
+        let st = lock(&d.state).sources[&s.url].clone();
+        assert!(st.next_crawl <= now(), "the request was lost: {st:?}");
+        assert!(!st.again);
+        // An ordinary crawl waits as usual.
+        lock(&d.state).sources.get_mut(&s.url).unwrap().crawling = true;
+        d.run_crawl(&s.url);
+        let st = lock(&d.state).sources[&s.url].clone();
+        assert!(st.next_crawl > now() + 60, "{st:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn review_queue_offsets_do_not_overflow() {
+        let dir = std::env::temp_dir().join(format!("np-rq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = daemon(&dir);
+        let r = d
+            .review_queue(pb::ReviewQueueRequest {
+                offset: u64::MAX,
+                limit: 10,
+            })
+            .unwrap();
+        assert!(r.articles.is_empty());
+        let r = d
+            .list_articles(pb::ListArticlesRequest {
+                offset: u64::MAX,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(r.articles.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

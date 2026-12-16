@@ -100,19 +100,26 @@ pub fn parse_minutes(s: &str) -> std::result::Result<u32, String> {
         }
         let n: u64 = num.parse().map_err(|_| format!("not an interval: {s}"))?;
         num.clear();
-        total += n * match c {
+        let unit = match c {
             'm' => 1,
             'h' => 60,
             'd' => 1440,
             'w' => 10080,
             _ => return Err(format!("not an interval: {s} (use m, h, d or w)")),
         };
+        total = n
+            .checked_mul(unit)
+            .and_then(|m| total.checked_add(m))
+            .ok_or_else(|| format!("not an interval: {s} (too long)"))?;
     }
     if !num.is_empty() || total == 0 || total > u32::MAX as u64 {
         return Err(format!("not an interval: {s}"));
     }
     Ok(total as u32)
 }
+
+/// Most rows a server sends for one list call.
+pub const MAX_PAGE: u64 = 1000;
 
 /// What [`Client::list_articles`] returns: all filters are optional.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -754,7 +761,7 @@ impl Pool {
 #[derive(Debug)]
 pub struct Merged {
     feed: Feed,
-    /// Rows asked of a server at a time.
+    /// Rows asked of a server at a time (1 to [`MAX_PAGE`]).
     pub page: u64,
     queues: Vec<VecDeque<pb::Article>>,
     fetched: Vec<u64>,
@@ -796,18 +803,21 @@ impl Merged {
         if self.done[s] || !self.queues[s].is_empty() {
             return;
         }
+        // Servers send at most MAX_PAGE rows: a shorter page from them
+        // would otherwise look like their last.
+        let page = self.page.clamp(1, MAX_PAGE);
         let c = pool.client(s);
         let rows = match &self.feed {
             Feed::Articles(q) => c.list_articles(&ArticleQuery {
-                limit: self.page,
+                limit: page,
                 offset: self.fetched[s],
                 ..q.clone()
             }),
-            Feed::Review => c.review_queue(self.fetched[s], self.page),
+            Feed::Review => c.review_queue(self.fetched[s], page),
         };
         match rows {
             Ok(rows) => {
-                if (rows.len() as u64) < self.page {
+                if (rows.len() as u64) < page {
                     self.done[s] = true;
                 }
                 self.fetched[s] += rows.len() as u64;
@@ -901,7 +911,18 @@ pub(crate) mod tests {
         ] {
             assert_eq!(parse_minutes(t), Ok(m), "{t}");
         }
-        for t in ["", "0", "h", "2x", "1h30", "-5m", "99999999999m"] {
+        for t in [
+            "",
+            "0",
+            "h",
+            "2x",
+            "1h30",
+            "-5m",
+            "99999999999m",
+            // Overflowed (and panicked) before the check of the total.
+            "9999999999999999999w",
+            "18446744073709551615m1m",
+        ] {
             assert!(parse_minutes(t).is_err(), "{t}");
         }
     }
@@ -1139,6 +1160,69 @@ pub(crate) mod tests {
         assert_eq!(q.new.len(), 2);
         drop(pool);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An HTTP/JSON server listing `n` articles, newest first, at most
+    /// [`MAX_PAGE`] a call.
+    fn listing_server(n: u64) -> String {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let mut r = BufReader::new(&s);
+                let mut len = 0usize;
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).map_or(true, |n| n == 0) || h == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; len];
+                let _ = r.read_exact(&mut body);
+                let q: pb::ListArticlesRequest = serde_json::from_slice(&body).unwrap_or_default();
+                let limit = if q.limit == 0 {
+                    50
+                } else {
+                    q.limit.min(MAX_PAGE)
+                };
+                let articles: Vec<pb::Article> = (q.offset..n.min(q.offset.saturating_add(limit)))
+                    .map(|i| pb::Article {
+                        id: i as i64 + 1,
+                        url: format!("https://ex.com/story/{i}"),
+                        title: format!("Story number {i} of many"),
+                        publish_date: format!("2026-01-01T00:00:{:06}", n - i),
+                        ..Default::default()
+                    })
+                    .collect();
+                let out = serde_json::to_vec(&pb::ListArticlesReply { articles }).unwrap();
+                let mut w = &s;
+                let _ = write!(
+                    w,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {JSON_CONTENT_TYPE}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    out.len()
+                );
+                let _ = w.write_all(&out);
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn pages_above_the_server_limit_list_everything() {
+        let servers = vec![ServerEntry {
+            name: "big".into(),
+            url: listing_server(1500),
+        }];
+        let pool = Pool::new(&servers).unwrap();
+        let mut m = pool.articles(ArticleQuery::default());
+        m.page = 5000;
+        let b = m.next(&pool, 5000);
+        assert_eq!(b.new.len(), 1500, "the server's first 1000 looked like all");
+        assert!(m.exhausted());
     }
 
     #[test]
