@@ -131,6 +131,17 @@ pub struct Source {
     pub unchecked_feeds: Vec<String>,
 }
 
+/// The common feed paths to try on a site: none when its home page
+/// (`doc`) links a feed already, since a site that links its feeds rarely
+/// has others there, and each guess is a request.
+fn feed_guesses(url: &str, doc: Option<&Document>) -> &'static [&'static str] {
+    if doc.is_some_and(|d| !extractors::feed_urls(url, &[d]).is_empty()) {
+        &[]
+    } else {
+        &["/feed", "/feeds", "/rss"]
+    }
+}
+
 impl Source {
     /// A site at `url` (http or https).
     pub fn new(url: &str, config: Config) -> Result<Self> {
@@ -459,9 +470,11 @@ impl Source {
     }
 
     pub fn set_categories(&mut self) {
+        // Sections on service subdomains (help., licensing.) list no news.
         let urls: Vec<String> = self
             .category_urls_cached()
             .into_iter()
+            .filter(|u| extractors::categories::news_subdomain(&urls::tld_extract(u).subdomain))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -572,7 +585,7 @@ impl Source {
     /// Finds feed URLs on the home and category pages and at common feed
     /// paths (`/feed`, `/rss`...).
     pub fn set_feeds(&mut self) {
-        let suffixes = ["/feed", "/feeds", "/rss"];
+        let suffixes = feed_guesses(&self.url, self.doc.as_ref());
         let mut candidates: Vec<String> = suffixes
             .iter()
             .map(|s| urls::urljoin(&self.url, s))
@@ -962,6 +975,18 @@ impl std::fmt::Display for Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feeds_are_guessed_only_when_none_is_linked() {
+        let linked = Document::parse(
+            r#"<html><head><link rel="alternate" type="application/rss+xml" href="/international/rss"></head><body></body></html>"#,
+        );
+        let bare = Document::parse("<html><body><p>News</p></body></html>");
+        let u = "https://www.example.com/";
+        assert!(feed_guesses(u, Some(&linked)).is_empty());
+        assert_eq!(feed_guesses(u, Some(&bare)), ["/feed", "/feeds", "/rss"]);
+        assert_eq!(feed_guesses(u, None).len(), 3);
+    }
 
     const HOME: &str = r#"<html><head><meta name="description" content="All the news">
         <link rel="alternate" type="application/rss+xml" href="/rss.xml"></head><body>
