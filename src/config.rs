@@ -56,6 +56,8 @@ pub struct Config {
     /// Do not cache the category URLs of news sites for a day.
     pub disable_category_cache: bool,
     /// Download candidate images to check their size for the top image.
+    /// Off by default: images are kept as URLs (the page's `og:image` and
+    /// similar give the top image).
     pub fetch_images: bool,
     /// Follow `<meta http-equiv="refresh">` redirects.
     pub follow_meta_refresh: bool,
@@ -80,6 +82,9 @@ pub struct Config {
     pub ca_certificate: Option<std::path::PathBuf>,
     /// Check TLS certificates.
     pub verify_ssl: bool,
+    /// Least time between the starts of two requests to one host, raised
+    /// by the host's robots.txt `Crawl-delay` (up to 10 s).
+    pub host_delay: Duration,
     /// Follow HTTP redirects.
     pub allow_redirects: bool,
     /// Threads for downloading the articles of a source.
@@ -133,7 +138,7 @@ impl Default for Config {
             top_image_settings: TopImageSettings::default(),
             memorize_articles: true,
             disable_category_cache: false,
-            fetch_images: true,
+            fetch_images: false,
             follow_meta_refresh: false,
             allow_private_hosts: false,
             clean_article_html: true,
@@ -145,6 +150,7 @@ impl Default for Config {
             request_timeout: Duration::from_secs(7),
             proxy: None,
             verify_ssl: true,
+            host_delay: Duration::from_millis(500),
             ca_certificate: None,
             allow_redirects: true,
             number_threads: 10,

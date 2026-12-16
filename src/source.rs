@@ -44,13 +44,20 @@ impl Category {
     }
 }
 
-/// An RSS or Atom feed of a site.
-#[derive(Debug, Clone)]
+/// A feed of a site: RSS, Atom or a news sitemap.
+#[derive(Debug, Clone, Default)]
 pub struct Feed {
     pub url: String,
     pub rss: Option<String>,
     pub title: Option<String>,
+    /// One of [`crate::feeds::kind`], once downloaded.
+    pub kind: String,
 }
+
+/// Most links that look like feeds (`/rss`, `feed.xml`...) checked per site.
+const MAX_FEED_LINKS: usize = 15;
+/// Most feeds kept per site.
+const MAX_FEEDS: usize = 30;
 
 /// Where newspaper keeps its caches: the memo of seen article URLs and
 /// category lists. See [`crate::paths::cache_dir`].
@@ -108,6 +115,9 @@ pub struct Source {
     pub robots_txt: Option<String>,
     /// Recent articles from the site's sitemaps, newest first.
     pub sitemap_entries: Vec<crate::sitemap::Entry>,
+    /// Sitemaps (not indexes) that listed articles of the last days: news
+    /// sitemaps, worth reading on their own schedule like feeds.
+    pub news_sitemaps: Vec<String>,
 }
 
 impl Source {
@@ -136,6 +146,7 @@ impl Source {
             robots: None,
             robots_txt: None,
             sitemap_entries: Vec::new(),
+            news_sitemaps: Vec::new(),
         })
     }
 
@@ -175,9 +186,10 @@ impl Source {
             self.keep_own_page();
         }
         self.parse_categories();
+        // Feeds come first: one request lists a site's newest articles.
+        self.set_feeds();
+        self.download_feeds();
         if !only_homepage {
-            self.set_feeds();
-            self.download_feeds();
             self.download_sitemaps();
         }
         self.generate_articles(5000, only_in_path);
@@ -195,9 +207,11 @@ impl Source {
         match network::fetch(&network::FetchRequest::get(&url), &self.config) {
             Ok(r) if r.status < 400 && !self.config.honor_robots_txt => {
                 self.robots_txt = Some(r.text());
+                self.use_crawl_delay();
             }
             Ok(r) if r.status < 400 => {
                 self.robots_txt = Some(r.text());
+                self.use_crawl_delay();
                 // Rules are looked up under the crawler's own name, whatever
                 // User-Agent is sent.
                 let agent = match self.config.user_agent() {
@@ -217,6 +231,17 @@ impl Source {
             }
             Ok(r) => log::warn!("no robots.txt at {url} (status {})", r.status),
             Err(e) => log::warn!("failed to fetch robots.txt from {url}: {e}"),
+        }
+    }
+
+    /// robots.txt's `Crawl-delay`, kept even when its rules are not.
+    fn use_crawl_delay(&self) {
+        if let Some(d) = self
+            .robots_txt
+            .as_deref()
+            .and_then(|b| crate::sitemap::robots_paths(b).crawl_delay)
+        {
+            network::hosts::set_crawl_delay(&self.domain, d);
         }
     }
 
@@ -360,12 +385,21 @@ impl Source {
                 break;
             }
             let mut next = Vec::new();
-            for r in self.fetch_all(&queue).into_iter().flatten() {
-                if r.status >= 300 {
+            let since = chrono::Utc::now() - chrono::Duration::days(SITEMAP_DAYS);
+            for (r, u) in self.fetch_all(&queue).into_iter().zip(&queue) {
+                let Some(r) = r.filter(|r| r.status < 300) else {
                     continue;
-                }
+                };
                 let s = crate::sitemap::parse(&r.text());
                 next.extend(crate::sitemap::pick_children(&s.children, 3));
+                if s.entries
+                    .iter()
+                    .any(|e| e.published.is_some_and(|d| d >= since))
+                    && self.news_sitemaps.len() < MAX_SITEMAPS
+                    && !self.news_sitemaps.contains(u)
+                {
+                    self.news_sitemaps.push(u.clone());
+                }
                 entries.extend(s.entries);
             }
             queue = next;
@@ -526,15 +560,9 @@ impl Source {
             let user = split.path.split('/').nth(1).unwrap_or("");
             candidates.push(format!("{}://{}/feed/{user}", split.scheme, split.netloc));
         }
-        for c in &self.categories {
-            let last = c.url.split('/').rfind(|x| !x.is_empty()).unwrap_or("");
-            if last.contains('.') && c.url != self.url {
-                continue;
-            }
-            for s in suffixes {
-                candidates.push(format!("{}{s}", c.url.trim_end_matches('/')));
-            }
-        }
+        // Feeds are guessed only at the site's root: guessing them under
+        // every category cost three requests a category and almost never
+        // found one. Feeds the pages link to are still found below.
         let candidates: Vec<String> = candidates
             .into_iter()
             .collect::<BTreeSet<_>>()
@@ -555,12 +583,36 @@ impl Source {
         if let Some(d) = &self.doc {
             refs.push(d);
         }
-        self.feeds = extractors::feed_urls(&self.url, &refs)
+        let mut found = extractors::feed_urls(&self.url, &refs);
+        // Links that look like feeds: on the pages, and on a feed index
+        // page such as /rss that lists the site's feeds.
+        let site = crate::feedback::site_of(&self.url);
+        let mut guesses = 0;
+        for d in &refs {
+            for a in d.find_all(d.root(), "a") {
+                let Some(h) = d
+                    .attr(a, "href")
+                    .filter(|h| crate::feeds::looks_like_feed(h))
+                else {
+                    continue;
+                };
+                let u = urls::prepare_url(h, Some(&self.url));
+                let host = urls::split(&u, true).netloc;
+                let ours = crate::feedback::site_of(&u) == site
+                    || host.starts_with("feeds.")
+                    || host.starts_with("rss.");
+                if ours && guesses < MAX_FEED_LINKS && !found.contains(&u) {
+                    found.push(u);
+                    guesses += 1;
+                }
+            }
+        }
+        found.truncate(MAX_FEEDS + MAX_FEED_LINKS);
+        self.feeds = found
             .into_iter()
             .map(|url| Feed {
                 url,
-                rss: None,
-                title: None,
+                ..Default::default()
             })
             .collect();
     }
@@ -572,17 +624,26 @@ impl Source {
                 feed.rss = network::response_html(&r, &self.config);
             }
         }
-        self.feeds
-            .retain(|f| f.rss.as_deref().is_some_and(|r| !r.is_empty()));
-        for f in &mut self.feeds {
-            let doc = Document::parse(f.rss.as_deref().unwrap_or(""));
-            f.title = doc
-                .find_all(doc.root(), "title")
-                .into_iter()
-                .map(|t| doc.text(t))
-                .find(|t| !t.is_empty())
-                .or_else(|| Some(self.brand.clone()));
-        }
+        // Only real feeds with items are kept: a link that looked like a
+        // feed may be a page.
+        let brand = self.brand.clone();
+        self.feeds.retain_mut(|f| {
+            let Some(p) = f.rss.as_deref().and_then(crate::feeds::parse) else {
+                return false;
+            };
+            if p.items.is_empty() {
+                return false;
+            }
+            f.kind = p.kind.to_string();
+            f.title = Some(if p.title.is_empty() {
+                brand.clone()
+            } else {
+                p.title
+            });
+            true
+        });
+        self.feeds.truncate(MAX_FEEDS);
+        metrics::add("source.feeds", self.feeds.len() as u64);
     }
 
     fn memorize(&self, articles: Vec<Article>) -> Vec<Article> {
@@ -626,7 +687,9 @@ impl Source {
         let _ = std::fs::remove_file(file);
     }
 
-    fn new_article(&self, url: &str, from: &str, title: &str) -> Option<Article> {
+    /// An article of this site found at `from` (a page or feed), with the
+    /// link's text as its provisional title.
+    pub fn new_article(&self, url: &str, from: &str, title: &str) -> Option<Article> {
         let url = urls::strip_tracking(url);
         let mut a =
             Article::with_source(&url, from, title, &self.read_more_link, self.config.clone())
@@ -635,7 +698,8 @@ impl Source {
         Some(a)
     }
 
-    fn worth(&self, url: &str) -> bool {
+    /// True if the address may be an article worth downloading.
+    pub fn worth(&self, url: &str) -> bool {
         if !urls::valid_url(url) {
             return false;
         }
@@ -657,12 +721,22 @@ impl Source {
         });
         let mut out = Vec::new();
         for f in &self.feeds {
-            let text = TAGS.replace_all(f.rss.as_deref().unwrap_or(""), " ");
-            let list: Vec<Article> = URL
-                .find_iter(&text)
-                .map(|m| m.as_str().trim().to_string())
-                .filter(|u| self.worth(u))
-                .filter_map(|u| self.new_article(&u, &f.url, ""))
+            let body = f.rss.as_deref().unwrap_or("");
+            // The feed's items, with their titles; any address in it when
+            // it does not parse.
+            let items: Vec<(String, String)> = match crate::feeds::parse(body) {
+                Some(p) if !p.items.is_empty() => {
+                    p.items.into_iter().map(|i| (i.url, i.title)).collect()
+                }
+                _ => URL
+                    .find_iter(&TAGS.replace_all(body, " "))
+                    .map(|m| (m.as_str().trim().to_string(), String::new()))
+                    .collect(),
+            };
+            let list: Vec<Article> = items
+                .into_iter()
+                .filter(|(u, _)| self.worth(u))
+                .filter_map(|(u, t)| self.new_article(&u, &f.url, &t))
                 .collect();
             out.extend(self.memorize(list));
         }

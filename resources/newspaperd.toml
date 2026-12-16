@@ -23,6 +23,12 @@
 # workers = 2
 # Most articles downloaded per crawl.
 # limit = 50
+# Feeds (RSS, Atom, JSON Feed, news sitemaps) found while crawling are kept
+# and each read on its own schedule: minutes before the second read, then
+# shorter when it has new articles and longer when not, within the bounds.
+# feed_interval = 15
+# feed_min_interval = 5
+# feed_max_interval = 360
 # File of the sources and their schedule; default DATA_DIR/sources.json.
 # state = "~/.local/share/newspaper/sources.json"
 # Sites added on start, besides those added with `newspaper daemon add`.
@@ -63,6 +69,11 @@
 # proxy's that records or replays pages.
 # ca_certificate = "/etc/newspaper/proxy-ca.pem"
 # verify_ssl = true
+# Least milliseconds between two requests to one site; a site's robots.txt
+# Crawl-delay raises it (up to 10 s). Sites that answer 429 or 503 are left
+# alone for their Retry-After (up to 2 minutes), those showing a bot check
+# for 10 minutes, and those refusing 4 times in a row for 30 minutes.
+# host_delay_ms = 500
 # robots.txt is always read for the site's sitemaps; its rules are obeyed
 # only when this is true. In the EU a site's robots.txt can be its opt-out
 # from text and data mining (Directive 2019/790, art. 4): where that
@@ -80,7 +91,9 @@
 # Language code; detected from the page when not set.
 # language = "en"
 # Download images to find the top image.
-# fetch_images = true
+# Download images to pick the top image by size. Off by default: images
+# are kept as URLs, and the page's og:image and similar give the top image.
+# fetch_images = false
 # Keywords and summary.
 # nlp = true
 # max_keywords = 10

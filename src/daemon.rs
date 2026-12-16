@@ -68,6 +68,8 @@ pub struct Settings {
     /// What new articles are watched for: matches are notified and teach
     /// the sites' profiles what to crawl first.
     pub watch: crate::watch::Watch,
+    /// How often the sites' feeds are read; each feed adapts within it.
+    pub feeds: crate::feeds::Schedule,
 }
 
 impl Default for Settings {
@@ -82,9 +84,16 @@ impl Default for Settings {
             limit: 50,
             notify: crate::notify::Notifier::default(),
             watch: crate::watch::Watch::default(),
+            feeds: crate::feeds::Schedule::default(),
         }
     }
 }
+
+/// Feeds read at a time by the feed reader.
+const FEEDS_PER_ROUND: u64 = 16;
+/// Most feeds found on article pages that are kept per crawl; they are
+/// checked by their first read.
+const MAX_LINKED_FEEDS: usize = 10;
 
 /// A site to crawl and where its schedule stands.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -116,6 +125,9 @@ pub struct SourceState {
     pub crawls: u64,
     #[serde(default)]
     pub last_error: String,
+    /// Crawls in a row that failed or found nothing.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub failures: u32,
     #[serde(skip)]
     pub crawling: bool,
 }
@@ -180,6 +192,16 @@ pub fn site_url(input: &str) -> Result<String> {
         return Err(bad());
     }
     Ok(url)
+}
+
+/// How long to wait after the `n`th failed crawl in a row: 1 minute, then
+/// doubling (capped by the source's normal wait).
+fn retry_wait(n: u32) -> Duration {
+    Duration::from_secs(60u64 << n.saturating_sub(1).min(10))
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 /// What a crawl did.
@@ -310,6 +332,284 @@ impl Daemon {
             .name("scheduler".into())
             .spawn(move || d.schedule_loop())
             .expect("scheduler thread");
+        let d = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("feeds".into())
+            .spawn(move || d.feed_loop())
+            .expect("feed thread");
+    }
+
+    /// Reads the feeds as they fall due, each on its own schedule.
+    fn feed_loop(&self) {
+        loop {
+            let paused = {
+                let st = lock(&self.state);
+                if st.stop {
+                    return;
+                }
+                st.paused
+            };
+            let due = if paused {
+                Vec::new()
+            } else {
+                self.store
+                    .due_feeds(now(), FEEDS_PER_ROUND)
+                    .unwrap_or_else(|e| {
+                        log::error!("cannot list the feeds due: {e}");
+                        Vec::new()
+                    })
+            };
+            if due.is_empty() {
+                let st = lock(&self.state);
+                if st.stop {
+                    return;
+                }
+                let _ = self.changed.wait_timeout(st, Duration::from_secs(15));
+                continue;
+            }
+            for f in due {
+                if lock(&self.state).stop {
+                    return;
+                }
+                self.read_feed(f);
+            }
+        }
+    }
+
+    /// Keeps the feeds a crawl found: those the site links to and its news
+    /// sitemaps (read just now, so next read after the first wait), and
+    /// feeds linked from its articles (read soon, to check them).
+    fn keep_feeds(
+        &self,
+        feeds: &[crate::source::Feed],
+        news_sitemaps: &[String],
+        articles: &[crate::Article],
+        site: &str,
+        from: &str,
+    ) {
+        let sched = self.settings.feeds;
+        let t = now();
+        let first = sched.start.as_secs() as i64;
+        let mut kept = 0u64;
+        let mut keep = |url: &str, kind: &str, title: &str, found_on: &str, next_read: i64| {
+            let f = crate::db::NewFeed {
+                url: url.to_string(),
+                site: site.to_string(),
+                kind: kind.to_string(),
+                title: title.to_string(),
+                found_on: found_on.to_string(),
+                next_read,
+                interval: first,
+            };
+            match self.store.add_feed(&f, false) {
+                Ok((_, true)) => {
+                    kept += 1;
+                    log::info!(
+                        "{site}: new feed {url} ({})",
+                        if kind.is_empty() { "to check" } else { kind }
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => log::warn!("cannot keep the feed {url}: {e}"),
+            }
+        };
+        for f in feeds {
+            keep(
+                &f.url,
+                &f.kind,
+                f.title.as_deref().unwrap_or(""),
+                from,
+                t + first,
+            );
+        }
+        for u in news_sitemaps {
+            keep(u, crate::feeds::kind::SITEMAP, "", from, t + first);
+        }
+        let known: std::collections::BTreeSet<&str> = feeds
+            .iter()
+            .map(|f| f.url.as_str())
+            .chain(news_sitemaps.iter().map(String::as_str))
+            .collect();
+        let mut linked = Vec::new();
+        for a in articles.iter().filter(|a| !a.html.is_empty()) {
+            for u in crate::feeds::linked_feeds(&a.html, &a.url) {
+                // An article's own feed (of its comments) is not news.
+                let own = u.starts_with(a.url.trim_end_matches('/'));
+                if !own && !known.contains(u.as_str()) && !linked.iter().any(|(x, _)| x == &u) {
+                    linked.push((u, a.url.clone()));
+                }
+            }
+        }
+        for (u, page) in linked.into_iter().take(MAX_LINKED_FEEDS) {
+            keep(&u, "", "", &page, t);
+        }
+        metrics::add("daemon.feeds_found", kept);
+    }
+
+    /// Reads a feed: its new articles are downloaded and stored, and its
+    /// next read is scheduled from how many it brought.
+    fn read_feed(&self, mut f: crate::db::Feed) {
+        use crate::network;
+        // The feeds of a paused site wait with it.
+        let paused = lock(&self.state)
+            .sources
+            .values()
+            .any(|s| s.paused && site_of(&s.url) == f.site);
+        if paused {
+            f.next_read = now() + 600;
+            if let Err(e) = self.store.update_feed(&f) {
+                log::error!("cannot save the feed {}: {e}", f.url);
+            }
+            return;
+        }
+        let _t = metrics::Timer::new("daemon.feed_read");
+        let mut req = network::FetchRequest::get(&f.url);
+        if !f.etag.is_empty() {
+            req.headers.push(("If-None-Match".into(), f.etag.clone()));
+        }
+        if !f.last_modified.is_empty() {
+            req.headers
+                .push(("If-Modified-Since".into(), f.last_modified.clone()));
+        }
+        let sched = self.settings.feeds;
+        let cur = Duration::from_secs(f.interval.max(0) as u64);
+        let mut new = 0;
+        let mut failed = false;
+        let mut hits = Vec::new();
+        match network::fetch(&req, &self.config) {
+            Err(crate::Error::HostBackoff(_, secs)) => {
+                // The site asked us to wait: not the feed's fault.
+                f.next_read = now() + secs as i64 + 5;
+                if let Err(e) = self.store.update_feed(&f) {
+                    log::error!("cannot save the feed {}: {e}", f.url);
+                }
+                return;
+            }
+            Err(e) => {
+                failed = true;
+                f.last_status = 0;
+                f.last_error = e.to_string();
+            }
+            Ok(r) if r.status == 304 => {
+                f.last_status = 304;
+                metrics::incr("daemon.feed_not_modified");
+            }
+            Ok(r) if r.status >= 400 => {
+                failed = true;
+                f.last_status = r.status as i64;
+                f.last_error = format!("HTTP {}", r.status);
+            }
+            Ok(r) => {
+                f.last_status = r.status as i64;
+                match crate::feeds::parse(&r.text()) {
+                    None => {
+                        failed = true;
+                        f.last_error = "not a feed".into();
+                    }
+                    Some(p) => {
+                        f.kind = p.kind.to_string();
+                        if f.title.is_empty() {
+                            f.title = p.title;
+                        }
+                        f.etag = r.header("etag").unwrap_or_default().to_string();
+                        f.last_modified = r.header("last-modified").unwrap_or_default().to_string();
+                        f.last_items = p.items.len() as i64;
+                        match self.read_items(&f, p.items) {
+                            Ok(res) => {
+                                new = res.new;
+                                hits = res.hits;
+                            }
+                            Err(e) => {
+                                failed = true;
+                                f.last_error = e.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        f.reads += 1;
+        f.last_read = Some(Utc::now());
+        if failed {
+            f.failures += 1;
+            metrics::incr("daemon.feed_errors");
+            // A link that only looked like a feed, and a feed gone for good,
+            // are not read again.
+            if (f.kind.is_empty() && f.failures >= 2) || f.failures >= 8 {
+                f.disabled = true;
+                log::info!("feed {} dropped: {}", f.url, f.last_error);
+            }
+        } else {
+            f.failures = 0;
+            f.last_error.clear();
+        }
+        f.last_new = new as i64;
+        f.new_total += new as i64;
+        let wait = sched.next(cur, new, failed);
+        f.interval = wait.as_secs() as i64;
+        f.next_read = now() + f.interval;
+        if let Err(e) = self.store.update_feed(&f) {
+            log::error!("cannot save the feed {}: {e}", f.url);
+        }
+        log::info!(
+            "feed {}: {} items, {new} new; next read in {}s",
+            f.url,
+            f.last_items,
+            f.interval
+        );
+        metrics::add("daemon.feed_articles_new", new);
+        if let Some(n) = self.settings.notify.notice(&f.url, &f.site, &hits) {
+            metrics::incr("daemon.notifications");
+            self.settings.notify.send(&n);
+        }
+    }
+
+    /// Downloads and stores the articles of a feed not stored yet, the
+    /// newest first, at most the daemon's limit.
+    fn read_items(
+        &self,
+        f: &crate::db::Feed,
+        items: Vec<crate::feeds::Item>,
+    ) -> Result<CrawlResult> {
+        let home = crate::providers::home_page(&f.found_on)
+            .or_else(|| crate::providers::home_page(&f.url))
+            .unwrap_or_else(|| f.url.clone());
+        let mut c = self.config.clone();
+        c.memorize_articles = false;
+        c.block_model = self.model.read().unwrap().clone();
+        let mut src = Source::new(&home, c)?;
+        let mut items = items;
+        items.sort_by_key(|i| std::cmp::Reverse(i.published));
+        let found = items.len() as u64;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut fresh = Vec::new();
+        for i in items {
+            let url = crate::urls::prepare_url(&i.url, Some(&f.url));
+            if !seen.insert(url.clone()) || !crate::urls::valid_url(&url) {
+                continue;
+            }
+            if self.store.get_by_url(&url)?.is_some() {
+                continue;
+            }
+            if let Some(a) = src.new_article(&url, &f.url, &i.title) {
+                fresh.push(a);
+            }
+            if fresh.len() >= self.settings.limit as usize {
+                break;
+            }
+        }
+        if fresh.is_empty() {
+            return Ok(CrawlResult {
+                found,
+                ..Default::default()
+            });
+        }
+        src.articles = fresh;
+        src.download_articles();
+        src.parse_articles();
+        let mut r = self.keep_articles(&f.site, &mut src);
+        r.found = found;
+        Ok(r)
     }
 
     /// Stops scheduling; running crawls finish.
@@ -436,6 +736,15 @@ impl Daemon {
         };
         let mut st = lock(&self.state);
         if let Some(src) = st.sources.get_mut(url) {
+            // A crawl that failed or found nothing (the network or the site
+            // was down) is tried again soon, then less and less often.
+            let failed = !err.is_empty() || r.found == 0;
+            src.failures = if failed { src.failures + 1 } else { 0 };
+            let wait = if failed {
+                retry_wait(src.failures).min(wait)
+            } else {
+                wait
+            };
             src.crawling = false;
             src.crawls += 1;
             src.last_crawl = started.timestamp();
@@ -485,9 +794,10 @@ impl Daemon {
         let mut c = self.config.clone();
         c.memorize_articles = false;
         c.block_model = self.model.read().unwrap().clone();
-        let learner = self.learner();
         let mut src = Source::new(&spec.url, c)?;
         src.build(None, spec.only_homepage, false)?;
+        let site = site_of(&spec.url);
+        self.keep_feeds(&src.feeds, &src.news_sitemaps, &[], &site, &spec.url);
         let found = src.size() as u64;
         let mut fresh = Vec::new();
         for a in std::mem::take(&mut src.articles) {
@@ -504,7 +814,6 @@ impl Daemon {
         // Within the limit, the links worth most go first: likely
         // articles, likely matches of the watch rules, fresh.
         let watch = &self.settings.watch;
-        let site = site_of(&spec.url);
         let profiles = &self.config.profiles;
         if fresh.len() > limit {
             profiles.rank_links(&mut fresh, !watch.is_empty());
@@ -521,10 +830,19 @@ impl Daemon {
             spec.url,
             src.articles.len()
         );
-        let mut r = CrawlResult {
-            found,
-            ..Default::default()
-        };
+        // Article pages link feeds too (a section's, say): kept to check.
+        self.keep_feeds(&[], &[], &src.articles, &site, &spec.url);
+        let mut r = self.keep_articles(&site, &mut src);
+        r.found = found;
+        Ok(r)
+    }
+
+    /// Stores the parsed articles of `src` and learns from them.
+    fn keep_articles(&self, site: &str, src: &mut Source) -> CrawlResult {
+        let learner = self.learner();
+        let watch = &self.settings.watch;
+        let profiles = &self.config.profiles;
+        let mut r = CrawlResult::default();
         for a in src.articles.iter_mut().filter(|a| a.is_parsed) {
             if let Err(e) = a.nlp() {
                 log::debug!("nlp of {} failed: {e}", a.url);
@@ -536,7 +854,7 @@ impl Daemon {
             let rules = watch.matches(a);
             if !watch.is_empty() {
                 let from = a.discovered_from.as_deref().unwrap_or_default();
-                profiles.learn_interest(&site, &a.url, from, !rules.is_empty());
+                profiles.learn_interest(site, &a.url, from, !rules.is_empty());
             }
             match self.store.save(a) {
                 Ok(_) => {
@@ -562,7 +880,7 @@ impl Daemon {
         if let Some(l) = &learner {
             self.train_body_model(l);
         }
-        Ok(r)
+        r
     }
 
     /// Adds a site to crawl, or changes the settings of one already there.
@@ -720,7 +1038,55 @@ impl Daemon {
                 .is_some()
             || site_url(url).is_ok_and(|k| st.sources.remove(&k).is_some());
         self.save_state(&st);
+        drop(st);
+        if removed {
+            // Its feeds go with it.
+            let site = site_of(&site_url(url).unwrap_or_else(|_| url.to_string()));
+            for f in self.store.feeds(Some(&site), 10_000).unwrap_or_default() {
+                let _ = self.store.disable_feed(&f.url);
+            }
+        }
         removed
+    }
+
+    /// Reads a feed on its own schedule from now on (and right away);
+    /// a feed removed before is read again.
+    pub fn add_feed(&self, url: &str) -> Result<crate::db::Feed> {
+        let url = crate::urls::prepare_url(url.trim(), None);
+        if !url.starts_with("http") {
+            return Err(crate::Error::Url(url));
+        }
+        let f = crate::db::NewFeed {
+            site: site_of(&url),
+            found_on: String::new(),
+            next_read: now(),
+            interval: self.settings.feeds.start.as_secs() as i64,
+            url,
+            ..Default::default()
+        };
+        let (m, _) = self.store.add_feed(&f, true)?;
+        self.changed.notify_all();
+        Ok(m)
+    }
+
+    /// The feeds kept (of one site), the most productive first.
+    pub fn feeds(&self, site: Option<&str>, limit: u64) -> Result<Vec<crate::db::Feed>> {
+        let site = site.filter(|s| !s.is_empty()).map(|s| {
+            site_url(s)
+                .map(|u| site_of(&u))
+                .unwrap_or_else(|_| s.to_string())
+        });
+        self.store
+            .feeds(site.as_deref(), if limit == 0 { 500 } else { limit })
+    }
+
+    /// Stops reading a feed; true if it was kept.
+    pub fn remove_feed(&self, url: &str) -> Result<bool> {
+        let url = url.trim();
+        Ok(self.store.disable_feed(url)?
+            || self
+                .store
+                .disable_feed(&crate::urls::prepare_url(url, None))?)
     }
 
     /// Makes sources due now; all of them when `url` is empty.
@@ -989,6 +1355,28 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// A kept feed as the API shows it.
+fn feed_info(f: &crate::db::Feed) -> pb::FeedInfo {
+    pb::FeedInfo {
+        url: f.url.clone(),
+        site: f.site.clone(),
+        kind: f.kind.clone(),
+        title: f.title.clone(),
+        found_on: f.found_on.clone(),
+        last_read: f.last_read.map(|d| d.to_rfc3339()).unwrap_or_default(),
+        next_read: f.next_read,
+        interval_secs: f.interval,
+        last_status: f.last_status,
+        last_items: f.last_items,
+        last_new: f.last_new,
+        new_total: f.new_total,
+        reads: f.reads,
+        failures: f.failures,
+        disabled: f.disabled,
+        last_error: f.last_error.clone(),
+    }
+}
+
 fn bad(msg: impl Into<String>) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, msg.into())
 }
@@ -1092,6 +1480,24 @@ pub fn router(daemon: Arc<Daemon>, local: bool) -> Router {
     let r = rpc!(r, "RemoveSource", |d, q: pb::RemoveSourceRequest| Ok(
         pb::RemoveSourceReply {
             removed: d.remove_source(&q.url)
+        }
+    ));
+    let r = rpc!(r, "ListFeeds", |d, q: pb::ListFeedsRequest| Ok(
+        pb::ListFeedsReply {
+            feeds: d
+                .feeds(Some(&q.site), q.limit)?
+                .iter()
+                .map(feed_info)
+                .collect()
+        }
+    ));
+    let r = rpc!(r, "AddFeed", |d, q: pb::AddFeedRequest| d
+        .add_feed(&q.url)
+        .map(|f| feed_info(&f))
+        .map_err(|e| bad(e.to_string())));
+    let r = rpc!(r, "RemoveFeed", |d, q: pb::RemoveFeedRequest| Ok(
+        pb::RemoveFeedReply {
+            removed: d.remove_feed(&q.url)?
         }
     ));
     let r = rpc!(r, "CrawlNow", |d, q: pb::CrawlNowRequest| Ok(
@@ -1199,6 +1605,45 @@ impl pb::newspaperd_server::Newspaperd for Service {
     ) -> Reply<pb::RemoveSourceReply> {
         let removed = self.0.remove_source(&r.into_inner().url);
         Ok(tonic::Response::new(pb::RemoveSourceReply { removed }))
+    }
+
+    async fn list_feeds(
+        &self,
+        r: tonic::Request<pb::ListFeedsRequest>,
+    ) -> Reply<pb::ListFeedsReply> {
+        let q = r.into_inner();
+        self.blocking(move |d| {
+            Ok(pb::ListFeedsReply {
+                feeds: d
+                    .feeds(Some(&q.site), q.limit)?
+                    .iter()
+                    .map(feed_info)
+                    .collect(),
+            })
+        })
+        .await
+        .map(tonic::Response::new)
+    }
+
+    async fn add_feed(&self, r: tonic::Request<pb::AddFeedRequest>) -> Reply<pb::FeedInfo> {
+        let q = r.into_inner();
+        self.blocking(move |d| d.add_feed(&q.url).map(|f| feed_info(&f)))
+            .await
+            .map(tonic::Response::new)
+    }
+
+    async fn remove_feed(
+        &self,
+        r: tonic::Request<pb::RemoveFeedRequest>,
+    ) -> Reply<pb::RemoveFeedReply> {
+        let q = r.into_inner();
+        self.blocking(move |d| {
+            Ok(pb::RemoveFeedReply {
+                removed: d.remove_feed(&q.url)?,
+            })
+        })
+        .await
+        .map(tonic::Response::new)
     }
 
     async fn crawl_now(&self, r: tonic::Request<pb::CrawlNowRequest>) -> Reply<pb::CrawlNowReply> {
@@ -1505,9 +1950,11 @@ mod tests {
     fn site(links: Arc<Mutex<Vec<String>>>) -> String {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
+        let home = base.clone();
         std::thread::spawn(move || {
             for stream in l.incoming().flatten() {
                 let links = Arc::clone(&links);
+                let base = home.clone();
                 std::thread::spawn(move || {
                     use std::io::{BufRead, BufReader, Write};
                     let mut r = BufReader::new(&stream);
@@ -1516,13 +1963,47 @@ mod tests {
                         return;
                     }
                     let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let mut if_none_match = String::new();
                     loop {
                         let mut h = String::new();
                         if r.read_line(&mut h).map_or(true, |n| n == 0) || h == "\r\n" {
                             break;
                         }
+                        if let Some(v) = h.to_ascii_lowercase().strip_prefix("if-none-match:") {
+                            if_none_match = v.trim().to_string();
+                        }
                     }
                     let links = links.lock().unwrap().clone();
+                    // Sites with /feedtest/ stories have an RSS feed of them.
+                    let feed = links.iter().any(|l| l.starts_with("/feedtest/"));
+                    let etag = format!("\"v{}\"", links.len());
+                    if feed && path == "/rss.xml" {
+                        let (status, body) = if if_none_match == etag {
+                            ("304 Not Modified", String::new())
+                        } else {
+                            let items: String = links
+                                .iter()
+                                .map(|l| format!("<item><title>Story {l}</title><link>{base}{l}</link></item>"))
+                                .collect();
+                            (
+                                "200 OK",
+                                format!(
+                                    "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>Example feed</title>{items}</channel></rss>"
+                                ),
+                            )
+                        };
+                        let _ = write!(
+                            &stream,
+                            "HTTP/1.1 {status}\r\nContent-Type: application/rss+xml\r\nETag: {etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        return;
+                    }
+                    let feed_link = if feed {
+                        "<link rel=\"alternate\" type=\"application/rss+xml\" href=\"/rss.xml\">"
+                    } else {
+                        ""
+                    };
                     let (status, body) = if path == "/" {
                         let items: String = links
                             .iter()
@@ -1536,10 +2017,17 @@ mod tests {
                         (
                             "200 OK",
                             format!(
-                                "<html><head><title>Example News</title></head><body><ul>{items}</ul></body></html>"
+                                "<html><head><title>Example News</title>{feed_link}</head><body><ul>{items}</ul></body></html>"
                             ),
                         )
                     } else if links.contains(&path) {
+                        // Story pages link their section's feed, which is
+                        // not one (it is missing).
+                        let section_feed = if feed {
+                            "<link rel=\"alternate\" type=\"application/atom+xml\" href=\"/section/atom.xml\">"
+                        } else {
+                            ""
+                        };
                         let security = path.starts_with("/security/");
                         let topic = if security {
                             "A flaw tracked as CVE-2024-3094 lets attackers take over home routers"
@@ -1552,7 +2040,7 @@ mod tests {
                         (
                             "200 OK",
                             format!(
-                                "<html><head><title>{topic}</title><meta name=\"description\" content=\"{topic}\"></head>\
+                                "<html><head><title>{topic}</title><meta name=\"description\" content=\"{topic}\">{section_feed}</head>\
                              <body><article><h1>{topic}</h1>{paras}</article></body></html>"
                             ),
                         )
@@ -1568,6 +2056,101 @@ mod tests {
             }
         });
         base
+    }
+
+    #[test]
+    fn feeds_found_while_crawling_are_read_on_their_own_schedule() {
+        let dir = std::env::temp_dir().join(format!("np-feeds-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let slug = |i: usize| {
+            format!(
+                "/feedtest/2024/05/0{}/story-number-{i}-of-the-week.html",
+                1 + i
+            )
+        };
+        let links: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new((0..3).map(slug).collect()));
+        let base = site(Arc::clone(&links));
+        let settings = Settings {
+            db: dir.join("a.db"),
+            state: dir.join("sources.json"),
+            ..Default::default()
+        };
+        let mut c = Config::default();
+        c.profiles = Profiles::new();
+        c.allow_private_hosts = true;
+        let d = Daemon::new(settings, c).unwrap();
+        let spec = d
+            .add_source(
+                &base,
+                &SourceOptions {
+                    only_homepage: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let r = d.crawl(&spec).unwrap();
+        assert_eq!(r.new, 3, "{r:?}");
+
+        // The feed the home page links to is kept, read again later; the
+        // one the stories link to is kept to check.
+        let feeds = d.feeds(None, 0).unwrap();
+        let rss = feeds
+            .iter()
+            .find(|f| f.url.ends_with("/rss.xml"))
+            .unwrap_or_else(|| panic!("{feeds:#?}"))
+            .clone();
+        assert_eq!(rss.kind, "rss");
+        assert!(rss.next_read > now() + 600, "{rss:?}");
+        let section = feeds
+            .iter()
+            .find(|f| f.url.ends_with("/section/atom.xml"))
+            .unwrap_or_else(|| panic!("{feeds:#?}"))
+            .clone();
+        assert!(section.kind.is_empty() && section.next_read <= now());
+        assert_eq!(d.store.stats().unwrap().feeds, 2);
+
+        // A new story: the feed brings it, and is read sooner.
+        links.lock().unwrap().push(slug(3));
+        d.read_feed(rss.clone());
+        let read = |url: &str| {
+            d.feeds(None, 0)
+                .unwrap()
+                .into_iter()
+                .find(|f| f.url == url)
+                .unwrap()
+        };
+        let f = read(&rss.url);
+        assert_eq!((f.last_new, f.new_total, f.last_items), (1, 1, 4), "{f:?}");
+        assert!(
+            d.store
+                .get_by_url(&format!("{base}{}", slug(3)))
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(f.interval, 450, "half of 15 minutes");
+        assert_eq!(f.etag, "\"v4\"");
+
+        // Nothing new (304): read less often.
+        d.read_feed(f.clone());
+        let f = read(&rss.url);
+        assert_eq!((f.last_status, f.last_new, f.reads), (304, 0, 2), "{f:?}");
+        assert_eq!(f.interval, 675);
+
+        // The section's feed is missing: dropped after two tries.
+        d.read_feed(section.clone());
+        let s = read(&section.url);
+        assert!(!s.disabled && s.failures == 1, "{s:?}");
+        d.read_feed(s);
+        assert!(read(&section.url).disabled);
+
+        // Added by hand, removed by hand; removing the site stops its feeds.
+        let added = d.add_feed(&format!("{base}/other.xml")).unwrap();
+        assert!(added.next_read <= now());
+        assert!(d.remove_feed(&added.url).unwrap());
+        assert!(d.remove_source(&spec.url));
+        assert!(read(&rss.url).disabled);
+        assert_eq!(d.store.stats().unwrap().feeds, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1716,6 +2299,18 @@ mod tests {
         assert!(h.add_articles(too_many, true).is_err());
         drop((g, h, server));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_crawls_retry_soon() {
+        assert_eq!(retry_wait(1), Duration::from_secs(60));
+        assert_eq!(retry_wait(2), Duration::from_secs(120));
+        assert_eq!(retry_wait(4), Duration::from_secs(480));
+        assert_eq!(
+            retry_wait(40),
+            Duration::from_secs(60 << 10),
+            "capped, no overflow"
+        );
     }
 
     #[test]

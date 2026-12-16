@@ -245,11 +245,25 @@ impl Fetcher for HttpFetcher {
         loop {
             ensure_public(&url, config)?;
             let mut rb = client.get(&url);
+            let browser = config.user_agent() == Some(crate::config::RANDOM_USER_AGENT);
             for (k, v) in &config.headers {
-                if k.eq_ignore_ascii_case("user-agent") && v == crate::config::RANDOM_USER_AGENT {
+                if k.eq_ignore_ascii_case("user-agent") && browser {
                     rb = rb.header(k.as_str(), browser_user_agent(&url));
                 } else {
                     rb = rb.header(k.as_str(), v.as_str());
+                }
+            }
+            // The rest of what a browser sends with its User-Agent.
+            if browser {
+                let has = |h: &str| config.headers.keys().any(|k| k.eq_ignore_ascii_case(h));
+                if !has("accept") {
+                    rb = rb.header(
+                        "Accept",
+                        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    );
+                }
+                if !has("accept-language") {
+                    rb = rb.header("Accept-Language", "en-US,en;q=0.9");
                 }
             }
             for (k, v) in &req.headers {
@@ -320,9 +334,18 @@ pub fn fetch(req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
     {
         req.timeout = Some(t);
     }
+    // Politeness applies to real downloads, not to test fetchers.
+    let polite = config.fetcher.is_none();
+    let host = urls::get_domain(&req.url);
+    if polite {
+        hosts::wait_turn(&host, config.host_delay)?;
+    }
     let start = Instant::now();
     let res = fetcher.fetch(&req, config);
     let elapsed = start.elapsed();
+    if polite && let Ok(r) = &res {
+        hosts::answered(&host, r);
+    }
     metrics::observe("fetch", elapsed);
     match &res {
         Ok(r) => {
@@ -341,6 +364,213 @@ pub fn fetch(req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
         }
     }
     res
+}
+
+/// Per-host pacing and back-off, shared by every download of the process,
+/// so a site is not hit faster than it allows and not at all for a while
+/// after it refuses.
+pub mod hosts {
+    use super::*;
+
+    /// Longest wait for a host's turn before giving up on the request.
+    const MAX_WAIT: Duration = Duration::from_secs(5);
+    const MAX_CRAWL_DELAY: Duration = Duration::from_secs(10);
+    const MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
+    const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(30);
+    const BOT_CHECK_PAUSE: Duration = Duration::from_secs(600);
+    const REFUSALS_PAUSE: Duration = Duration::from_secs(1800);
+    const MAX_REFUSALS: u32 = 4;
+
+    #[derive(Debug)]
+    struct Host {
+        next: Instant,
+        until: Option<Instant>,
+        refusals: u32,
+        crawl_delay: Duration,
+    }
+
+    static HOSTS: LazyLock<Mutex<HashMap<String, Host>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    fn with<T>(host: &str, f: impl FnOnce(&mut Host) -> T) -> T {
+        let mut map = HOSTS.lock().unwrap_or_else(|e| e.into_inner());
+        let h = map.entry(host.to_string()).or_insert_with(|| Host {
+            next: Instant::now(),
+            until: None,
+            refusals: 0,
+            crawl_delay: Duration::ZERO,
+        });
+        f(h)
+    }
+
+    /// The host's robots.txt `Crawl-delay`, in seconds (at most 10).
+    pub fn set_crawl_delay(host: &str, seconds: f64) {
+        if seconds.is_finite() && seconds > 0.0 {
+            let d = Duration::from_secs_f64(seconds).min(MAX_CRAWL_DELAY);
+            with(host, |h| h.crawl_delay = d);
+        }
+    }
+
+    /// Waits for the host's turn; an error if it is left alone for longer
+    /// than a few seconds.
+    pub fn wait_turn(host: &str, delay: Duration) -> Result<()> {
+        let now = Instant::now();
+        let start = with(host, |h| {
+            if let Some(u) = h.until {
+                if u > now + MAX_WAIT {
+                    return Err((u - now).as_secs());
+                }
+                h.next = h.next.max(u);
+            }
+            let start = h.next.max(now);
+            h.next = start + delay.max(h.crawl_delay);
+            Ok(start)
+        });
+        match start {
+            Ok(s) => {
+                if s > now {
+                    std::thread::sleep(s - now);
+                }
+                Ok(())
+            }
+            Err(secs) => {
+                metrics::incr("fetch.host_backoff");
+                Err(Error::HostBackoff(host.to_string(), secs))
+            }
+        }
+    }
+
+    /// Learns from the host's answer: refusals pause it.
+    pub fn answered(host: &str, r: &FetchResponse) {
+        let pause = match r.status {
+            429 | 503 => Some(
+                retry_after(r)
+                    .unwrap_or(DEFAULT_RETRY_AFTER)
+                    .min(MAX_RETRY_AFTER),
+            ),
+            403 if bot_check(r) => Some(BOT_CHECK_PAUSE),
+            403 => Some(Duration::ZERO),
+            _ => None,
+        };
+        let now = Instant::now();
+        with(host, |h| match pause {
+            None => h.refusals = 0,
+            Some(p) => {
+                h.refusals += 1;
+                let p = if h.refusals >= MAX_REFUSALS {
+                    log::warn!(
+                        "{host} refused {} requests in a row; leaving it alone for 30 minutes",
+                        h.refusals
+                    );
+                    REFUSALS_PAUSE
+                } else {
+                    p
+                };
+                if !p.is_zero() {
+                    metrics::incr("fetch.host_paused");
+                    h.until = Some(h.until.map_or(now + p, |u| u.max(now + p)));
+                }
+            }
+        });
+    }
+
+    fn header<'a>(r: &'a FetchResponse, name: &str) -> Option<&'a str> {
+        r.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// `Retry-After`: seconds or an HTTP date.
+    fn retry_after(r: &FetchResponse) -> Option<Duration> {
+        let v = header(r, "retry-after")?.trim();
+        if let Ok(s) = v.parse::<u64>() {
+            return Some(Duration::from_secs(s));
+        }
+        let t = chrono::DateTime::parse_from_rfc2822(v).ok()?;
+        let secs = (t.timestamp() - chrono::Utc::now().timestamp()).max(0);
+        Some(Duration::from_secs(secs as u64))
+    }
+
+    /// A challenge page (Cloudflare, Akamai, a captcha) rather than a plain
+    /// refusal.
+    fn bot_check(r: &FetchResponse) -> bool {
+        if header(r, "cf-mitigated").is_some() {
+            return true;
+        }
+        let head = String::from_utf8_lossy(&r.body[..r.body.len().min(8192)]).to_lowercase();
+        [
+            "just a moment",
+            "captcha",
+            "are you a robot",
+            "access denied",
+            "attention required",
+        ]
+        .iter()
+        .any(|m| head.contains(m))
+    }
+
+    /// Forgets every host's state (for tests).
+    pub fn reset() {
+        HOSTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn resp(status: u16, headers: &[(&str, &str)], body: &str) -> FetchResponse {
+            FetchResponse {
+                url: "https://x.example/".into(),
+                status,
+                headers: headers
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                body: body.as_bytes().to_vec(),
+                history: vec![],
+                elapsed: Duration::ZERO,
+            }
+        }
+
+        #[test]
+        fn paces_and_backs_off() {
+            let h = "pace.example";
+            let t = Instant::now();
+            for _ in 0..3 {
+                wait_turn(h, Duration::from_millis(50)).unwrap();
+            }
+            assert!(t.elapsed() >= Duration::from_millis(100));
+
+            let h = "busy.example";
+            answered(h, &resp(429, &[("retry-after", "60")], ""));
+            assert!(
+                matches!(wait_turn(h, Duration::ZERO), Err(Error::HostBackoff(_, s)) if s >= 50)
+            );
+
+            let h = "short.example";
+            answered(h, &resp(503, &[("retry-after", "1")], ""));
+            let t = Instant::now();
+            wait_turn(h, Duration::ZERO).unwrap();
+            assert!(t.elapsed() >= Duration::from_millis(900));
+
+            let h = "cf.example";
+            answered(h, &resp(403, &[], "<title>Just a moment...</title>"));
+            assert!(wait_turn(h, Duration::ZERO).is_err());
+
+            let h = "plain403.example";
+            for i in 0..MAX_REFUSALS {
+                assert!(wait_turn(h, Duration::ZERO).is_ok(), "{i}");
+                answered(h, &resp(403, &[], "forbidden"));
+            }
+            assert!(wait_turn(h, Duration::ZERO).is_err());
+
+            let h = "ok.example";
+            answered(h, &resp(403, &[], ""));
+            answered(h, &resp(200, &[], ""));
+            assert!(wait_turn(h, Duration::ZERO).is_ok());
+        }
+    }
 }
 
 /// Decodes HTML bytes: a byte order mark, then the `charset` of the

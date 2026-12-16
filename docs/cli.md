@@ -22,7 +22,8 @@ $ newspaper --html-from-file page.html -u URL       # a page you already have
 | `--cookies 'a=1; b=2'` | cookies to send |
 | `--skip-ssl-verify` | do not verify TLS certificates |
 | `--max-nr-keywords N` | default 10 |
-| `--skip-fetch-images` | do not download images to choose the top image |
+| `--fetch-images` | download images to choose the top image by size (off by default: images are kept as URLs) |
+| `--skip-fetch-images` | do not download images (the default) |
 | `--follow-meta-refresh` | follow `<meta http-equiv="refresh">` |
 | `--skip-nlp` | no keywords or summary |
 | `--ignore-robots` | do not check robots.txt |

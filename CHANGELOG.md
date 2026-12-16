@@ -8,6 +8,17 @@ All notable changes to this project are kept here. The format follows
 
 ### Added
 
+- Feeds: newspaperd keeps every feed it finds while crawling (RSS, Atom,
+  JSON Feed and news sitemaps, linked from the home, section and article
+  pages or listed by robots.txt) in a `feeds` table, and reads each on its
+  own adaptive schedule with conditional requests. `newspaper daemon
+  feeds`, `add-feed` and `remove-feed`; `ListFeeds`, `AddFeed` and
+  `RemoveFeed` in the API; `[daemon] feed_interval`, `feed_min_interval`
+  and `feed_max_interval`.
+- The feed parser (`newspaper::feeds`) reads RSS, Atom, JSON Feed and
+  sitemaps into items with their titles and dates; feeds found by a crawl
+  give their articles' titles too.
+
 - `[http] ca_certificate` (or `SSL_CERT_FILE`): certificate authorities to
   trust besides the usual ones, such as a recording or replaying proxy's.
 
@@ -71,6 +82,24 @@ All notable changes to this project are kept here. The format follows
   how it learns, the library and the benchmark.
 
 ### Changed
+
+- Images are no longer downloaded by default, only kept as URLs; the top
+  image comes from the page's metadata (`og:image` and similar).
+  `fetch_images = true` or `--fetch-images` downloads them to choose the
+  top image by size, as newspaper4k does.
+- Feeds are guessed (`/feed`, `/feeds`, `/rss`) only at the site's root,
+  not under every category; feeds that pages link to are still used.
+
+- newspaperd tries a crawl that failed or found nothing again after a
+  minute, then 2, 4, 8... up to the source's usual interval, instead of
+  waiting the whole interval.
+
+- Downloads are paced per site (`[http] host_delay_ms`, 500 by default,
+  raised by robots.txt's Crawl-delay up to 10 s). A site that answers 429
+  or 503 is left alone for its Retry-After (up to 2 minutes), one that
+  shows a bot check for 10 minutes, and one that refuses 4 times in a row
+  for 30 minutes. With a browser User-Agent, the browser's Accept and
+  Accept-Language headers are sent too.
 
 - Files follow the XDG Base Directory layout: caches (seen URLs, category
   lists) moved from `/tmp/.newspaper_scraper` to `~/.cache/newspaper`, data
