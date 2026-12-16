@@ -77,13 +77,17 @@ pub fn report(store: &SqliteStore) -> Result<Value> {
         "count": total,
         "title": metric(share(&format!("SELECT count(*) {w} AND length(title) >= 10"))?,
             "share with a title of 10+ characters"),
-        "date": metric(share(&format!("SELECT count(*) {w} AND publish_date IS NOT NULL AND publish_date != ''"))?,
+        "date": metric(share(&format!("SELECT count(*) {w} AND published IS NOT NULL AND published != ''"))?,
             "share with a publish date"),
-        "date_in_future": metric(share(&format!("SELECT count(*) {w} AND publish_date > strftime('%Y-%m-%dT%H:%M:%S', 'now', '+1 day')"))?,
+        "date_in_future": metric(share(&format!("SELECT count(*) {w} AND published > strftime('%Y-%m-%dT%H:%M:%S', 'now', '+1 day')"))?,
             "share dated more than a day ahead: wrong dates (lower is better)"),
         "authors": metric(share(&format!("SELECT count(*) {w} AND authors IS NOT NULL AND authors NOT IN ('[]', 'null', '')"))?,
             "share with an author"),
-        "image": metric(share(&format!("SELECT count(*) {w} AND top_image != ''"))?,
+        "publisher": metric(share(&format!("SELECT count(*) {w} AND publisher != ''"))?,
+            "share with a publisher (JSON-LD, og:site_name or the domain)"),
+        "author_entity": metric(share(&format!("SELECT count(*) {w} AND id IN (SELECT article FROM mentions WHERE role = 'author')"))?,
+            "share with an author linked as an entity"),
+        "image": metric(share(&format!("SELECT count(*) {w} AND image != ''"))?,
             "share with a top image"),
         "language": metric(share(&format!("SELECT count(*) {w} AND language != ''"))?,
             "share with a language"),
@@ -110,28 +114,29 @@ pub fn report(store: &SqliteStore) -> Result<Value> {
     let kept = c("source.articles_kept").max(c("daemon.articles_saved"));
     let urls = json!({
         "crawls": runs.get("_runs").copied().unwrap_or(0.0),
-        "links_found": n("SELECT coalesce(sum(found), 0) FROM crawl_runs")?,
-        "new_articles": n("SELECT coalesce(sum(new_articles), 0) FROM crawl_runs")?,
+        "links_found": n("SELECT coalesce(sum(found), 0) FROM crawls")?,
+        "new_articles": n("SELECT coalesce(sum(fresh), 0) FROM crawls")?,
         "article_precision": metric(if downloaded > 0.0 { kept / downloaded } else { 0.0 },
             "of the links downloaded (last 200 crawls), the share that were articles: the link classifier's precision"),
         "canonical_duplicates": metric(share(&format!(
-            "SELECT count(*) {w} AND canonical_url != '' AND canonical_url IN \
-             (SELECT canonical_url FROM articles WHERE canonical_url != '' GROUP BY 1 HAVING count(*) > 1)"))?,
+            "SELECT count(*) {w} AND canonical != '' AND canonical IN \
+             (SELECT canonical FROM articles WHERE canonical != '' GROUP BY 1 HAVING count(*) > 1)"))?,
             "share stored under two URLs of one canonical page (lower is better)"),
         "counters": runs,
     });
 
     // Entities: grounded when the name is in a linked article's text.
-    let ents = n("SELECT count(*) FROM entities")?;
-    let links = n("SELECT count(*) FROM (SELECT * FROM article_entities LIMIT 2000)")?;
+    let ents = n("SELECT count(*) FROM entities WHERE articles > 0")?;
+    let links = n("SELECT count(*) FROM (SELECT * FROM mentions WHERE role = '' LIMIT 2000)")?;
     let grounded = n(
-        "SELECT count(*) FROM (SELECT * FROM article_entities LIMIT 2000) ae \
-         JOIN entities e ON e.id = ae.entity_id JOIN articles a ON a.id = ae.article_id \
+        "SELECT count(*) FROM (SELECT * FROM mentions WHERE role = '' LIMIT 2000) ae \
+         JOIN entities e ON e.id = ae.entity JOIN articles a ON a.id = ae.article \
          WHERE instr(lower(a.title || ' ' || a.text), lower(e.name)) > 0",
     )?;
     let junk = n(
-        "SELECT count(*) FROM entities WHERE length(name) < 3 OR name GLOB '*[0-9][0-9][0-9]*' \
-         OR name = lower(name) OR (length(name) - length(replace(name, ' ', ''))) > 5",
+        "SELECT count(*) FROM entities WHERE articles > 0 AND (length(name) < 3 \
+         OR name GLOB '*[0-9][0-9][0-9]*' OR name = lower(name) \
+         OR (length(name) - length(replace(name, ' ', ''))) > 5)",
     )?;
     let entities = json!({
         "count": ents,
@@ -139,29 +144,29 @@ pub fn report(store: &SqliteStore) -> Result<Value> {
             "share of article-entity links whose name is in the article's title or text: precision of extraction"),
         "junk": metric(if ents > 0.0 { junk / ents } else { 0.0 },
             "share of names that look wrong: under 3 characters, long numbers, all lower case, over 6 words (lower is better)"),
-        "with_description": metric(if ents > 0.0 { n("SELECT count(*) FROM entities WHERE description != ''")? / ents } else { 0.0 },
+        "with_description": metric(if ents > 0.0 { n("SELECT count(*) FROM entities WHERE articles > 0 AND description != ''")? / ents } else { 0.0 },
             "share with a description"),
-        "per_article": if total > 0.0 { n("SELECT count(*) FROM article_entities")? / total } else { 0.0 },
-        "by_type": store.sql_groups("SELECT type, count(*) FROM entities GROUP BY 1")?,
+        "per_article": if total > 0.0 { n("SELECT count(*) FROM mentions")? / total } else { 0.0 },
+        "by_type": store.sql_groups("SELECT type, count(*) FROM entities WHERE articles > 0 GROUP BY 1")?,
     });
 
     // Topics: coverage, and agreement with the URL's section.
-    let tagged = n("SELECT count(DISTINCT article_id) FROM article_topics")?;
+    let tagged = n("SELECT count(DISTINCT owner) FROM topics WHERE kind = 'article'")?;
     let mut agree = 0.0;
     let mut checked = 0.0;
     for (section, code) in SECTIONS {
         let base = format!(
             "FROM articles a WHERE a.kind = 'article' AND a.url LIKE '%/{section}/%' \
-             AND a.id IN (SELECT article_id FROM article_topics)"
+             AND a.id IN (SELECT owner FROM topics WHERE kind = 'article')"
         );
         checked += n(&format!("SELECT count(*) {base}"))?;
         agree += n(&format!(
-            "SELECT count(*) {base} AND a.id IN (SELECT article_id FROM article_topics WHERE code = '{code}')"
+            "SELECT count(*) {base} AND a.id IN (SELECT owner FROM topics WHERE kind = 'article' AND code = '{code}')"
         ))?;
     }
     let topics = json!({
         "tagged": metric(if total > 0.0 { tagged / total } else { 0.0 }, "share of articles with an IPTC topic"),
-        "per_article": if tagged > 0.0 { n("SELECT count(*) FROM article_topics")? / tagged } else { 0.0 },
+        "per_article": if tagged > 0.0 { n("SELECT count(*) FROM topics WHERE kind = 'article'")? / tagged } else { 0.0 },
         "section_agreement": metric(if checked > 0.0 { agree / checked } else { 0.0 },
             "of tagged articles under a section URL (/politics/, /sport/...), the share tagged with that section's topic: accuracy against a free label"),
         "section_checked": checked,

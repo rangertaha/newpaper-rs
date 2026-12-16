@@ -189,6 +189,15 @@ enum Format {
 enum Cmd {
     /// Crawl a news site's home page, categories and feeds for articles.
     Source(SourceArgs),
+    /// IPTC Media Topics of an article, a site, or an address (-u).
+    #[cfg(feature = "db")]
+    Topics(InsightArgs),
+    /// Named entities of an article, a site, or an address (-u): people,
+    /// organizations, places and events, with the authors and the
+    /// publisher marked.
+    #[cfg(feature = "db")]
+    #[command(visible_aliases = ["entity", "e"])]
+    Entities(InsightArgs),
     /// Look up stored articles.
     #[cfg(feature = "db")]
     #[command(subcommand)]
@@ -372,6 +381,58 @@ struct SourceArgs {
     #[cfg(feature = "db")]
     #[arg(long)]
     save: bool,
+}
+
+#[derive(Args, Debug)]
+struct InsightArgs {
+    /// An article's URL; a site (a domain, or a home or section page's
+    /// URL); or an IPv4/IPv6 address, with or without a port.
+    #[arg(short = 'u', long = "url", value_name = "TARGET")]
+    url: String,
+    /// Most articles read from a site.
+    #[arg(short = 'n', long, default_value_t = 20)]
+    limit: usize,
+    /// Most section pages crawled.
+    #[arg(long, value_name = "N")]
+    max_categories: Option<usize>,
+    /// Only the home page's links.
+    #[arg(long)]
+    only_homepage: bool,
+    /// Only articles under the URL's path.
+    #[arg(long)]
+    only_in_path: bool,
+    /// Leave out the site's feeds and news sitemaps.
+    #[arg(long)]
+    no_feeds: bool,
+    /// Read articles seen before too (always so here).
+    #[arg(long)]
+    no_memo: bool,
+    /// Only articles published within this long: 36h, 7d, 2w.
+    #[arg(long, value_name = "DURATION")]
+    max_age: Option<String>,
+    /// Only articles published on or after this day (YYYY-MM-DD).
+    #[arg(long, value_name = "DATE")]
+    since: Option<String>,
+    /// Only articles published on or before this day (YYYY-MM-DD).
+    #[arg(long, value_name = "DATE")]
+    until: Option<String>,
+    /// How many to show [default: 5 topics, 20 entities].
+    #[arg(short = 'k', long)]
+    top: Option<usize>,
+    /// Entities of one type: person, org, place (location), event, misc.
+    #[arg(long = "type", value_name = "TYPE")]
+    entity_type: Option<String>,
+    /// Entities typed by the local Ollama chat model (`[stories] chat_model`).
+    #[arg(long)]
+    llm: bool,
+    /// text (pretty) or json.
+    #[arg(long = "output-format", visible_alias = "of", default_value = "text")]
+    output_format: String,
+    /// The same as --of json.
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    opts: ParseOpts,
 }
 
 #[derive(Args, Debug)]
@@ -635,6 +696,16 @@ enum DbCmd {
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
     },
+    /// Give stored articles their entities (authors and publisher
+    /// included) and topics again, as newly stored ones get them.
+    Enrich {
+        /// Most articles [default: all].
+        #[arg(short = 'n', long)]
+        limit: Option<usize>,
+        /// Also those already enriched.
+        #[arg(long)]
+        all: bool,
+    },
     /// IPTC Media Topics: an article's, or how many articles each has.
     Topics {
         /// An article id; without it, the topics with the most articles.
@@ -725,6 +796,10 @@ fn run(cli: Cli) -> Res<()> {
     let result = match cli.command {
         None => articles(&cli.article, g, &profiles),
         Some(Cmd::Source(a)) => source(&a, g, &profiles),
+        #[cfg(feature = "db")]
+        Some(Cmd::Topics(a)) => insight_cmd(&a, g, &profiles, false),
+        #[cfg(feature = "db")]
+        Some(Cmd::Entities(a)) => insight_cmd(&a, g, &profiles, true),
         // Run from main() before the command line is parsed.
         #[cfg(feature = "daemon")]
         Some(Cmd::Server { .. }) => Ok(()),
@@ -1334,6 +1409,184 @@ fn source(a: &SourceArgs, g: &Global, profiles: &Profiles) -> Res<()> {
     write_articles(&arts, a.output_format, a.output_file.as_ref(), false)
 }
 
+/// A duration such as 90m, 36h, 7d or 2w.
+#[cfg(feature = "db")]
+fn parse_age(s: &str) -> Res<chrono::Duration> {
+    let s = s.trim();
+    let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+    let n: i64 = n
+        .parse()
+        .map_err(|_| format!("bad duration {s:?}: use 90m, 36h, 7d or 2w"))?;
+    Ok(match unit {
+        "m" => chrono::Duration::minutes(n),
+        "h" | "" => chrono::Duration::hours(n),
+        "d" => chrono::Duration::days(n),
+        "w" => chrono::Duration::weeks(n),
+        _ => return Err(format!("bad duration {s:?}: use 90m, 36h, 7d or 2w").into()),
+    })
+}
+
+#[cfg(feature = "db")]
+fn parse_day(s: &str, end: bool) -> Res<chrono::NaiveDateTime> {
+    let d = chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d")
+        .map_err(|_| format!("bad date {s:?}: use YYYY-MM-DD"))?;
+    Ok(if end {
+        d.and_hms_opt(23, 59, 59).expect("a valid time")
+    } else {
+        d.and_hms_opt(0, 0, 0).expect("a valid time")
+    })
+}
+
+/// `rnews topics` and `rnews entities`.
+#[cfg(feature = "db")]
+fn insight_cmd(a: &InsightArgs, g: &Global, profiles: &Profiles, entities: bool) -> Res<()> {
+    use newspaper::insight;
+    let target = insight::parse_target(&a.url)?;
+    let mut crawl = insight::Crawl {
+        limit: a.limit.max(1),
+        max_categories: a.max_categories,
+        only_homepage: a.only_homepage,
+        only_in_path: a.only_in_path,
+        feeds: !a.no_feeds,
+        memo: false,
+        since: a
+            .since
+            .as_deref()
+            .map(|d| parse_day(d, false))
+            .transpose()?,
+        until: a.until.as_deref().map(|d| parse_day(d, true)).transpose()?,
+    };
+    if let Some(age) = a.max_age.as_deref() {
+        let from = (chrono::Utc::now() - parse_age(age)?).naive_utc();
+        crawl.since = Some(crawl.since.map_or(from, |s| s.max(from)));
+    }
+    let mut c = config(&a.opts, profiles)?;
+    c.memorize_articles = false;
+    let arts = insight::read(&target, &crawl, &c)?;
+    let json = a.json || a.output_format.eq_ignore_ascii_case("json");
+    let what = match &target {
+        insight::Target::Article(_) => "article",
+        insight::Target::Site(_) => "site",
+    };
+    if !json {
+        eprintln!("{} ({what}): {} articles read", target.url(), arts.len());
+    }
+    if entities {
+        let ollama = a.llm.then(|| {
+            let st = &file().stories;
+            newspaper::stories::Ollama::new(
+                st.ollama.as_deref().unwrap_or("http://127.0.0.1:11434"),
+                st.embed_model.as_deref().unwrap_or("nomic-embed-text"),
+                st.chat_model.as_deref().unwrap_or("qwen3:4b"),
+            )
+        });
+        let mut per = Vec::new();
+        for x in &arts {
+            per.push(match &ollama {
+                Some(o) => insight::llm_entities(x, o).unwrap_or_else(|e| {
+                    eprintln!("rnews: the model failed on {}: {e}", x.url);
+                    insight::entities(x)
+                }),
+                None => insight::entities(x),
+            });
+        }
+        let mut all = insight::tally(&per);
+        if let Some(t) = a.entity_type.as_deref() {
+            all.retain(|e| e.entity.is(t));
+        }
+        all.truncate(a.top.unwrap_or(20));
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "target": target.url(), "kind": what, "articles": arts.len(), "entities": all,
+                }))?
+            );
+        } else {
+            println!(
+                "{:<8} {:>6} {:>8}  {:<10} NAME",
+                "TYPE", "COUNT", "ARTICLES", "ROLE"
+            );
+            for e in &all {
+                let t = if e.entity.event {
+                    "EVENT"
+                } else {
+                    &e.entity.entity_type
+                };
+                println!(
+                    "{:<8} {:>6} {:>8}  {:<10} {}",
+                    t,
+                    e.entity.count,
+                    e.articles,
+                    e.entity.role.as_deref().unwrap_or(""),
+                    e.entity.name
+                );
+            }
+        }
+        return Ok(());
+    }
+    // Topics: from a model's vectors when the topics are embedded and
+    // Ollama answers, else from the articles' words.
+    let n = a.top.unwrap_or(5);
+    let mut per: Vec<Vec<(String, f64)>> = Vec::new();
+    let mut how = "lexical";
+    let tagger = store(g).ok().and_then(|s| {
+        let model = file()
+            .stories
+            .embed_model
+            .clone()
+            .unwrap_or_else(|| "nomic-embed-text".into());
+        let t = newspaper::topics::Tagger::load(&s, &model).ok()?;
+        (!t.is_empty()).then_some((t, model))
+    });
+    if let Some((t, model)) = &tagger {
+        let st = &file().stories;
+        let o = newspaper::stories::Ollama::new(
+            st.ollama.as_deref().unwrap_or("http://127.0.0.1:11434"),
+            model,
+            st.chat_model.as_deref().unwrap_or("qwen3:4b"),
+        );
+        let texts: Vec<String> = arts
+            .iter()
+            .map(|x| {
+                format!(
+                    "{}\n{}",
+                    x.title,
+                    x.text.chars().take(2000).collect::<String>()
+                )
+            })
+            .collect();
+        if let Ok(vs) = o.embed(&texts) {
+            how = "vector";
+            per = vs.iter().map(|v| t.top(v, n)).collect();
+        }
+    }
+    if per.is_empty() {
+        per = arts.iter().map(|x| insight::lexical_topics(x, n)).collect();
+    }
+    let all = insight::tally_topics(&per, n);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "target": target.url(), "kind": what, "articles": arts.len(), "method": how, "topics": all,
+            }))?
+        );
+    } else {
+        println!("{:<9} {:>6} {:>8}  LABEL", "CODE", "SCORE", "ARTICLES");
+        for t in &all {
+            println!(
+                "{:<9} {:>6.3} {:>8}  {}",
+                t.code,
+                t.score,
+                t.articles.max(1),
+                t.label
+            );
+        }
+    }
+    Ok(())
+}
+
 fn split_kv(s: &str) -> Res<(String, String)> {
     let (k, v) = s
         .split_once('=')
@@ -1710,6 +1963,44 @@ fn db_cmd(c: DbCmd, g: &Global) -> Res<()> {
                     st.title
                 );
             }
+            Ok(())
+        }
+        DbCmd::Enrich { limit, all } => {
+            let (mut done, mut skipped, mut offset) = (0usize, 0usize, 0u64);
+            let started = std::time::Instant::now();
+            loop {
+                let page = s.search(&Query {
+                    limit: Some(500),
+                    offset: Some(offset),
+                    ..Default::default()
+                })?;
+                if page.is_empty() {
+                    break;
+                }
+                offset += page.len() as u64;
+                for m in page {
+                    if limit.is_some_and(|l| done >= l) {
+                        break;
+                    }
+                    if !all && !s.article_topics(m.id)?.is_empty() {
+                        skipped += 1;
+                        continue;
+                    }
+                    let a = newspaper::insight::from_stored(&m, s.html(m.id)?)?;
+                    newspaper::insight::enrich(&s, m.id, &a)?;
+                    done += 1;
+                    if done % 500 == 0 {
+                        eprintln!("{done} enriched");
+                    }
+                }
+                if limit.is_some_and(|l| done >= l) {
+                    break;
+                }
+            }
+            eprintln!(
+                "{done} articles enriched ({skipped} already were) in {:.1}s",
+                started.elapsed().as_secs_f64()
+            );
             Ok(())
         }
         DbCmd::Topics { id, limit } => {

@@ -1,0 +1,550 @@
+# Places for typing names in text (lower case, as entity keys): continents,
+# regions, countries, US states, Canadian provinces and large cities.
+africa
+antarctica
+asia
+europe
+north america
+south america
+latin america
+central america
+oceania
+australasia
+middle east
+near east
+far east
+eastern europe
+western europe
+southeast asia
+south asia
+central asia
+east asia
+caribbean
+balkans
+baltics
+scandinavia
+sahel
+gulf
+persian gulf
+arctic
+mediterranean
+pacific
+atlantic
+indian ocean
+red sea
+black sea
+south china sea
+gaza
+gaza strip
+west bank
+golan heights
+crimea
+donbas
+kashmir
+tibet
+xinjiang
+hong kong
+macau
+taiwan
+kurdistan
+siberia
+patagonia
+afghanistan
+albania
+algeria
+andorra
+angola
+antigua and barbuda
+argentina
+armenia
+australia
+austria
+azerbaijan
+bahamas
+bahrain
+bangladesh
+barbados
+belarus
+belgium
+belize
+benin
+bhutan
+bolivia
+bosnia
+bosnia and herzegovina
+botswana
+brazil
+brunei
+bulgaria
+burkina faso
+burundi
+cambodia
+cameroon
+canada
+cape verde
+central african republic
+chad
+chile
+china
+colombia
+comoros
+congo
+democratic republic of the congo
+drc
+costa rica
+croatia
+cuba
+cyprus
+czech republic
+czechia
+denmark
+djibouti
+dominica
+dominican republic
+ecuador
+egypt
+el salvador
+equatorial guinea
+eritrea
+estonia
+eswatini
+ethiopia
+fiji
+finland
+france
+gabon
+gambia
+georgia
+germany
+ghana
+greece
+grenada
+guatemala
+guinea
+guinea-bissau
+guyana
+haiti
+honduras
+hungary
+iceland
+india
+indonesia
+iran
+iraq
+ireland
+israel
+italy
+ivory coast
+jamaica
+japan
+jordan
+kazakhstan
+kenya
+kiribati
+kosovo
+kuwait
+kyrgyzstan
+laos
+latvia
+lebanon
+lesotho
+liberia
+libya
+liechtenstein
+lithuania
+luxembourg
+madagascar
+malawi
+malaysia
+maldives
+mali
+malta
+marshall islands
+mauritania
+mauritius
+mexico
+micronesia
+moldova
+monaco
+mongolia
+montenegro
+morocco
+mozambique
+myanmar
+burma
+namibia
+nauru
+nepal
+netherlands
+holland
+new zealand
+nicaragua
+niger
+nigeria
+north korea
+north macedonia
+macedonia
+norway
+oman
+pakistan
+palau
+palestine
+panama
+papua new guinea
+paraguay
+peru
+philippines
+poland
+portugal
+qatar
+romania
+russia
+rwanda
+saint lucia
+samoa
+san marino
+saudi arabia
+senegal
+serbia
+seychelles
+sierra leone
+singapore
+slovakia
+slovenia
+solomon islands
+somalia
+south africa
+south korea
+korea
+south sudan
+spain
+sri lanka
+sudan
+suriname
+sweden
+switzerland
+syria
+tajikistan
+tanzania
+thailand
+timor-leste
+east timor
+togo
+tonga
+trinidad and tobago
+tunisia
+turkey
+turkiye
+turkmenistan
+tuvalu
+uganda
+ukraine
+united arab emirates
+uae
+united kingdom
+britain
+great britain
+england
+scotland
+wales
+northern ireland
+united states
+america
+united states of america
+uruguay
+uzbekistan
+vanuatu
+vatican
+vatican city
+venezuela
+vietnam
+yemen
+zambia
+zimbabwe
+greenland
+puerto rico
+alabama
+alaska
+arizona
+arkansas
+california
+colorado
+connecticut
+delaware
+florida
+hawaii
+idaho
+illinois
+indiana
+iowa
+kansas
+kentucky
+louisiana
+maine
+maryland
+massachusetts
+michigan
+minnesota
+mississippi
+missouri
+montana
+nebraska
+nevada
+new hampshire
+new jersey
+new mexico
+new york
+north carolina
+north dakota
+ohio
+oklahoma
+oregon
+pennsylvania
+rhode island
+south carolina
+south dakota
+tennessee
+texas
+utah
+vermont
+virginia
+washington
+west virginia
+wisconsin
+wyoming
+ontario
+quebec
+british columbia
+alberta
+manitoba
+saskatchewan
+nova scotia
+new brunswick
+bavaria
+catalonia
+andalusia
+lombardy
+sicily
+sardinia
+corsica
+normandy
+brittany
+provence
+flanders
+wallonia
+queensland
+new south wales
+tasmania
+punjab
+bengal
+kerala
+tamil nadu
+maharashtra
+gujarat
+rajasthan
+karnataka
+uttar pradesh
+bihar
+london
+paris
+berlin
+madrid
+rome
+milan
+naples
+lisbon
+dublin
+edinburgh
+glasgow
+manchester
+liverpool
+birmingham
+leeds
+bristol
+amsterdam
+rotterdam
+brussels
+antwerp
+vienna
+zurich
+geneva
+bern
+munich
+hamburg
+frankfurt
+cologne
+stuttgart
+copenhagen
+stockholm
+oslo
+helsinki
+reykjavik
+warsaw
+krakow
+prague
+budapest
+bucharest
+sofia
+belgrade
+zagreb
+athens
+istanbul
+ankara
+moscow
+st petersburg
+saint petersburg
+kyiv
+kiev
+kharkiv
+odesa
+odessa
+lviv
+mariupol
+minsk
+vilnius
+riga
+tallinn
+tbilisi
+yerevan
+baku
+tehran
+baghdad
+damascus
+beirut
+amman
+jerusalem
+tel aviv
+cairo
+alexandria
+riyadh
+jeddah
+mecca
+dubai
+abu dhabi
+doha
+kuwait city
+muscat
+sanaa
+aden
+kabul
+islamabad
+karachi
+lahore
+delhi
+new delhi
+mumbai
+bangalore
+bengaluru
+chennai
+kolkata
+hyderabad
+dhaka
+kathmandu
+colombo
+beijing
+shanghai
+shenzhen
+guangzhou
+wuhan
+chengdu
+tokyo
+osaka
+kyoto
+seoul
+pyongyang
+taipei
+manila
+jakarta
+bangkok
+hanoi
+ho chi minh city
+kuala lumpur
+yangon
+phnom penh
+sydney
+melbourne
+brisbane
+perth
+adelaide
+canberra
+auckland
+wellington
+nairobi
+lagos
+abuja
+accra
+addis ababa
+khartoum
+kinshasa
+johannesburg
+cape town
+pretoria
+durban
+casablanca
+rabat
+algiers
+tunis
+tripoli
+dakar
+kampala
+kigali
+dar es salaam
+mogadishu
+harare
+luanda
+new york city
+los angeles
+chicago
+houston
+phoenix
+philadelphia
+san antonio
+san diego
+dallas
+san jose
+austin
+jacksonville
+san francisco
+seattle
+denver
+boston
+detroit
+nashville
+memphis
+portland
+las vegas
+baltimore
+milwaukee
+atlanta
+miami
+orlando
+tampa
+new orleans
+minneapolis
+cleveland
+pittsburgh
+st louis
+kansas city
+salt lake city
+sacramento
+honolulu
+anchorage
+toronto
+montreal
+vancouver
+ottawa
+calgary
+mexico city
+guadalajara
+monterrey
+havana
+bogota
+caracas
+lima
+quito
+santiago
+buenos aires
+montevideo
+sao paulo
+rio de janeiro
+brasilia
