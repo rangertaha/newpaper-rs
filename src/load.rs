@@ -210,7 +210,7 @@ pub fn report(kind: &'static str, configured: usize) {
 fn set_limits_gauges(s: &State) {
     for (kind, n) in KINDS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         let v = if *kind == "per_host" {
-            ((*n as f64 * s.share.min(2.0)).round() as usize).max(1)
+            ((*n as f64 * s.share.min(1.0)).round() as usize).max(1)
         } else {
             slots_of(s, *n)
         };

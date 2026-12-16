@@ -347,8 +347,50 @@ pub(crate) fn media_link(url: &str) -> bool {
 /// galleries, podcasts, puzzles) or on a service subdomain of the site
 /// (accounts, shops, puzzles, crawler mirrors).
 #[cfg_attr(not(feature = "daemon"), allow(dead_code))]
+/// Links to files no article is: icons, images, styles, scripts, fonts,
+/// documents and archives.
+fn asset_link(url: &str) -> bool {
+    let path = urls::get_path(url).to_ascii_lowercase();
+    let ext = path.rsplit_once('.').map_or("", |(_, e)| e);
+    matches!(
+        ext,
+        "ico"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "svg"
+            | "avif"
+            | "bmp"
+            | "css"
+            | "js"
+            | "json"
+            | "woff"
+            | "woff2"
+            | "ttf"
+            | "otf"
+            | "eot"
+            | "pdf"
+            | "zip"
+            | "gz"
+            | "rar"
+            | "7z"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "ppt"
+            | "pptx"
+            | "exe"
+            | "dmg"
+            | "apk"
+    )
+}
+
 pub(crate) fn skip_link(url: &str) -> bool {
     media_link(url)
+        || asset_link(url)
         || !crate::extractors::categories::news_subdomain(&urls::tld_extract(url).subdomain)
 }
 
@@ -974,6 +1016,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn asset_links_are_skipped() {
+        assert!(skip_link("https://x.blogspot.com/favicon.ico"));
+        assert!(skip_link("https://x.example/a/report.PDF"));
+        assert!(!skip_link("https://x.example/2026/12/16/story.html"));
+        assert!(!skip_link("https://x.example/news/story-1.2345"));
+    }
 
     #[test]
     fn comment_feeds_are_not_news() {
