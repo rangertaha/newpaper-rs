@@ -388,6 +388,9 @@ impl Source {
             .as_deref()
             .map(|b| crate::sitemap::robots_paths(b).sitemaps)
             .unwrap_or_default();
+        // News sitemaps first; media ones list no articles.
+        queue.retain(|u| !crate::sitemap::media_sitemap(u));
+        queue.sort_by_key(|u| !u.to_ascii_lowercase().contains("news"));
         if queue.is_empty() {
             for p in ["news-sitemap.xml", "sitemap.xml"] {
                 queue.push(format!("{}://{}/{p}", self.scheme, self.domain));
