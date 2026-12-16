@@ -7,21 +7,24 @@ All notable changes to this project are kept here. The format follows
 ## [Unreleased]
 
 ### Added
+- `rnews server` runs the news server (the same as `newspaperd`), with `--grpc ADDR` and `--http ADDR` for its APIs (`--listen` and `--public` still work).
+- The server takes on more or less work from the machine's free memory and load (`[load]`: `min_free_memory_mb`, `max_load_per_core`, `max_scale`, also live settings): under pressure its crawl workers, fetchers and feed readers halve at each reading, down to one each; under half the memory floor new work pauses; with room to spare and work waiting they grow up to `max_scale` times. Metrics `load.share`, `load.pauses`, `memory.available_bytes`.
+- docs/commands.md: the command line shared with the Go port.
 - Per-article traces (`[tracing]` in newspaperd.toml: `sample`, default 0.01; `file`, default `spans.jsonl` next to the state file; `endpoint` for an OpenTelemetry collector over OTLP/HTTP): each article's discover, queue wait, throttle wait, fetch, extract, enrich, match and save stages as JSON lines, errors always kept.
 - Download metrics by page kind (robots, sitemap, feed, homepage, section, article, other): `fetch.pages.<kind>`, `fetch.bytes.<kind>`, and `fetch.head_bytes.<kind>` (bytes up to `</head>`) for HTML pages, to measure what stopping after the meta tags would save.
 - Smaller API payloads: the client and server now exchange protobuf over HTTP (`application/x-protobuf`, a few times smaller than JSON), replies over 1 KiB are gzipped when the client accepts it, and JSON replies leave out empty fields. Metrics `api.requests`, `api.bytes_in`, `api.bytes_out`, `api.bytes_saved` and `api.protobuf_replies` track this.
-- Settings that can change while newspaperd runs, from a client: `newsr settings [set KEY VALUE | reset KEY]`, the ListSettings/SetSetting API and the MCP tools `list_settings`/`set_setting`. The configuration file gives the defaults; changes are kept in the database until reset.
+- Settings that can change while newspaperd runs, from a client: `rnews settings [set KEY VALUE | reset KEY]`, the ListSettings/SetSetting API and the MCP tools `list_settings`/`set_setting`. The configuration file gives the defaults; changes are kept in the database until reset.
 - One URL frontier for the whole service (`[daemon] fetchers`, default 16): each fetcher downloads the best link of any site with a free slot. Links whose titles name a watched term go first, then the pages that find links, then newer links (by feed, news sitemap or URL date), then the links of better-ranked sites.
 - A `sites` table ranks the crawled sites by new articles, watched matches and uptime; crawls of better sites come first.
-- Interests sent from clients and kept by the server: keywords, regexes, IPTC Media Topics (with narrower topics) and named entities (with aliases): `newsr interests`, the gRPC and HTTP API, and the MCP tools `list_interests`, `add_interest`, `remove_interest`.
-- `newsr quality` and the MCP tool `quality_report`: how well stored data is extracted (fields filled and sane, link precision, entity grounding, topic agreement with the URL section).
+- Interests sent from clients and kept by the server: keywords, regexes, IPTC Media Topics (with narrower topics) and named entities (with aliases): `rnews interests`, the gRPC and HTTP API, and the MCP tools `list_interests`, `add_interest`, `remove_interest`.
+- `rnews quality` and the MCP tool `quality_report`: how well stored data is extracted (fields filled and sane, link precision, entity grounding, topic agreement with the URL section).
 - `[daemon] article_ttl_days` (default 90): older articles are deleted, except reviewed ones.
 - `[http] host_delay_jitter` (default 0.5): waits between requests to one site vary at random.
 - Sites and feeds that are down (no answer, timeouts, 5xx) are paused and retried less and less often, up to `[daemon] down_retry_max_hours` (default 24), for as long as an outage lasts; feeds are no longer dropped during one.
 - `[http] max_per_site` (default 2): most requests open at once to one site, `www.`, `feeds.` and its other subdomains together, however many sites are crawled at once. The daemon reads feeds of different sites in parallel (as many as `[daemon] workers`), and crawls sites whose last crawl found watched articles first.
 
 - A catalogue of 14,000+ known news sites (domain, country, home page)
-  from the GNS spider catalogue: `newspaper::sites`, `newsr sites`
+  from the GNS spider catalogue: `newspaper::sites`, `rnews sites`
   (`--country`, a name or a URL to look up, `--add` to crawl them on a
   server) and the MCP tool `news_sites`.
 
@@ -130,7 +133,7 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
-- The command-line tool is now `newsr` (it was `newspaper`). The crate,
+- The command-line tool is now `rnews` (it was `newspaper`). The crate,
   the `newspaperd` service, and the configuration and data directories
   keep their names.
 

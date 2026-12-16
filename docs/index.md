@@ -17,9 +17,9 @@ with the same command line and JSON output, plus:
   ([the service](daemon.md))
 
 ```console
-$ newsr -u https://www.example.com/2024/05/01/some-story.html
-$ newsr source https://www.example.com -n 20 --save
-$ newsr db search climate summit
+$ rnews -u https://www.example.com/2024/05/01/some-story.html
+$ rnews source https://www.example.com -n 20 --save
+$ rnews db search climate summit
 ```
 
 ```{toctree}

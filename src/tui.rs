@@ -1,10 +1,10 @@
-//! `newsr tui`: read, search and review the articles of newspaperd in
+//! `rnews tui`: read, search and review the articles of newspaperd in
 //! the terminal, through [`newspaper::client`].
 //!
 //! Articles are rows of a table that loads more as it is scrolled; Enter or a
 //! click slides in a pane on the right to read the selected one, fetching
 //! its text. Reviews go to the daemon, which stores them, applies them to the
-//! article and learns from them, like `newsr feedback`.
+//! article and learns from them, like `rnews feedback`.
 
 use std::collections::HashSet;
 use std::io::stdout;
@@ -1238,7 +1238,7 @@ impl App {
                 Tab::Review => "Nothing to review.",
                 Tab::Articles if !self.search.is_empty() => "No articles match. / to search again.",
                 Tab::Articles => {
-                    "No articles yet. Store some with `newsr -u URL --save` or `newsr source URL --save`."
+                    "No articles yet. Store some with `rnews -u URL --save` or `rnews source URL --save`."
                 }
             };
             f.render_widget(

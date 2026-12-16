@@ -1,6 +1,6 @@
 //! Configuration files.
 //!
-//! The client (`newsr`) and the service (`newspaperd`) have files of
+//! The client (`rnews`) and the service (`newspaperd`) have files of
 //! their own, both created with a commented template on first run:
 //!
 //! - the client reads `/etc/newspaper/config.toml`, then the user's
@@ -149,8 +149,24 @@ section!(
         feed_max_interval: u64,
         /// File of the sources and their schedule.
         state: PathBuf,
-        /// Sites added on start, besides those added with `newsr daemon add`.
+        /// Sites added on start, besides those added with `rnews daemon add`.
         sources: Vec<String>,
+    }
+);
+
+section!(
+    /// `[load]`: how much work newspaperd takes on, from the machine's free
+    /// memory and load, read every two seconds.
+    Load {
+        /// Memory to keep free, MB: 0 (default) for the larger of 1536 MB
+        /// and a tenth of the memory; -1 for none. Under it the work
+        /// halves at each reading; under half of it, new work pauses.
+        min_free_memory_mb: i64,
+        /// Highest one-minute load per core (default 1.5); -1 for none.
+        max_load_per_core: f64,
+        /// With room to spare and work waiting, the work grows up to this
+        /// many times the configured workers and fetchers (default 4).
+        max_scale: f64,
     }
 );
 
@@ -316,6 +332,8 @@ pub struct ConfigFile {
     #[serde(default, skip_serializing_if = "is_default")]
     pub tracing: Tracing,
     #[serde(default, skip_serializing_if = "is_default")]
+    pub load: Load,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub watch: Watch,
     #[serde(default, skip_serializing_if = "is_default")]
     pub stories: Stories,
@@ -410,6 +428,7 @@ impl ConfigFile {
         self.daemon.merge(other.daemon);
         self.notifications.merge(other.notifications);
         self.tracing.merge(other.tracing);
+        self.load.merge(other.load);
         self.watch.merge(other.watch);
         self.stories.merge(other.stories);
         self.backfill.merge(other.backfill);

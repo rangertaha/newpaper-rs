@@ -38,6 +38,7 @@ pub mod http_cache;
 pub mod interests;
 pub mod languages;
 pub mod learn;
+pub mod load;
 pub mod mcp;
 pub mod metrics;
 pub mod network;
@@ -53,6 +54,8 @@ pub mod providers;
 #[cfg(feature = "db")]
 pub mod quality;
 pub mod selector;
+#[cfg(feature = "daemon")]
+pub mod server;
 pub mod sitemap;
 pub mod sites;
 pub mod source;

@@ -4,7 +4,7 @@
 
 Download the `.deb`, `.rpm` or tarball for x86_64 or aarch64 from the
 [releases](https://github.com/rangertaha/newspaper-rs/releases) page. They
-hold static `newsr` and `newspaperd` binaries, so they install on any
+hold static `rnews` and `newspaperd` binaries, so they install on any
 distribution release, with the man pages, bash, zsh and fish completions,
 the systemd unit and an example configuration.
 
@@ -26,7 +26,7 @@ $ cargo install newspaper
 ```
 
 Rust 1.94 or newer is needed. The `db` and `daemon` features are on by
-default; `cargo install newsr --no-default-features` builds the
+default; `cargo install rnews --no-default-features` builds the
 extraction tool alone, without storage or the service.
 
 ## From source
@@ -34,7 +34,7 @@ extraction tool alone, without storage or the service.
 ```console
 $ git clone https://github.com/rangertaha/newspaper-rs
 $ cd newspaper-rs
-$ make build        # target/release/newsr and newspaperd
+$ make build        # target/release/rnews and newspaperd
 $ make install      # into ~/.local/bin
 $ make check        # what CI runs
 ```

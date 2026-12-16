@@ -90,6 +90,26 @@ pub fn add(name: &str, n: u64) {
     with(|s| *s.counters.entry(name.to_string()).or_default() += n);
 }
 
+static GAUGES: LazyLock<Mutex<std::collections::BTreeMap<String, f64>>> =
+    LazyLock::new(Default::default);
+
+/// Sets a gauge: a value that goes up and down.
+pub fn set_gauge(name: &str, v: f64) {
+    GAUGES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(name.to_string(), v);
+}
+
+/// A gauge's last value.
+pub fn gauge(name: &str) -> Option<f64> {
+    GAUGES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(name)
+        .copied()
+}
+
 /// Adds one to a counter.
 pub fn incr(name: &str) {
     add(name, 1);
@@ -155,6 +175,10 @@ pub fn prometheus() -> String {
     for (k, v) in &s.counters {
         let n = prom_name(k);
         out.push_str(&format!("# TYPE {n}_total counter\n{n}_total {v}\n"));
+    }
+    for (k, v) in GAUGES.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        let n = prom_name(k);
+        out.push_str(&format!("# TYPE {n} gauge\n{n} {v}\n"));
     }
     for (k, t) in &s.timings {
         let n = format!("{}_seconds", prom_name(k));

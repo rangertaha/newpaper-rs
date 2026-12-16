@@ -13,7 +13,7 @@
 //! - Topics: how many articles are tagged, and whether the tag agrees with
 //!   the section the URL names (`/politics/`, `/sport/`...), a free label.
 //!
-//! Extraction against gold text is measured by `newsr eval` (Dragnet,
+//! Extraction against gold text is measured by `rnews eval` (Dragnet,
 //! CleanEval).
 
 use std::collections::BTreeMap;
