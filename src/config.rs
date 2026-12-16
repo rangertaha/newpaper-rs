@@ -59,6 +59,9 @@ pub struct Config {
     /// Feed candidates a [`crate::Source::build`] downloads to check; the
     /// rest are kept in [`crate::Source::unchecked_feeds`].
     pub max_feeds: usize,
+    /// Whether a [`crate::Source::build`] looks for feeds and sitemaps.
+    /// Off when they are known already and read on their own schedule.
+    pub discover_feeds: bool,
     /// Do not cache the category URLs of news sites for a day.
     pub disable_category_cache: bool,
     /// Download candidate images to check their size for the top image.
@@ -153,6 +156,7 @@ impl Default for Config {
             top_image_settings: TopImageSettings::default(),
             memorize_articles: true,
             max_categories: crate::source::MAX_CATEGORIES,
+            discover_feeds: true,
             max_feeds: crate::source::MAX_FEEDS,
             disable_category_cache: false,
             fetch_images: false,

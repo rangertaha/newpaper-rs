@@ -1053,6 +1053,14 @@ impl Daemon {
         );
         c.max_categories = c.max_categories.min(sections);
         c.max_feeds = c.max_feeds.min(MAX_FEEDS_PER_CRAWL);
+        // A site crawled before has its feeds and sitemaps stored, read on
+        // their own schedule: looking for them again on every pass cost
+        // more requests than the articles it found (round 38: 181 of 500).
+        c.discover_feeds = spec.crawls == 0
+            || self
+                .store
+                .feeds(Some(&site_of(&spec.url)), 1)
+                .map_or(true, |f| f.is_empty());
         let mut src = Source::new(&spec.url, c)?;
         src.build(None, spec.only_homepage, false)?;
         let site = site_of(&spec.url);

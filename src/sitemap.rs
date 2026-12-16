@@ -11,7 +11,7 @@
 
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use regex::Regex;
 
 /// What robots.txt says about where to crawl.
@@ -326,6 +326,40 @@ pub fn media_sitemap(url: &str) -> bool {
         .any(|w| path.contains(w))
 }
 
+/// The month a sitemap's URL names (`sitemap-202401.xml`,
+/// `articles-2026-12.xml`, `sitemap_standard_01-Jan-24.xml`), if any.
+pub fn url_month(url: &str) -> Option<(i32, u32)> {
+    static YM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:^|[^0-9])(20[0-9]{2})[-/_]?(0[1-9]|1[0-2])(?:[^0-9]|$)").unwrap()
+    });
+    static DMY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)[0-3][0-9]-(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)-([0-9]{2})(?:[^0-9]|$)")
+            .unwrap()
+    });
+    let name = url.rsplit('/').next().unwrap_or(url);
+    if let Some(c) = YM.captures(name) {
+        return Some((c[1].parse().ok()?, c[2].parse().ok()?));
+    }
+    let c = DMY.captures(name)?;
+    let months = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let m = months.iter().position(|m| c[1].eq_ignore_ascii_case(m))? as u32 + 1;
+    Some((2000 + c[2].parse::<i32>().ok()?, m))
+}
+
+/// Whether a sitemap lists pages that are not articles: sections,
+/// programs, topics, static or external pages.
+fn page_sitemap(url: &str) -> bool {
+    let name = url.rsplit('/').next().unwrap_or(url).to_ascii_lowercase();
+    [
+        "pages", "program", "categor", "section", "topic", "static", "external", "lettered",
+    ]
+    .iter()
+    .any(|w| name.contains(w))
+        || url.to_ascii_lowercase().contains("lettered-pages")
+}
+
 /// Which children of a sitemap index to read: news sitemaps first, then
 /// the most recently changed, at most `n`. Media sitemaps and those not
 /// changed for 45 days are left out.
@@ -350,7 +384,10 @@ pub fn pick_children(children: &[(String, Option<DateTime<Utc>>)], n: usize) -> 
     };
     let mut v: Vec<&(String, Option<DateTime<Utc>>)> = children
         .iter()
-        .filter(|(u, d)| !media_sitemap(u) && d.is_none_or(|d| d >= old))
+        .filter(|(u, d)| {
+            let recent = url_month(u).is_none_or(|(y, m)| (y, m) >= (old.year(), old.month()));
+            !media_sitemap(u) && !page_sitemap(u) && recent && d.is_none_or(|d| d >= old)
+        })
         .collect();
     v.sort_by_key(|c| std::cmp::Reverse(score(c)));
     v.into_iter().take(n).map(|(u, _)| u.clone()).collect()
@@ -464,6 +501,38 @@ mod tests {
             !all.iter()
                 .any(|u| u.contains("video") || u.contains("2019"))
         );
+    }
+
+    #[test]
+    fn old_and_page_sitemaps_are_left_out() {
+        assert_eq!(
+            url_month("https://x.example/live-updates/sitemap-202401.xml"),
+            Some((2024, 1))
+        );
+        assert_eq!(
+            url_month("https://x.example/s/articles-2026-12.xml"),
+            Some((2026, 12))
+        );
+        assert_eq!(
+            url_month("https://g.example/standard/sitemap_standard_01-Jan-24.xml"),
+            Some((2024, 1))
+        );
+        assert_eq!(url_month("https://x.example/news.xml"), None);
+        let now = Utc::now();
+        let this = format!("https://x.example/s/sitemap-{}.xml", now.format("%Y%m"));
+        let children = vec![
+            ("https://x.example/s/sitemap-202401.xml".to_string(), None),
+            (
+                "https://x.example/sitemap/internal-pages.xml".to_string(),
+                None,
+            ),
+            (
+                "https://x.example/sitemap/lettered-pages/programs.xml".to_string(),
+                None,
+            ),
+            (this.clone(), None),
+        ];
+        assert_eq!(pick_children(&children, 10), [this]);
     }
 
     #[test]
