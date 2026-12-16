@@ -3,6 +3,7 @@
 pub mod authors;
 pub mod body;
 pub mod categories;
+pub mod cleanup;
 pub mod images;
 pub mod metadata;
 pub mod pubdate;

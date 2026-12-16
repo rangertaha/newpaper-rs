@@ -117,6 +117,7 @@ impl Default for Pipeline {
                 Arc::new(TextStep),
                 Arc::new(BlockModelStep),
                 Arc::new(FieldRulesStep),
+                Arc::new(CleanupStep),
                 Arc::new(ClassifyStep),
             ],
         }
@@ -444,6 +445,62 @@ impl Extractor for ImagesStep {
         a.images = img.images;
         a.meta_favicon = img.favicon;
         record_empty("top_image", a.top_image.is_empty());
+        Ok(())
+    }
+}
+
+/// `cleanup`: authors that are the site or a section, a title cut short,
+/// a time without a zone, and labels, bylines, "read also" links and
+/// promotions at the ends of the body.
+pub struct CleanupStep;
+impl Extractor for CleanupStep {
+    fn name(&self) -> &str {
+        "cleanup"
+    }
+    fn extract(&self, a: &mut Article, s: &mut ParseState) -> Result<()> {
+        use crate::extractors::cleanup;
+        let ld = crate::parsers::get_ld_json_objects(&s.doc, s.doc.root());
+        let publisher = ld
+            .iter()
+            .flat_map(|o| {
+                std::iter::once(o).chain(
+                    o.get("@graph")
+                        .and_then(serde_json::Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                )
+            })
+            .find_map(|o| {
+                let p = o.get("publisher")?;
+                p.get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| p.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        a.authors = cleanup::authors(&a.authors, &a.url, &a.meta_site_name, &publisher);
+        let og_title = a
+            .meta_data
+            .get("og")
+            .and_then(|o| o.get("title"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let t = cleanup::title(&a.title, &og_title, &a.meta_site_name);
+        if t != a.title {
+            a.set_title(&t);
+        }
+        if let Some(p) = a.publish_date
+            && let Some(z) = cleanup::zoned(&p, &cleanup::modified_times(&a.meta_data, &ld))
+        {
+            a.publish_date = Some(z);
+        }
+        if !a.text.is_empty() {
+            let b = cleanup::body(&a.text, &a.title);
+            if b != a.text {
+                a.set_text(&b);
+            }
+        }
         Ok(())
     }
 }
