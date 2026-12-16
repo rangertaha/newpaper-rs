@@ -110,12 +110,14 @@ All notable changes to this project are kept here. The format follows
 - Sources listed in the configuration are added on start without resetting
   the settings of those already there.
 - `source::data_dir` is deprecated in favour of `source::cache_dir`.
-- The default User-Agent is a current desktop browser's (Chrome, Edge,
-  Firefox or Safari), picked once per site per process (`user_agent =
-  "random"`). `user_agent = "named"` sends `newspaper-rs/VERSION
-  (+https://github.com/rangertaha/newspaper-rs)`. robots.txt rules are
-  looked up under `newspaper-rs` either way, and refusals (403, 429) are
-  never retried under another User-Agent.
+- The default User-Agent is a browser's from the 9,371 of uagent's BROWSERS
+  list (github.com/rangertaha/uagent), picked once per site per process
+  (`user_agent = "random"`). `user_agent = "named"` sends
+  `newspaper-rs/VERSION (+https://github.com/rangertaha/newspaper-rs)`.
+  robots.txt rules are looked up under `newspaper-rs` either way. A 403 to
+  the browser is asked once more per site under that name, and the site
+  keeps the name if it lets it in; nothing else is retried under another
+  User-Agent, and a 429 is waited out.
 - Links of a site are downloaded best first within a crawl's limit: likely
   articles (from the URL shapes learned per site), likely matches of the
   watch rules, and fresh ones (a date in the URL); video, live, gallery

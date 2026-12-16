@@ -392,6 +392,11 @@ impl Daemon {
         let first = sched.start.as_secs() as i64;
         let mut kept = 0u64;
         let mut keep = |url: &str, kind: &str, title: &str, found_on: &str, next_read: i64| {
+            // Feeds of videos, podcasts, puzzles... list no news.
+            if crate::feedback::media_link(url) {
+                metrics::incr("daemon.feeds_skipped_media");
+                return;
+            }
             let f = crate::db::NewFeed {
                 url: url.to_string(),
                 site: site.to_string(),

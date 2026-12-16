@@ -57,7 +57,8 @@
 # How the service downloads, extracts, learns and stores. Under systemd its
 # data is in /var/lib/newspaper, its caches in /var/cache/newspaper.
 [http]
-# "random" (the default): a current desktop browser's, one per site;
+# "random" (the default): a browser's from uagent's list, one per site (a
+# site that answers 403 is asked once more under the "named" one);
 # "named": newspaper-rs/VERSION (+https://github.com/rangertaha/newspaper-rs);
 # anything else is sent as it is. robots.txt rules are looked up under
 # "newspaper-rs" in every case.
