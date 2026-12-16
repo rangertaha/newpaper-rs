@@ -80,8 +80,9 @@ url = "grpc://127.0.0.1:7171"
 [extract]
 # Language code; detected from the page when not set.
 # language = "en"
-# Download images to find the top image.
-# fetch_images = true
+# Download images to pick the top image by size. Off by default: images
+# are kept as URLs, and the page's og:image and similar give the top image.
+# fetch_images = false
 # Keywords and summary.
 # nlp = true
 # max_keywords = 10

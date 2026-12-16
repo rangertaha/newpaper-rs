@@ -139,9 +139,13 @@ struct ParseOpts {
     #[arg(long = "max-nr-keywords", value_name = "N")]
     max_keywords: Option<usize>,
 
-    /// Do not download images to find the top image.
-    #[arg(long = "skip-fetch-images")]
+    /// Do not download images (the default; kept for compatibility).
+    #[arg(long = "skip-fetch-images", conflicts_with = "fetch_images")]
     skip_fetch_images: bool,
+
+    /// Download candidate images to choose the top image by size.
+    #[arg(long = "fetch-images")]
+    fetch_images: bool,
 
     /// Follow `<meta http-equiv="refresh">` redirects.
     #[arg(long = "follow-meta-refresh")]
@@ -458,6 +462,21 @@ enum DaemonCmd {
         #[arg(long)]
         prometheus: bool,
     },
+    /// Feeds the daemon reads (RSS, Atom, JSON Feed, news sitemaps), each
+    /// on its own schedule; it finds them while crawling.
+    Feeds {
+        /// Only this site's (example.com).
+        site: Option<String>,
+        /// Also those no longer read.
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read a feed on its own schedule from now on.
+    AddFeed { url: String },
+    /// Stop reading a feed.
+    RemoveFeed { url: String },
 }
 
 #[cfg(feature = "db")]
@@ -702,6 +721,9 @@ fn config(o: &ParseOpts, profiles: &Profiles) -> Res<Config> {
     }
     if o.skip_ssl_verify {
         c.verify_ssl = false;
+    }
+    if o.fetch_images {
+        c.fetch_images = true;
     }
     if o.skip_fetch_images {
         c.fetch_images = false;
@@ -1674,6 +1696,50 @@ fn daemon_cmd(c: &newspaper::client::Client, cmd: DaemonCmd) -> Res<()> {
         DaemonCmd::Pause { url } => print_status(&c.pause(url.as_deref())?),
         DaemonCmd::Resume { url } => print_status(&c.resume(url.as_deref())?),
         DaemonCmd::Metrics { prometheus } => print!("{}", c.metrics(prometheus)?),
+        DaemonCmd::Feeds { site, all, json } => {
+            let mut feeds = c.feeds(site.as_deref(), 0)?;
+            feeds.retain(|f| all || !f.disabled);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&feeds)?);
+            } else {
+                let t = chrono::Utc::now().timestamp();
+                for f in &feeds {
+                    let next = if f.disabled {
+                        "not read".to_string()
+                    } else if f.next_read <= t {
+                        "due".to_string()
+                    } else {
+                        format!("next in {}m", (f.next_read - t + 59) / 60)
+                    };
+                    println!(
+                        "{:7} {:>4} new  every {:>4}m  {:12}  {}{}",
+                        if f.kind.is_empty() { "?" } else { &f.kind },
+                        f.new_total,
+                        f.interval_secs / 60,
+                        next,
+                        f.url,
+                        if f.last_error.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  ({})", f.last_error)
+                        }
+                    );
+                }
+                if feeds.is_empty() {
+                    println!("no feeds yet: they are found while crawling");
+                }
+            }
+        }
+        DaemonCmd::AddFeed { url } => {
+            let f = c.add_feed(&url)?;
+            println!("reading {} every {}m", f.url, f.interval_secs / 60);
+        }
+        DaemonCmd::RemoveFeed { url } => {
+            if !c.remove_feed(&url)? {
+                return Err(format!("no feed {url}").into());
+            }
+            println!("removed {url}");
+        }
     }
     Ok(())
 }
@@ -1764,6 +1830,7 @@ fn article_args_given(a: &ArticleArgs) -> bool {
         || o.max_keywords.is_some()
         || o.skip_ssl_verify
         || o.skip_fetch_images
+        || o.fetch_images
         || o.follow_meta_refresh
         || o.skip_nlp
         || o.ignore_robots

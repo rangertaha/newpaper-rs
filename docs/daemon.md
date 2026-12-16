@@ -49,6 +49,9 @@ $ newspaper daemon pause [SITE]          # all sites without SITE
 $ newspaper daemon resume [SITE]
 $ newspaper daemon remove URL
 $ newspaper daemon metrics [--prometheus]
+$ newspaper daemon feeds [SITE] [--all] [--json]   # feeds it reads
+$ newspaper daemon add-feed URL
+$ newspaper daemon remove-feed URL
 ```
 
 Sites added this way are kept across restarts. Sites in the `sources` list
@@ -111,6 +114,40 @@ times. Matches of the watch rules in the last five crawls halve it. It
 always stays between `min_interval` and `max_interval`. Only articles not
 already in the database are downloaded.
 Each crawl is recorded with its counts and metrics (`newspaper db crawls`).
+
+## Feeds
+
+A feed lists a site's newest articles in one small request, so the service
+looks for feeds on every crawl and keeps each one it finds in the database
+with its own schedule:
+
+- feeds the home and section pages link to (`<link rel="alternate">` of
+  type RSS, Atom or JSON Feed), and links that look like feeds (`/rss`,
+  `feed.xml`, `/feeds/...`), including those on a feed index page such as
+  `/rss`; each is downloaded to check that it is a feed;
+- news sitemaps: the sitemaps that robots.txt lists and that hold
+  articles of the last days;
+- feeds the downloaded articles link to (a section's feed, say), found
+  without another request and checked by their first read. A link that is
+  not a feed is dropped after two tries; a feed that fails eight times in
+  a row is no longer read.
+
+Each feed is read on its own, with a conditional request (`If-None-Match`,
+`If-Modified-Since`), so a feed with nothing new costs almost nothing. Its
+articles not in the database yet are downloaded, newest first, up to
+`limit`. A read with new articles halves the feed's interval; a read with
+none makes it half as long again; a failure doubles it. It starts at
+`feed_interval` (15 minutes) and stays between `feed_min_interval` (5) and
+`feed_max_interval` (360). Removing a site stops its feeds; pausing it
+pauses them.
+
+`newspaper daemon feeds` lists them, the most productive first:
+
+```console
+$ newspaper daemon feeds bbc.com
+rss       41 new  every    7m  next in 3m      https://feeds.bbci.co.uk/news/rss.xml
+sitemap   12 new  every   22m  next in 15m     https://www.bbc.com/sitemaps/https-sitemap-com-news-1.xml
+```
 
 ## Settings
 

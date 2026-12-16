@@ -123,6 +123,11 @@ section!(
         workers: usize,
         /// Most articles downloaded per crawl.
         limit: u32,
+        /// Minutes before a feed found while crawling is read again, and
+        /// the bounds of each feed's adaptive interval.
+        feed_interval: u64,
+        feed_min_interval: u64,
+        feed_max_interval: u64,
         /// File of the sources and their schedule.
         state: PathBuf,
         /// Sites added on start, besides those added with `newspaper daemon add`.

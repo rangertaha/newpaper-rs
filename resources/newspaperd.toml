@@ -23,6 +23,12 @@
 # workers = 2
 # Most articles downloaded per crawl.
 # limit = 50
+# Feeds (RSS, Atom, JSON Feed, news sitemaps) found while crawling are kept
+# and each read on its own schedule: minutes before the second read, then
+# shorter when it has new articles and longer when not, within the bounds.
+# feed_interval = 15
+# feed_min_interval = 5
+# feed_max_interval = 360
 # File of the sources and their schedule; default DATA_DIR/sources.json.
 # state = "~/.local/share/newspaper/sources.json"
 # Sites added on start, besides those added with `newspaper daemon add`.
@@ -85,7 +91,9 @@
 # Language code; detected from the page when not set.
 # language = "en"
 # Download images to find the top image.
-# fetch_images = true
+# Download images to pick the top image by size. Off by default: images
+# are kept as URLs, and the page's og:image and similar give the top image.
+# fetch_images = false
 # Keywords and summary.
 # nlp = true
 # max_keywords = 10

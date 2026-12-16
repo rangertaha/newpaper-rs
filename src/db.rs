@@ -162,8 +162,59 @@ pub mod crawl_run {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// Feeds of the sites: RSS, Atom, JSON Feed and news sitemaps, each read
+/// on its own schedule.
+pub mod feed {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
+    #[sea_orm(table_name = "feeds")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        #[sea_orm(unique, indexed)]
+        pub url: String,
+        #[sea_orm(indexed)]
+        pub site: String,
+        /// rss, atom, json or sitemap; empty until a read showed which.
+        pub kind: String,
+        pub title: String,
+        /// The page that linked to it.
+        pub found_on: String,
+        pub added_at: ChronoDateTimeUtc,
+        pub last_read: Option<ChronoDateTimeUtc>,
+        /// When to read it next (Unix seconds).
+        #[sea_orm(indexed)]
+        pub next_read: i64,
+        /// The wait between reads, in seconds; adapts to how often the
+        /// feed has new articles.
+        pub interval: i64,
+        /// For conditional requests.
+        pub etag: String,
+        pub last_modified: String,
+        /// HTTP status of the last read (0: no answer).
+        pub last_status: i64,
+        pub last_items: i64,
+        pub last_new: i64,
+        /// New articles it brought in all.
+        pub new_total: i64,
+        pub reads: i64,
+        /// Failed reads in a row.
+        pub failures: i64,
+        /// Not read any more: removed by a user, or not a feed after all.
+        pub disabled: bool,
+        pub last_error: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub use article::Model as StoredArticle;
 pub use crawl_run::Model as CrawlRun;
+pub use feed::Model as Feed;
 pub use revision::Model as Revision;
 
 /// What to look for in [`Store::search`]. Empty fields match everything.
@@ -196,6 +247,21 @@ pub struct NewCrawlRun {
     pub metrics: Value,
 }
 
+/// A feed to keep, for [`Store::add_feed`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NewFeed {
+    pub url: String,
+    pub site: String,
+    /// Empty when not known yet (a link that looks like a feed).
+    pub kind: String,
+    pub title: String,
+    pub found_on: String,
+    /// When to read it first (Unix seconds).
+    pub next_read: i64,
+    /// The first wait between reads, in seconds.
+    pub interval: i64,
+}
+
 /// Counts over the whole store.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Stats {
@@ -207,6 +273,8 @@ pub struct Stats {
     pub feedback: u64,
     pub crawl_runs: u64,
     pub sites: u64,
+    #[serde(default)]
+    pub feeds: u64,
 }
 
 /// What a review changed.
@@ -276,6 +344,17 @@ pub trait Store: Send + Sync {
     fn revisions(&self, article_id: i64) -> Result<Vec<Revision>>;
     fn record_crawl(&self, run: &NewCrawlRun) -> Result<i64>;
     fn crawl_runs(&self, site: Option<&str>, limit: u64) -> Result<Vec<CrawlRun>>;
+    /// Keeps a feed; a feed already kept is returned as it is (enabled
+    /// again if a user had removed it and `enable` is set). True if new.
+    fn add_feed(&self, f: &NewFeed, enable: bool) -> Result<(Feed, bool)>;
+    /// Feeds due to be read at `now`, the most overdue first.
+    fn due_feeds(&self, now: i64, limit: u64) -> Result<Vec<Feed>>;
+    /// Kept feeds (of one site), the most productive first.
+    fn feeds(&self, site: Option<&str>, limit: u64) -> Result<Vec<Feed>>;
+    /// Saves a feed's schedule and counters.
+    fn update_feed(&self, f: &Feed) -> Result<()>;
+    /// Stops reading a feed; true if it was kept.
+    fn disable_feed(&self, url: &str) -> Result<bool>;
     fn stats(&self) -> Result<Stats>;
     /// The page HTML stored with the article.
     fn html(&self, id: i64) -> Result<Option<String>> {
@@ -420,6 +499,7 @@ impl SqliteStore {
             table!(revision::Entity);
             table!(feedback::Entity);
             table!(crawl_run::Entity);
+            table!(feed::Entity);
             Ok::<_, sea_orm::DbErr>(db)
         })?;
         Ok(SqliteStore { db, rt })
@@ -750,6 +830,92 @@ impl Store for SqliteStore {
         )?)
     }
 
+    fn add_feed(&self, f: &NewFeed, enable: bool) -> Result<(Feed, bool)> {
+        Ok(self.block(async {
+            if let Some(m) = feed::Entity::find()
+                .filter(feed::Column::Url.eq(&f.url))
+                .one(&self.db)
+                .await?
+            {
+                if enable && m.disabled {
+                    let mut a: feed::ActiveModel = m.into();
+                    a.disabled = Set(false);
+                    a.failures = Set(0);
+                    a.next_read = Set(f.next_read);
+                    return Ok::<_, sea_orm::DbErr>((a.update(&self.db).await?, false));
+                }
+                return Ok((m, false));
+            }
+            let m = feed::ActiveModel {
+                url: Set(f.url.clone()),
+                site: Set(f.site.clone()),
+                kind: Set(f.kind.clone()),
+                title: Set(f.title.clone()),
+                found_on: Set(f.found_on.clone()),
+                added_at: Set(Utc::now()),
+                last_read: Set(None),
+                next_read: Set(f.next_read),
+                interval: Set(f.interval),
+                etag: Set(String::new()),
+                last_modified: Set(String::new()),
+                last_status: Set(0),
+                last_items: Set(0),
+                last_new: Set(0),
+                new_total: Set(0),
+                reads: Set(0),
+                failures: Set(0),
+                disabled: Set(false),
+                last_error: Set(String::new()),
+                ..Default::default()
+            }
+            .insert(&self.db)
+            .await?;
+            Ok((m, true))
+        })?)
+    }
+
+    fn due_feeds(&self, now: i64, limit: u64) -> Result<Vec<Feed>> {
+        Ok(self.block(
+            feed::Entity::find()
+                .filter(feed::Column::Disabled.eq(false))
+                .filter(feed::Column::NextRead.lte(now))
+                .order_by_asc(feed::Column::NextRead)
+                .limit(limit)
+                .all(&self.db),
+        )?)
+    }
+
+    fn feeds(&self, site: Option<&str>, limit: u64) -> Result<Vec<Feed>> {
+        let mut s = feed::Entity::find();
+        if let Some(site) = site {
+            s = s.filter(feed::Column::Site.eq(site));
+        }
+        Ok(self.block(
+            s.order_by_asc(feed::Column::Disabled)
+                .order_by_desc(feed::Column::NewTotal)
+                .order_by_asc(feed::Column::Id)
+                .limit(limit)
+                .all(&self.db),
+        )?)
+    }
+
+    fn update_feed(&self, f: &Feed) -> Result<()> {
+        // Every field is written (the id stays the key).
+        let a: feed::ActiveModel = feed::ActiveModel::from(f.clone()).reset_all();
+        self.block(a.update(&self.db))?;
+        Ok(())
+    }
+
+    fn disable_feed(&self, url: &str) -> Result<bool> {
+        let r = self.block(
+            feed::Entity::update_many()
+                .col_expr(feed::Column::Disabled, Expr::value(true))
+                .filter(feed::Column::Url.eq(url))
+                .exec(&self.db),
+        )?;
+        Ok(r.rows_affected > 0)
+    }
+
     fn stats(&self) -> Result<Stats> {
         Ok(self.block(async {
             let by = |st: &'static str| {
@@ -772,6 +938,10 @@ impl Store for SqliteStore {
                 feedback: feedback::Entity::find().count(&self.db).await?,
                 crawl_runs: crawl_run::Entity::find().count(&self.db).await?,
                 sites,
+                feeds: feed::Entity::find()
+                    .filter(feed::Column::Disabled.eq(false))
+                    .count(&self.db)
+                    .await?,
             })
         })?)
     }

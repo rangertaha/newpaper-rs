@@ -83,22 +83,26 @@ pub(crate) const PUBLISH_DATE_TAGS: &[(&str, &str, &str)] = &[
     ("id", "date", "content"),
 ];
 
-/// The URLs of RSS feeds linked from the given documents, made absolute.
+/// The `type` of links to feeds: RSS, Atom and JSON Feed.
+pub const FEED_TYPES: [&str; 3] = [
+    "application/rss+xml",
+    "application/atom+xml",
+    "application/feed+json",
+];
+
+/// The URLs of the feeds (RSS, Atom, JSON Feed) linked from the given
+/// documents, made absolute.
 pub fn feed_urls(source_url: &str, docs: &[&Document]) -> Vec<String> {
     let mut seen = indexmap::IndexSet::new();
     for doc in docs {
-        for e in parsers::get_tags(
-            doc,
-            doc.root(),
-            None,
-            &[("type", "application/rss+xml")],
-            Match::Exact,
-            false,
-        ) {
-            if let Some(h) = doc.attr(e, "href")
-                && !h.is_empty()
+        for ty in FEED_TYPES {
+            for e in parsers::get_tags(doc, doc.root(), None, &[("type", ty)], Match::Exact, false)
             {
-                seen.insert(h.to_string());
+                if let Some(h) = doc.attr(e, "href")
+                    && !h.is_empty()
+                {
+                    seen.insert(h.to_string());
+                }
             }
         }
     }

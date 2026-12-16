@@ -56,6 +56,8 @@ pub struct Config {
     /// Do not cache the category URLs of news sites for a day.
     pub disable_category_cache: bool,
     /// Download candidate images to check their size for the top image.
+    /// Off by default: images are kept as URLs (the page's `og:image` and
+    /// similar give the top image).
     pub fetch_images: bool,
     /// Follow `<meta http-equiv="refresh">` redirects.
     pub follow_meta_refresh: bool,
@@ -136,7 +138,7 @@ impl Default for Config {
             top_image_settings: TopImageSettings::default(),
             memorize_articles: true,
             disable_category_cache: false,
-            fetch_images: true,
+            fetch_images: false,
             follow_meta_refresh: false,
             allow_private_hosts: false,
             clean_article_html: true,

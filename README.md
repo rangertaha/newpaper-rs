@@ -29,7 +29,8 @@ command line and its JSON output, and adds:
 * storage of articles in SQLite (sea-orm), with search and a review queue
 * `newspaper mcp`, a Model Context Protocol server for AI agents
 * `newspaperd`, a systemd service that crawls sites on an adaptive
-  schedule, watches new articles for keywords and regular expressions,
+  schedule, keeps the feeds it finds (RSS, Atom, JSON Feed, news
+  sitemaps) and reads each on its own schedule, watches new articles for keywords and regular expressions,
   learns which links and sections lead to matches, and notifies users of
   matches only. Clients on the machine use gRPC; remote ones HTTP/JSON
 * a client for several servers at once (`[[servers]]`), with the
@@ -189,6 +190,7 @@ newspaper daemon crawl                 # all sites now
 newspaper daemon pause example.com
 newspaper daemon resume
 newspaper daemon metrics --prometheus
+newspaper daemon feeds                 # feeds found while crawling
 newspaper servers
 ```
 

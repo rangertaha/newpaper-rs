@@ -201,7 +201,7 @@ pub fn parse(xml: &str) -> Sitemap {
 }
 
 /// The text of the first `<name>` element in `xml`, unescaped.
-fn tag(xml: &str, name: &str) -> Option<String> {
+pub(crate) fn tag(xml: &str, name: &str) -> Option<String> {
     let open = format!("<{name}");
     let start = xml.find(&open)?;
     let after = xml[start..].find('>')? + start + 1;
@@ -221,7 +221,7 @@ fn tag(xml: &str, name: &str) -> Option<String> {
     (!t.is_empty()).then_some(t)
 }
 
-fn date(s: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn date(s: &str) -> Option<DateTime<Utc>> {
     let s = s.trim();
     if let Ok(d) = DateTime::parse_from_rfc3339(s) {
         return Some(d.with_timezone(&Utc));

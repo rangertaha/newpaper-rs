@@ -456,6 +456,39 @@ impl Client {
         Ok(r.removed)
     }
 
+    /// The feeds the server reads (of one site), the most productive first.
+    pub fn feeds(&self, site: Option<&str>, limit: u64) -> Result<Vec<pb::FeedInfo>> {
+        let q = pb::ListFeedsRequest {
+            site: site.unwrap_or_default().into(),
+            limit,
+        };
+        let r: pb::ListFeedsReply =
+            self.call(
+                "ListFeeds",
+                q,
+                |mut c, q| async move { c.list_feeds(q).await },
+            )?;
+        Ok(r.feeds)
+    }
+
+    /// Has the server read a feed on its own schedule.
+    pub fn add_feed(&self, url: &str) -> Result<pb::FeedInfo> {
+        let q = pb::AddFeedRequest { url: url.into() };
+        self.call("AddFeed", q, |mut c, q| async move { c.add_feed(q).await })
+    }
+
+    /// Stops the server reading a feed; true if it had it.
+    pub fn remove_feed(&self, url: &str) -> Result<bool> {
+        let q = pb::RemoveFeedRequest { url: url.into() };
+        let r: pb::RemoveFeedReply =
+            self.call(
+                "RemoveFeed",
+                q,
+                |mut c, q| async move { c.remove_feed(q).await },
+            )?;
+        Ok(r.removed)
+    }
+
     /// Crawls one source now, or all of them with `None`; the URLs queued.
     pub fn crawl_now(&self, url: Option<&str>) -> Result<Vec<String>> {
         let q = pb::CrawlNowRequest {

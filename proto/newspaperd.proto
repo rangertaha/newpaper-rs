@@ -24,6 +24,13 @@ service Newspaperd {
   // Metrics of the daemon, as a report or in the Prometheus format.
   rpc Metrics(MetricsRequest) returns (MetricsReply);
 
+  // Feeds of the sites (RSS, Atom, JSON Feed, news sitemaps), found while
+  // crawling or added, each read on its own schedule.
+  rpc ListFeeds(ListFeedsRequest) returns (ListFeedsReply);
+  // Read a feed from now on (and right away).
+  rpc AddFeed(AddFeedRequest) returns (FeedInfo);
+  rpc RemoveFeed(RemoveFeedRequest) returns (RemoveFeedReply);
+
   // Stored articles, newest first, without their text.
   rpc ListArticles(ListArticlesRequest) returns (ListArticlesReply);
   // Articles to review, the least certain first, without their text.
@@ -88,6 +95,41 @@ message CrawlNowReply { repeated string queued = 1; }
 message PauseRequest { string url = 1; }
 
 message MetricsRequest { bool prometheus = 1; }
+
+message ListFeedsRequest {
+  // A site (example.com) or empty for all.
+  string site = 1;
+  // 0: up to 500.
+  uint64 limit = 2;
+}
+message ListFeedsReply { repeated FeedInfo feeds = 1; }
+message AddFeedRequest { string url = 1; }
+message RemoveFeedRequest { string url = 1; }
+message RemoveFeedReply { bool removed = 1; }
+
+message FeedInfo {
+  string url = 1;
+  string site = 2;
+  // rss, atom, json or sitemap; empty until a read showed which.
+  string kind = 3;
+  string title = 4;
+  // The page that linked to it.
+  string found_on = 5;
+  // RFC 3339; empty if never read.
+  string last_read = 6;
+  // Unix seconds.
+  int64 next_read = 7;
+  // Seconds between reads, adapted to how often it has new articles.
+  int64 interval_secs = 8;
+  int64 last_status = 9;
+  int64 last_items = 10;
+  int64 last_new = 11;
+  int64 new_total = 12;
+  int64 reads = 13;
+  int64 failures = 14;
+  bool disabled = 15;
+  string last_error = 16;
+}
 message MetricsReply { string text = 1; }
 
 message Article {
