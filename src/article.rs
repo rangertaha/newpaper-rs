@@ -868,3 +868,28 @@ mod stamp_tests {
         );
     }
 }
+#[test]
+fn blogger_posts_of_br_lines_keep_their_text() {
+    // Dragnet R547: a Blogger post written as lines between <br>s, next
+    // to a few empty <p>s and reader comments. The text was dropped.
+    let para = "and the riders, the teams and the officials said what they had to say about it";
+    let lines: String = (0..8)
+        .map(|i| format!("Line {i} of the post {para}.<br/><br/>"))
+        .collect();
+    let comments: String = (0..12)
+            .map(|i| format!("<div class='comment-body'><p>Reader {i} wrote that {para} and more, at length.</p></div>"))
+            .collect();
+    let html = format!(
+        "<html><body><p></p><div class='post'><h3>A post</h3>\
+             <div class='post-body entry-content'>{lines}</div></div><p></p>\
+             <div class='comments'>{comments}</div></body></html>"
+    );
+    let mut a = Article::new("https://blog.example.com/2012/10/post.html").unwrap();
+    a.download_html(&html);
+    a.parse().unwrap();
+    assert!(
+        a.text.contains("Line 0 of the post") && a.text.contains("Line 7"),
+        "{}",
+        a.text
+    );
+}
