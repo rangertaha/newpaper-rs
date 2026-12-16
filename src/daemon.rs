@@ -2205,16 +2205,54 @@ fn bad(msg: impl Into<String>) -> ApiError {
 
 /// Decodes the JSON request, runs `f` on a blocking thread and encodes its
 /// reply as JSON.
+/// Whether a header names the protobuf content type.
+fn names_protobuf(headers: &axum::http::HeaderMap, name: header::HeaderName) -> bool {
+    headers
+        .get(name)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|v| v.contains(crate::client::PROTOBUF_CONTENT_TYPE))
+}
+
+/// Replies over this many bytes are gzipped for clients that accept it.
+const GZIP_OVER: usize = 1024;
+
 async fn call<Q, R>(
     d: Arc<Daemon>,
+    headers: axum::http::HeaderMap,
     body: Bytes,
     f: impl FnOnce(&Daemon, Q) -> std::result::Result<R, ApiError> + Send + 'static,
 ) -> Response
 where
-    Q: Default + serde::de::DeserializeOwned + Send + 'static,
-    R: Serialize + Send + 'static,
+    Q: Default + serde::de::DeserializeOwned + prost::Message + Send + 'static,
+    R: Serialize + prost::Message + Send + 'static,
 {
-    let q = if body.iter().all(u8::is_ascii_whitespace) {
+    crate::metrics::incr("api.requests");
+    crate::metrics::add("api.bytes_in", body.len() as u64);
+    if names_protobuf(&headers, header::ACCEPT) {
+        crate::metrics::incr("api.protobuf_replies");
+    }
+    // A gzipped request body.
+    let body: Vec<u8> = if headers
+        .get(header::CONTENT_ENCODING)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("gzip"))
+    {
+        let mut out = Vec::new();
+        if let Err(e) =
+            std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&body[..]), &mut out)
+        {
+            return bad(format!("bad gzip body: {e}")).into_response();
+        }
+        out
+    } else {
+        body.to_vec()
+    };
+    let q = if names_protobuf(&headers, header::CONTENT_TYPE) {
+        match Q::decode(&body[..]) {
+            Ok(q) => q,
+            Err(e) => return bad(format!("bad protobuf body: {e}")).into_response(),
+        }
+    } else if body.iter().all(u8::is_ascii_whitespace) {
         Q::default()
     } else {
         match serde_json::from_slice(&body) {
@@ -2222,15 +2260,48 @@ where
             Err(e) => return bad(format!("bad JSON body: {e}")).into_response(),
         }
     };
+    let proto = names_protobuf(&headers, header::ACCEPT);
+    let gzip = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|e| e.trim().starts_with("gzip")));
     match tokio::task::spawn_blocking(move || f(&d, q)).await {
-        Ok(Ok(r)) => match serde_json::to_vec(&r) {
-            Ok(b) => (
-                [(header::CONTENT_TYPE, crate::client::JSON_CONTENT_TYPE)],
-                b,
-            )
-                .into_response(),
-            Err(e) => ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-        },
+        Ok(Ok(r)) => {
+            let (kind, b) = if proto {
+                (crate::client::PROTOBUF_CONTENT_TYPE, r.encode_to_vec())
+            } else {
+                match serde_json::to_vec(&r) {
+                    Ok(b) => (crate::client::JSON_CONTENT_TYPE, b),
+                    Err(e) => {
+                        return ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                            .into_response();
+                    }
+                }
+            };
+            if gzip && b.len() > GZIP_OVER {
+                use std::io::Write;
+                let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                if z.write_all(&b).is_ok()
+                    && let Ok(zb) = z.finish()
+                {
+                    crate::metrics::add("api.bytes_out", zb.len() as u64);
+                    crate::metrics::add(
+                        "api.bytes_saved",
+                        (b.len() - zb.len().min(b.len())) as u64,
+                    );
+                    return (
+                        [
+                            (header::CONTENT_TYPE, kind),
+                            (header::CONTENT_ENCODING, "gzip"),
+                        ],
+                        zb,
+                    )
+                        .into_response();
+                }
+            }
+            crate::metrics::add("api.bytes_out", b.len() as u64);
+            ([(header::CONTENT_TYPE, kind)], b).into_response()
+        }
         Ok(Err(e)) => e.into_response(),
         Err(e) => ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
@@ -2266,11 +2337,20 @@ async fn guard(local: bool, req: Request, next: Next) -> Response {
         .get(header::CONTENT_TYPE)
         .and_then(|h| h.to_str().ok())
         .and_then(|v| v.split(';').next())
-        .is_some_and(|v| v.trim() == crate::client::JSON_CONTENT_TYPE);
+        .is_some_and(|v| {
+            let v = v.trim();
+            v == crate::client::JSON_CONTENT_TYPE || v == crate::client::PROTOBUF_CONTENT_TYPE
+        });
+    // Both kinds make a browser ask first (CORS), so a web page cannot
+    // send requests to a local server unseen.
     if req.method() == Method::POST && !json {
         return ApiError(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            format!("send {}", crate::client::JSON_CONTENT_TYPE),
+            format!(
+                "send {} or {}",
+                crate::client::JSON_CONTENT_TYPE,
+                crate::client::PROTOBUF_CONTENT_TYPE
+            ),
         )
         .into_response();
     }
@@ -2281,9 +2361,11 @@ macro_rules! rpc {
     ($router:expr, $name:literal, |$d:ident, $q:ident: $Q:ty| $body:expr) => {
         $router.route(
             concat!("/v1/", $name),
-            post(|Shared(d): Shared<Arc<Daemon>>, body: Bytes| {
-                call(d, body, |$d: &Daemon, $q: $Q| $body)
-            }),
+            post(
+                |Shared(d): Shared<Arc<Daemon>>, headers: axum::http::HeaderMap, body: Bytes| {
+                    call(d, headers, body, |$d: &Daemon, $q: $Q| $body)
+                },
+            ),
         )
     };
 }
