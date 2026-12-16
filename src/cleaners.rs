@@ -45,6 +45,16 @@ fn contains_article(doc: &Document, node: NodeId) -> bool {
     })
 }
 
+/// Words above which an element named a caption is taken for the text
+/// itself: galleries put a slide's article in a "caption" (popsugar), while
+/// photo captions are a sentence or two.
+const CAPTION_MAX_WORDS: usize = 60;
+
+/// A caption, not article text that a gallery calls one.
+fn is_short_caption(doc: &Document, node: NodeId) -> bool {
+    doc.text(node).split_whitespace().count() <= CAPTION_MAX_WORDS
+}
+
 fn remove_all(doc: &mut Document, nodes: Vec<NodeId>) {
     for n in nodes {
         doc.remove(n, &[]);
@@ -117,7 +127,15 @@ pub fn clean(doc: &mut Document, root: NodeId) {
     let bad = doc.find_all_in(root, &["aside", "nav", "noscript", "menu"]);
     remove_all(doc, bad);
 
-    remove_nodes_regex(doc, root, &p.caption);
+    let mut named = parsers::get_tags_regex(doc, root, None, &[("id", &p.caption)]);
+    named.extend(parsers::get_tags_regex(
+        doc,
+        root,
+        None,
+        &[("class", &p.caption)],
+    ));
+    named.retain(|&n| is_short_caption(doc, n));
+    remove_all(doc, named);
     clean_captions(doc, root);
     for re in [
         &p.google,
@@ -168,7 +186,7 @@ fn clean_captions(doc: &mut Document, root: NodeId) {
         false,
     )
     .into_iter()
-    .filter(|&n| matches!(doc.tag(n), "div" | "span" | "header"))
+    .filter(|&n| matches!(doc.tag(n), "div" | "span" | "header") && is_short_caption(doc, n))
     .collect();
     remove_all(doc, captions);
 }
@@ -193,6 +211,21 @@ fn reduce_article(doc: &mut Document, root: NodeId) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn long_captions_are_article_text() {
+        let long = "word ".repeat(80);
+        let html = format!(
+            r#"<html><body><div class="caption" id="slide-content"><p>{long}</p></div>
+            <div class="caption">A short photo caption.</div></body></html>"#
+        );
+        let mut doc = Document::parse(&html);
+        let root = doc.root();
+        clean(&mut doc, root);
+        let text = doc.text(root);
+        assert!(text.contains("word word"), "the gallery text stays");
+        assert!(!text.contains("photo caption"), "a photo caption goes");
+    }
+
     use super::*;
 
     #[test]

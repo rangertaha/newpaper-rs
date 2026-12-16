@@ -96,6 +96,24 @@ impl Default for Settings {
 const MAX_SECTIONS_PER_CRAWL: usize = 10;
 /// Feed candidates a crawl downloads to check.
 const MAX_FEEDS_PER_CRAWL: usize = 6;
+/// A site's first crawl looks around cheaply: a few sections and its best
+/// links, so that every new site gets a turn before any gets a deep crawl,
+/// and later crawls go deep where the site's links proved worth it.
+const FIRST_CRAWL_SECTIONS: usize = 3;
+const FIRST_CRAWL_LINKS: usize = 20;
+
+/// Where a link goes among links of equal worth when watching: its title
+/// (from the link's text or its feed entry) naming a watched term first, a
+/// title that names none last.
+fn title_rank(watch: &crate::watch::Watch, title: &str) -> u8 {
+    if title.split_whitespace().count() < 3 {
+        1
+    } else if watch.matches_text(title).is_empty() {
+        2
+    } else {
+        0
+    }
+}
 /// Feeds read at a time by the feed reader.
 const FEEDS_PER_ROUND: u64 = 16;
 /// Most feeds found on article pages that are kept per crawl; they are
@@ -896,7 +914,12 @@ impl Daemon {
         // A crawl's requests go first to articles: a few sections, the most
         // productive, and a few feeds checked; the other feeds are kept for
         // the feed reader, which checks them on its own schedule.
-        c.max_categories = c.max_categories.min(MAX_SECTIONS_PER_CRAWL);
+        let first = spec.crawls == 0;
+        c.max_categories = c.max_categories.min(if first {
+            FIRST_CRAWL_SECTIONS
+        } else {
+            MAX_SECTIONS_PER_CRAWL
+        });
         c.max_feeds = c.max_feeds.min(MAX_FEEDS_PER_CRAWL);
         let mut src = Source::new(&spec.url, c)?;
         src.build(None, spec.only_homepage, false)?;
@@ -916,12 +939,21 @@ impl Daemon {
         } else {
             self.settings.limit
         } as usize;
+        let limit = if first {
+            limit.min(FIRST_CRAWL_LINKS)
+        } else {
+            limit
+        };
         // Within the limit, the links worth most go first: likely
-        // articles, likely matches of the watch rules, fresh.
+        // articles, likely matches of the watch rules, fresh; when
+        // watching, those whose titles name a watched term before all.
         let watch = &self.settings.watch;
         let profiles = &self.config.profiles;
         if fresh.len() > limit {
             profiles.rank_links(&mut fresh, !watch.is_empty());
+            if !watch.is_empty() {
+                fresh.sort_by_key(|a| title_rank(watch, &a.title));
+            }
         }
         fresh.truncate(limit);
         let new_links = fresh.len();
@@ -2038,6 +2070,14 @@ impl Drop for Background {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn titles_naming_watched_terms_go_first() {
+        let w = crate::watch::Watch::new(["election"], Vec::<String>::new()).unwrap();
+        assert_eq!(title_rank(&w, "Polls open as the election nears"), 0);
+        assert_eq!(title_rank(&w, "Read more"), 1);
+        assert_eq!(title_rank(&w, "A new recipe for summer salads"), 2);
+    }
+
     use super::*;
 
     fn daemon(dir: &std::path::Path) -> Arc<Daemon> {
