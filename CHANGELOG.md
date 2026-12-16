@@ -7,6 +7,7 @@ All notable changes to this project are kept here. The format follows
 ## [Unreleased]
 
 ### Added
+- Download metrics by page kind (robots, sitemap, feed, homepage, section, article, other): `fetch.pages.<kind>`, `fetch.bytes.<kind>`, and `fetch.head_bytes.<kind>` (bytes up to `</head>`) for HTML pages, to measure what stopping after the meta tags would save.
 - Smaller API payloads: the client and server now exchange protobuf over HTTP (`application/x-protobuf`, a few times smaller than JSON), replies over 1 KiB are gzipped when the client accepts it, and JSON replies leave out empty fields. Metrics `api.requests`, `api.bytes_in`, `api.bytes_out`, `api.bytes_saved` and `api.protobuf_replies` track this.
 - Settings that can change while newspaperd runs, from a client: `newsr settings [set KEY VALUE | reset KEY]`, the ListSettings/SetSetting API and the MCP tools `list_settings`/`set_setting`. The configuration file gives the defaults; changes are kept in the database until reset.
 - One URL frontier for the whole service (`[daemon] fetchers`, default 16): each fetcher downloads the best link of any site with a free slot. Links whose titles name a watched term go first, then the pages that find links, then newer links (by feed, news sitemap or URL date), then the links of better-ranked sites.
