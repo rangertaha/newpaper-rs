@@ -257,6 +257,18 @@ pub fn site_url(input: &str) -> Result<String> {
 /// Shortest wait between two crawls of a site, whatever the settings.
 const MIN_WAIT: Duration = Duration::from_secs(60);
 
+/// How soon a site or feed is read again when its last pass stored new
+/// articles and left more new links than its share: the rest are taken in
+/// short passes, not after the whole interval.
+const BACKLOG_WAIT: Duration = Duration::from_secs(15);
+
+/// Whether a pass that stored `new` articles and left `backlog` links is
+/// followed by another one soon. One that stored nothing waits the whole
+/// interval, so the follow-ups stop by themselves.
+fn follow_up(new: u64, backlog: u64) -> bool {
+    new > 0 && backlog > 0
+}
+
 /// How long to wait after the `n`th failed crawl in a row: 1 minute, then
 /// doubling (capped by the source's normal wait).
 fn retry_wait(n: u32) -> Duration {
@@ -277,6 +289,8 @@ pub struct CrawlResult {
     pub titles: Vec<String>,
     /// New articles that match the watch rules.
     pub hits: Vec<crate::notify::Hit>,
+    /// New links left for a later pass, over the pass's limit.
+    pub backlog: u64,
 }
 
 struct State {
@@ -627,6 +641,7 @@ impl Daemon {
         let sched = self.settings.feeds;
         let cur = Duration::from_secs(f.interval.max(0) as u64);
         let mut new = 0;
+        let mut backlog = 0;
         let mut failed = false;
         let mut hits = Vec::new();
         match network::fetch(&req, &self.config) {
@@ -670,6 +685,7 @@ impl Daemon {
                         match self.read_items(&f, p.items) {
                             Ok(res) => {
                                 new = res.new;
+                                backlog = res.backlog;
                                 hits = res.hits;
                             }
                             Err(e) => {
@@ -698,7 +714,11 @@ impl Daemon {
         }
         f.last_new = new as i64;
         f.new_total += new as i64;
-        let wait = sched.next(cur, new, failed);
+        let wait = if !failed && follow_up(new, backlog) {
+            BACKLOG_WAIT
+        } else {
+            sched.next(cur, new, failed)
+        };
         f.interval = wait.as_secs() as i64;
         f.next_read = now() + f.interval;
         if let Err(e) = self.store.update_feed(&f) {
@@ -756,7 +776,9 @@ impl Daemon {
         if !watch.is_empty() {
             fresh.sort_by_key(|a| title_rank(watch, &a.title));
         }
-        fresh.truncate(FEED_ITEMS_PER_READ.min(self.settings.limit.max(1) as usize));
+        let take = FEED_ITEMS_PER_READ.min(self.settings.limit.max(1) as usize);
+        let backlog = fresh.len().saturating_sub(take) as u64;
+        fresh.truncate(take);
         if fresh.is_empty() {
             return Ok(CrawlResult {
                 found,
@@ -768,6 +790,7 @@ impl Daemon {
         src.parse_articles();
         let mut r = self.keep_articles(&f.site, &mut src);
         r.found = found;
+        r.backlog = backlog;
         Ok(r)
     }
 
@@ -915,8 +938,13 @@ impl Daemon {
             } else {
                 wait
             };
-            // Zero intervals would crawl the site over and over.
-            let wait = wait.max(MIN_WAIT);
+            // Zero intervals would crawl the site over and over; a pass
+            // that left new links is followed by another soon.
+            let wait = if !failed && follow_up(r.new, r.backlog) {
+                BACKLOG_WAIT
+            } else {
+                wait.max(MIN_WAIT)
+            };
             src.crawling = false;
             src.crawls += 1;
             src.last_crawl = started.timestamp();
@@ -1037,6 +1065,7 @@ impl Daemon {
                 fresh.sort_by_key(|a| title_rank(watch, &a.title));
             }
         }
+        let backlog = fresh.len().saturating_sub(limit) as u64;
         fresh.truncate(limit);
         let new_links = fresh.len();
         src.articles = fresh;
@@ -1053,6 +1082,7 @@ impl Daemon {
         self.keep_feeds(&[], &[], &src.articles, &site, &spec.url);
         let mut r = self.keep_articles(&site, &mut src);
         r.found = found;
+        r.backlog = backlog;
         Ok(r)
     }
 
@@ -2158,6 +2188,15 @@ impl Drop for Background {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pass_that_left_links_is_followed_soon() {
+        assert!(follow_up(3, 40));
+        // Nothing left, or nothing stored: the whole interval.
+        assert!(!follow_up(3, 0));
+        assert!(!follow_up(0, 40));
+        assert!(BACKLOG_WAIT < MIN_WAIT);
+    }
+
     #[test]
     fn a_backlog_of_sites_is_crawled_broadly_first() {
         // Two workers, twelve sites due: each takes a sixth.

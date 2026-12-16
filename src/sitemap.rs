@@ -313,10 +313,25 @@ pub(crate) fn date(s: &str) -> Option<DateTime<Utc>> {
         .map(|d| d.and_utc())
 }
 
+/// Whether a sitemap lists only media, tags or authors (no articles):
+/// `video`, `image`, `podcast`, `audio`, `tag` or `author` in its path.
+pub fn media_sitemap(url: &str) -> bool {
+    let path = url.split_once("://").map_or(url, |(_, r)| r);
+    let path = path
+        .split_once('/')
+        .map_or("", |(_, p)| p)
+        .to_ascii_lowercase();
+    ["video", "image", "podcast", "audio", "tag", "author"]
+        .iter()
+        .any(|w| path.contains(w))
+}
+
 /// Which children of a sitemap index to read: news sitemaps first, then
-/// the most recently changed, at most `n`.
+/// the most recently changed, at most `n`. Media sitemaps and those not
+/// changed for 45 days are left out.
 pub fn pick_children(children: &[(String, Option<DateTime<Utc>>)], n: usize) -> Vec<String> {
     let now = Utc::now();
+    let old = now - chrono::Duration::days(45);
     let ym = now.format("%Y-%m").to_string();
     let ym2 = now.format("%Y/%m").to_string();
     let score = |(u, d): &(String, Option<DateTime<Utc>>)| {
@@ -333,7 +348,10 @@ pub fn pick_children(children: &[(String, Option<DateTime<Utc>>)], n: usize) -> 
         }
         s + d.map_or(0, |d| d.timestamp())
     };
-    let mut v: Vec<&(String, Option<DateTime<Utc>>)> = children.iter().collect();
+    let mut v: Vec<&(String, Option<DateTime<Utc>>)> = children
+        .iter()
+        .filter(|(u, d)| !media_sitemap(u) && d.is_none_or(|d| d >= old))
+        .collect();
     v.sort_by_key(|c| std::cmp::Reverse(score(c)));
     v.into_iter().take(n).map(|(u, _)| u.clone()).collect()
 }
@@ -439,12 +457,24 @@ mod tests {
         );
         assert_eq!(s.children.len(), 4);
         let p = pick_children(&s.children, 2);
-        assert_eq!(
-            p,
-            [
-                "https://x.example/s/news.xml",
-                "https://x.example/s/2026-11.xml"
-            ]
+        assert_eq!(p[0], "https://x.example/s/news.xml");
+        // The video sitemap and the one unchanged since 2019 are never read.
+        let all = pick_children(&s.children, 10);
+        assert!(
+            !all.iter()
+                .any(|u| u.contains("video") || u.contains("2019"))
         );
+    }
+
+    #[test]
+    fn media_sitemaps() {
+        assert!(media_sitemap(
+            "https://googlecrawl.npr.org/video/sitemap_index.xml"
+        ));
+        assert!(media_sitemap("https://x.example/image-sitemap.xml"));
+        assert!(!media_sitemap(
+            "https://googlecrawl.npr.org/news/sitemap_news.xml"
+        ));
+        assert!(!media_sitemap("https://video.example/sitemap.xml"));
     }
 }
