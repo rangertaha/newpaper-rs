@@ -101,6 +101,23 @@ const MAX_FEEDS_PER_CRAWL: usize = 6;
 /// and later crawls go deep where the site's links proved worth it.
 const FIRST_CRAWL_SECTIONS: usize = 3;
 const FIRST_CRAWL_LINKS: usize = 20;
+/// The fewest links a crawl takes when it shares the workers with many
+/// sites due at once.
+const MIN_SHARE_LINKS: usize = 8;
+
+/// A crawl's share of the links and sections when `due` sites wait for
+/// `workers` workers: each takes `workers / due` of the limit (at least
+/// [`MIN_SHARE_LINKS`] links and 2 sections), so that a backlog (startup,
+/// a pause, a long sleep) is first worked through broadly, every site
+/// getting a turn, and deeply on the next crawls.
+fn fair_share(limit: usize, sections: usize, workers: usize, due: usize) -> (usize, usize) {
+    let workers = workers.max(1);
+    if due <= workers {
+        return (limit, sections);
+    }
+    let share = |n: usize, min: usize| (n * workers).div_ceil(due).max(min).min(n);
+    (share(limit, MIN_SHARE_LINKS), share(sections, 2))
+}
 
 /// Where a link goes among links of equal worth when watching: its title
 /// (from the link's text or its feed entry) naming a watched term first, a
@@ -939,11 +956,26 @@ impl Daemon {
         // productive, and a few feeds checked; the other feeds are kept for
         // the feed reader, which checks them on its own schedule.
         let first = spec.crawls == 0;
-        c.max_categories = c.max_categories.min(if first {
-            FIRST_CRAWL_SECTIONS
-        } else {
-            MAX_SECTIONS_PER_CRAWL
-        });
+        // Sites waiting for a worker now, this one included.
+        let due = {
+            let t = now();
+            lock(&self.state)
+                .sources
+                .values()
+                .filter(|s| !s.paused && (s.crawling || s.next_crawl <= t))
+                .count()
+        };
+        let (_, sections) = fair_share(
+            0,
+            if first {
+                FIRST_CRAWL_SECTIONS
+            } else {
+                MAX_SECTIONS_PER_CRAWL
+            },
+            self.settings.workers,
+            due,
+        );
+        c.max_categories = c.max_categories.min(sections);
         c.max_feeds = c.max_feeds.min(MAX_FEEDS_PER_CRAWL);
         let mut src = Source::new(&spec.url, c)?;
         src.build(None, spec.only_homepage, false)?;
@@ -968,6 +1000,7 @@ impl Daemon {
         } else {
             limit
         };
+        let (limit, _) = fair_share(limit, 0, self.settings.workers, due);
         // Within the limit, the links worth most go first: likely
         // articles, likely matches of the watch rules, fresh; when
         // watching, those whose titles name a watched term before all.
@@ -2100,6 +2133,18 @@ impl Drop for Background {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_backlog_of_sites_is_crawled_broadly_first() {
+        // Two workers, twelve sites due: each takes a sixth.
+        assert_eq!(fair_share(50, 10, 2, 12), (9, 2));
+        // No backlog: the whole limit.
+        assert_eq!(fair_share(50, 10, 2, 2), (50, 10));
+        // Never below the floor, never above the limit.
+        assert_eq!(fair_share(50, 10, 2, 200), (8, 2));
+        assert_eq!(fair_share(5, 1, 2, 12), (5, 1));
+        assert_eq!(fair_share(50, 10, 0, 12), (8, 2));
+    }
+
     #[test]
     fn titles_naming_watched_terms_go_first() {
         let w = crate::watch::Watch::new(["election"], Vec::<String>::new()).unwrap();
