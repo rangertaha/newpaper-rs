@@ -332,6 +332,15 @@ pub(crate) fn media_link(url: &str) -> bool {
     MEDIA.is_match(&urls::get_path(url))
 }
 
+/// True if a link is not worth downloading as an article: media (videos,
+/// galleries, podcasts, puzzles) or on a service subdomain of the site
+/// (accounts, shops, puzzles, crawler mirrors).
+#[cfg_attr(not(feature = "daemon"), allow(dead_code))]
+pub(crate) fn skip_link(url: &str) -> bool {
+    media_link(url)
+        || !crate::extractors::categories::news_subdomain(&urls::tld_extract(url).subdomain)
+}
+
 fn url_pattern_head(url: &str) -> String {
     let path = urls::get_path(url);
     let first = path.split('/').find(|s| !s.is_empty()).unwrap_or("");
@@ -933,6 +942,26 @@ fn listed_by_feed(source: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn service_subdomains_and_media_are_skipped() {
+        for u in [
+            "https://secure.lemonde.fr/sfuser/connexion",
+            "https://moncompte.lemonde.fr/x",
+            "https://googlecrawl.npr.org/2024/01/01/story",
+            "https://puzzles.independent.co.uk/games/x",
+            "https://www.bbc.com/news/videos/c123",
+        ] {
+            assert!(skip_link(u), "{u}");
+        }
+        for u in [
+            "https://www.lemonde.fr/international/article/2024/01/01/x_1.html",
+            "https://edition.cnn.com/2024/01/01/world/story/index.html",
+            "https://www.npr.org/2024/01/01/123/story",
+        ] {
+            assert!(!skip_link(u), "{u}");
+        }
+    }
+
     use super::*;
 
     #[test]

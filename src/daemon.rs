@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, RwLock};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -101,6 +101,14 @@ const MAX_FEEDS_PER_CRAWL: usize = 6;
 /// and later crawls go deep where the site's links proved worth it.
 const FIRST_CRAWL_SECTIONS: usize = 3;
 const FIRST_CRAWL_LINKS: usize = 20;
+/// A key that orders sites differently in each process.
+fn rotation(url: &str) -> u64 {
+    use std::hash::BuildHasher;
+    static SEED: LazyLock<std::collections::hash_map::RandomState> =
+        LazyLock::new(std::collections::hash_map::RandomState::new);
+    SEED.hash_one(url)
+}
+
 /// The fewest links a crawl takes when it shares the workers with many
 /// sites due at once.
 const MIN_SHARE_LINKS: usize = 8;
@@ -169,6 +177,9 @@ pub struct SourceState {
     pub last_new: u64,
     #[serde(default)]
     pub crawls: u64,
+    /// Watch matches of its last crawl.
+    #[serde(default)]
+    pub last_hits: u64,
     #[serde(default)]
     pub last_error: String,
     /// Crawls in a row that failed or found nothing.
@@ -732,7 +743,7 @@ impl Daemon {
                 continue;
             }
             // Videos, galleries and podcasts are not articles.
-            if crate::feedback::media_link(&url) || self.store.get_by_url(&url)?.is_some() {
+            if crate::feedback::skip_link(&url) || self.store.get_by_url(&url)?.is_some() {
                 continue;
             }
             if let Some(a) = src.new_article(&url, &f.url, &i.title) {
@@ -791,6 +802,13 @@ impl Daemon {
                     }
                 }
             }
+            // The least recently crawled first; among those never crawled,
+            // an order that differs from one start to the next, so no site
+            // is always last.
+            due.sort_by_key(|u| {
+                let s = &st.sources[u];
+                (s.last_crawl, rotation(u))
+            });
             if !due.is_empty()
                 && let Some(tx) = lock(&self.jobs).as_ref()
             {
@@ -904,6 +922,7 @@ impl Daemon {
             src.last_crawl = started.timestamp();
             src.last_found = r.found;
             src.last_new = r.new;
+            src.last_hits = r.hits.len() as u64;
             src.last_error = err;
             src.next_crawl = if std::mem::take(&mut src.again) {
                 now()
@@ -956,15 +975,21 @@ impl Daemon {
         // productive, and a few feeds checked; the other feeds are kept for
         // the feed reader, which checks them on its own schedule.
         let first = spec.crawls == 0;
-        // Sites waiting for a worker now, this one included.
+        // Sites due now or soon (within the shortest interval), this one
+        // included: they share the workers' time, so a crawl of one takes
+        // its share and every site gets its turn before the first is
+        // crawled deeply.
         let due = {
-            let t = now();
+            let soon = now() + self.settings.min_interval.as_secs() as i64;
             lock(&self.state)
                 .sources
                 .values()
-                .filter(|s| !s.paused && (s.crawling || s.next_crawl <= t))
+                .filter(|s| !s.paused && (s.crawling || s.next_crawl <= soon))
                 .count()
         };
+        // A site whose last crawl found no watched article takes half.
+        let quiet = !self.settings.watch.is_empty() && spec.crawls > 0 && spec.last_hits == 0;
+        let due = if quiet { due * 2 } else { due };
         let (_, sections) = fair_share(
             0,
             if first {
@@ -985,7 +1010,7 @@ impl Daemon {
         let found = src.size() as u64;
         let mut fresh = Vec::new();
         for a in std::mem::take(&mut src.articles) {
-            if self.store.get_by_url(&a.url)?.is_none() {
+            if !crate::feedback::skip_link(&a.url) && self.store.get_by_url(&a.url)?.is_none() {
                 fresh.push(a);
             }
         }
