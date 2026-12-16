@@ -344,7 +344,7 @@ pub fn fetch(req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
     let cache = config
         .http_cache
         .as_deref()
-        .filter(|_| polite && crate::http_cache::cacheable(&req));
+        .filter(|_| polite && crate::http_cache::cacheable_with(&req, config));
     let cached = cache.and_then(|d| crate::http_cache::get(d, &req));
     if let Some(e) = &cached
         && e.age < config.cache_ttl
@@ -850,6 +850,90 @@ mod tests {
         assert!(!is_public_url("ftp://8.8.8.8/"));
         assert!(is_public_url("http://8.8.8.8/"));
         assert!(!is_global_ip("::ffff:192.168.1.1".parse().unwrap()));
+    }
+
+    /// A local server answering every request with 200 and `extra`
+    /// headers; counts the requests.
+    fn counting_server(extra: &'static str) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&n);
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let mut r = BufReader::new(&s);
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).map_or(true, |n| n == 0) || h == "\r\n" {
+                        break;
+                    }
+                }
+                let i = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let body = format!("<html>page {i}</html>");
+                let _ = write!(
+                    &s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (format!("http://{addr}/"), n)
+    }
+
+    fn caching_config(dir: &std::path::Path) -> Config {
+        let mut c = Config::default();
+        c.allow_private_hosts = true;
+        c.host_delay = Duration::ZERO;
+        c.http_cache = Some(dir.to_path_buf());
+        c.cache_ttl = Duration::from_secs(3600);
+        c
+    }
+
+    #[test]
+    fn no_cache_for_cookies_credentials_or_no_store() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = std::env::temp_dir().join(format!("np-cache-auth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A plain page is kept: the second fetch does not reach the site.
+        let (url, n) = counting_server("");
+        let c = caching_config(&dir);
+        fetch(&FetchRequest::get(&url), &c).unwrap();
+        fetch(&FetchRequest::get(&url), &c).unwrap();
+        assert_eq!(n.load(SeqCst), 1);
+        // With cookies, or an Authorization header, it is one user's page.
+        let (url, n) = counting_server("");
+        let mut c = caching_config(&dir);
+        c.cookies.insert("session".into(), "alice".into());
+        fetch(&FetchRequest::get(&url), &c).unwrap();
+        c.cookies.clear();
+        let r = fetch(&FetchRequest::get(&url), &c).unwrap();
+        assert_eq!(
+            n.load(SeqCst),
+            2,
+            "a logged-in page was served from the cache"
+        );
+        assert_eq!(r.body, b"<html>page 1</html>");
+        let (url, n) = counting_server("");
+        let mut c = caching_config(&dir);
+        c.headers.insert("Authorization".into(), "Bearer x".into());
+        fetch(&FetchRequest::get(&url), &c).unwrap();
+        fetch(&FetchRequest::get(&url), &c).unwrap();
+        assert_eq!(n.load(SeqCst), 2);
+        // A request with its own validators gets the site's answer.
+        let (url, n) = counting_server("");
+        let c = caching_config(&dir);
+        let mut req = FetchRequest::get(&url);
+        req.headers.push(("If-None-Match".into(), "\"v1\"".into()));
+        fetch(&req, &c).unwrap();
+        fetch(&req, &c).unwrap();
+        assert_eq!(n.load(SeqCst), 2);
+        // `Cache-Control: no-store` is not kept.
+        let (url, n) = counting_server("Cache-Control: private, no-store\r\n");
+        fetch(&FetchRequest::get(&url), &c).unwrap();
+        fetch(&FetchRequest::get(&url), &c).unwrap();
+        assert_eq!(n.load(SeqCst), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

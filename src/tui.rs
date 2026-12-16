@@ -121,6 +121,9 @@ pub struct App {
     ids: HashSet<(usize, i64)>,
     /// No more rows in the database.
     exhausted: bool,
+    /// Rows the server of the view sent so far: where its next page starts
+    /// (rows listed already are skipped, so not `items.len()`).
+    fetched: u64,
     table: TableState,
     scroll: u16,
     mode: Mode,
@@ -220,6 +223,7 @@ impl App {
             items: Vec::new(),
             ids: HashSet::new(),
             exhausted: false,
+            fetched: 0,
             table: TableState::default(),
             scroll: 0,
             mode: Mode::Normal,
@@ -345,6 +349,7 @@ impl App {
         self.items.clear();
         self.ids.clear();
         self.exhausted = false;
+        self.fetched = 0;
         self.merged = self.view.is_none().then(|| {
             let mut m = match self.tab {
                 Tab::Articles => self.pool.articles(ArticleQuery {
@@ -389,7 +394,7 @@ impl App {
             self.merge_errors();
             return Ok(());
         };
-        let have = self.items.len() as u64;
+        let have = self.fetched;
         let rows = match self.tab {
             Tab::Articles => self.client(s).list_articles(&ArticleQuery {
                 text: self.search.clone(),
@@ -397,13 +402,14 @@ impl App {
                 offset: have,
                 ..Default::default()
             })?,
-            // Reviewed articles leave the queue, and the list, so the rows
-            // not yet shown start after those loaded.
+            // Reviewed articles leave the queue, and `fetched` goes back
+            // one for each, so the rows not yet shown start after those loaded.
             Tab::Review => self.client(s).review_queue(have, self.page)?,
         };
         if (rows.len() as u64) < self.page {
             self.exhausted = true;
         }
+        self.fetched += rows.len() as u64;
         for m in rows {
             if self.ids.insert((s, m.id)) {
                 self.items.push(Item::new(m, s, false));
@@ -476,7 +482,12 @@ impl App {
     /// fewer.
     fn goto(&mut self, i: usize) -> Res<()> {
         while i >= self.items.len() && !self.exhausted {
+            let before = (self.items.len(), self.fetched);
             self.load_more()?;
+            // A page that brought nothing would come again and again.
+            if (self.items.len(), self.fetched) == before {
+                break;
+            }
         }
         self.table.select(None);
         self.select(i)
@@ -598,6 +609,7 @@ impl App {
             Tab::Review => {
                 let gone = self.items.remove(i);
                 self.ids.remove(&(gone.server, gone.m.id));
+                self.fetched = self.fetched.saturating_sub(1);
                 if let Some(m) = self.merged.as_mut() {
                     for s in std::iter::once(gone.server).chain(gone.also_on) {
                         m.removed(s);
@@ -1634,6 +1646,7 @@ mod tests {
         b.items.truncate(1);
         b.ids = b.items.iter().map(|i| (i.server, i.m.id)).collect();
         b.exhausted = false;
+        b.fetched = 1;
         code(&mut b, KeyCode::Down);
         assert_eq!(b.items.len(), 2);
         code(&mut b, KeyCode::Down);
@@ -1646,6 +1659,38 @@ mod tests {
             "{s}"
         );
         assert!(s.contains("cnn.com") && s.contains("wired.com"), "{s}");
+    }
+
+    #[test]
+    fn rows_added_while_listing_do_not_stall_loading() {
+        let (mut a, d) = served(1);
+        assert_eq!(a.items.len(), 2);
+        assert!(!a.exhausted);
+        // A newer row pushes the others down: the next page starts with a
+        // row listed already, which loaded nothing, for ever.
+        let html = std::fs::read_to_string(format!(
+            "{}/tests/data/html/wired_001.html",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let mut c = newspaper::Config::default();
+        c.fetch_images = false;
+        let mut copy =
+            newspaper::Article::with_config("https://www.wired.com/2016/01/a-copy/", c).unwrap();
+        copy.download_html(&html);
+        copy.parse().unwrap();
+        d.store.save(&copy).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = a.goto(10).map_err(|e| e.to_string());
+            let _ = tx.send((r, a.exhausted, a.items.len(), a.table.selected()));
+        });
+        let (r, exhausted, len, selected) = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("goto never returned");
+        r.unwrap();
+        assert!(exhausted);
+        assert_eq!(selected, Some(len - 1));
     }
 
     #[test]

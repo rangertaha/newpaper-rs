@@ -173,6 +173,29 @@ fn re(p: &str) -> Regex {
     Regex::new(p).unwrap()
 }
 
+/// Largest sitemap read once unzipped: the sitemap protocol's limit is
+/// 50 MB; a small gzip file can unzip to far more.
+pub const MAX_UNZIPPED: u64 = 64 << 20;
+
+/// A downloaded sitemap as text: unzipped when it is a gzip file (as
+/// `sitemap.xml.gz` files are, not gzip transfer encoding), at most
+/// [`MAX_UNZIPPED`] bytes of it. `content_type` is the response's, for
+/// its charset.
+pub fn body_text(body: &[u8], content_type: Option<&str>) -> String {
+    use std::io::Read;
+    if body.starts_with(&[0x1f, 0x8b]) {
+        let mut out = Vec::new();
+        if flate2::read::GzDecoder::new(body)
+            .take(MAX_UNZIPPED)
+            .read_to_end(&mut out)
+            .is_ok()
+        {
+            return crate::network::decode_html(&out, None);
+        }
+    }
+    crate::network::decode_html(body, content_type)
+}
+
 /// Parses a sitemap or sitemap index.
 pub fn parse(xml: &str) -> Sitemap {
     static SITEMAP: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<sitemap\b[^>]*>(.*?)</sitemap>"));
@@ -212,13 +235,49 @@ pub(crate) fn tag(xml: &str, name: &str) -> Option<String> {
         .and_then(|x| x.strip_suffix("]]>"))
         .unwrap_or(t)
         .trim();
-    let t = t
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'");
+    // Feeds escape the HTML of titles even inside CDATA.
+    let t = unescape(t);
     (!t.is_empty()).then_some(t)
+}
+
+/// XML entities and character references replaced, in one pass, so that
+/// `&amp;lt;` is `&lt;`, not `<`.
+pub(crate) fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let decoded = rest.find(';').filter(|&e| e <= 10).and_then(|e| {
+            let c = match &rest[1..e] {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                n => {
+                    let code = match n.strip_prefix("#x").or_else(|| n.strip_prefix("#X")) {
+                        Some(h) => u32::from_str_radix(h, 16).ok()?,
+                        None => n.strip_prefix('#')?.parse().ok()?,
+                    };
+                    char::from_u32(code)?
+                }
+            };
+            Some((c, e + 1))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 pub(crate) fn date(s: &str) -> Option<DateTime<Utc>> {
@@ -226,10 +285,28 @@ pub(crate) fn date(s: &str) -> Option<DateTime<Utc>> {
     if let Ok(d) = DateTime::parse_from_rfc3339(s) {
         return Some(d.with_timezone(&Utc));
     }
-    // "2026-12-15T10:00+00:00" (no seconds) and "2026-12-15".
-    if let Ok(d) = DateTime::parse_from_str(s, "%Y-%m-%dT%H:%M%:z") {
-        return Some(d.with_timezone(&Utc));
+    // "2026-12-15T10:00+00:00" (no seconds), "+0000" offsets without a colon.
+    for f in [
+        "%Y-%m-%dT%H:%M%:z",
+        "%Y-%m-%dT%H:%M:%S%.f%z",
+        "%Y-%m-%d %H:%M:%S%.f%:z",
+        "%Y-%m-%d %H:%M:%S%.f%z",
+    ] {
+        if let Ok(d) = DateTime::parse_from_str(s, f) {
+            return Some(d.with_timezone(&Utc));
+        }
     }
+    // A time without a zone is taken as UTC, not dropped.
+    for f in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M",
+    ] {
+        if let Ok(d) = chrono::NaiveDateTime::parse_from_str(s, f) {
+            return Some(d.and_utc());
+        }
+    }
+    // "2026-12-15".
     chrono::NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d")
         .ok()
         .and_then(|d| d.and_hms_opt(12, 0, 0))
@@ -307,6 +384,49 @@ mod tests {
         );
         assert_eq!(s.entries[1].url, "https://x.example/b");
         assert!(s.entries[1].published.is_some());
+    }
+
+    #[test]
+    fn entities_are_unescaped_once() {
+        // `&amp;lt=` is the text `&lt=`: a query parameter named `lt`.
+        assert_eq!(
+            tag(
+                "<loc>https://x.example/a?b=1&amp;lt=2&amp;gt=3</loc>",
+                "loc"
+            )
+            .unwrap(),
+            "https://x.example/a?b=1&lt=2&gt=3"
+        );
+        assert_eq!(
+            tag(
+                "<title>R&amp;D &#38; more &#x2014; &lt;b&gt; &bogus; & x</title>",
+                "title"
+            )
+            .unwrap(),
+            "R&D & more \u{2014} <b> &bogus; & x"
+        );
+    }
+
+    #[test]
+    fn dates_without_a_zone_or_colon() {
+        let at = |s: &str| date(s).map(|d| d.to_rfc3339());
+        assert_eq!(
+            at("2026-12-15T10:30:00+0100").as_deref(),
+            Some("2026-12-15T09:30:00+00:00")
+        );
+        assert_eq!(
+            at("2026-12-15T23:45:00").as_deref(),
+            Some("2026-12-15T23:45:00+00:00")
+        );
+        assert_eq!(
+            at("2026-12-15 23:45:00").as_deref(),
+            Some("2026-12-15T23:45:00+00:00")
+        );
+        assert_eq!(
+            at("2026-12-15").as_deref(),
+            Some("2026-12-15T12:00:00+00:00")
+        );
+        assert_eq!(at("yesterday"), None);
     }
 
     #[test]

@@ -71,10 +71,45 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Request headers whose answer is not kept: it may be one user's page
+/// (credentials) or not the whole page (conditions, ranges).
+const PERSONAL: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "if-none-match",
+    "if-modified-since",
+    "if-match",
+    "if-unmodified-since",
+    "if-range",
+    "range",
+];
+
+fn personal(name: &str) -> bool {
+    PERSONAL.iter().any(|p| name.eq_ignore_ascii_case(p))
+}
+
 /// Only plain GETs of pages are kept: no byte limits, which would keep a
-/// cut-off body.
+/// cut-off body, and no credentials or conditions of the caller's.
 pub fn cacheable(req: &FetchRequest) -> bool {
-    req.max_bytes.is_none() && (req.url.starts_with("http://") || req.url.starts_with("https://"))
+    req.max_bytes.is_none()
+        && (req.url.starts_with("http://") || req.url.starts_with("https://"))
+        && !req.headers.iter().any(|(k, _)| personal(k))
+}
+
+/// [`cacheable`], and no cookies or credentials in the configuration
+/// either: what a logged-in user sees is not kept for others.
+pub fn cacheable_with(req: &FetchRequest, config: &crate::Config) -> bool {
+    cacheable(req) && config.cookies.is_empty() && !config.headers.keys().any(|k| personal(k))
+}
+
+/// True if the site asked that the response not be stored.
+fn no_store(r: &FetchResponse) -> bool {
+    r.header("cache-control").is_some_and(|c| {
+        c.split(',')
+            .map(|d| d.trim().to_ascii_lowercase())
+            .any(|d| d == "no-store" || d == "private")
+    })
 }
 
 fn path(dir: &Path, req: &FetchRequest) -> PathBuf {
@@ -117,7 +152,7 @@ pub fn get(dir: &Path, req: &FetchRequest) -> Option<Entry> {
 
 /// Keeps a successful response. Errors are ignored: the cache is optional.
 pub fn put(dir: &Path, req: &FetchRequest, r: &FetchResponse, max_bytes: u64) {
-    if r.status != 200 || r.body.len() > MAX_BODY {
+    if r.status != 200 || r.body.len() > MAX_BODY || no_store(r) {
         return;
     }
     let head = Head {

@@ -5,10 +5,8 @@
 //! A job is kept in the `backfills` table with the URLs it found and how far
 //! it got, so it resumes where it stopped.
 
-use std::collections::BTreeSet;
-use std::io::Read;
-
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
+use std::collections::BTreeSet;
 
 use crate::db::{Backfill, Store};
 use crate::network::{self, FetchRequest};
@@ -90,23 +88,16 @@ fn entry_date(e: &crate::sitemap::Entry) -> Option<DateTime<Utc>> {
     e.published.or_else(|| date_in_url(&e.url).map(day_start))
 }
 
-fn body_text(body: &[u8]) -> String {
-    // Sitemaps are often gzip files (not gzip transfer encoding).
-    if body.starts_with(&[0x1f, 0x8b]) {
-        let mut s = String::new();
-        if flate2::read::GzDecoder::new(body)
-            .read_to_string(&mut s)
-            .is_ok()
-        {
-            return s;
-        }
-    }
-    String::from_utf8_lossy(body).into_owned()
-}
+use crate::sitemap::body_text;
 
 fn get(url: &str, config: &Config) -> Option<String> {
-    let r = network::fetch(&FetchRequest::get(url), config).ok()?;
-    (r.status < 300).then(|| body_text(&r.body))
+    // Sitemaps are often gzip files, which are not text.
+    let req = FetchRequest {
+        allow_binary: true,
+        ..FetchRequest::get(url)
+    };
+    let r = network::fetch(&req, config).ok()?;
+    (r.status < 300).then(|| body_text(&r.body, r.content_type()))
 }
 
 /// The site's article URLs of `from..to` in its sitemaps, oldest first.
@@ -374,7 +365,57 @@ mod tests {
         use std::io::Write;
         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         e.write_all(b"<urlset></urlset>").unwrap();
-        assert_eq!(body_text(&e.finish().unwrap()), "<urlset></urlset>");
-        assert_eq!(body_text(b"plain"), "plain");
+        assert_eq!(body_text(&e.finish().unwrap(), None), "<urlset></urlset>");
+        assert_eq!(body_text(b"plain", None), "plain");
+    }
+
+    #[test]
+    fn gzip_sitemaps_are_downloaded() {
+        // Served as gzip files are: application/x-gzip, which is binary.
+        use std::io::{BufRead, BufReader, Write};
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        e.write_all(b"<urlset><url><loc>https://x.example/a</loc></url></urlset>")
+            .unwrap();
+        let gz = e.finish().unwrap();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let mut r = BufReader::new(&s);
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).map_or(true, |n| n == 0) || h == "\r\n" {
+                        break;
+                    }
+                }
+                let mut w = &s;
+                let _ = write!(
+                    w,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    gz.len()
+                );
+                let _ = w.write_all(&gz);
+            }
+        });
+        let mut c = Config::default();
+        c.allow_private_hosts = true;
+        c.host_delay = std::time::Duration::ZERO;
+        let xml = get(&format!("http://{addr}/sitemap.xml.gz"), &c).expect("downloaded");
+        assert!(xml.contains("<loc>https://x.example/a</loc>"), "{xml}");
+    }
+
+    #[test]
+    fn gzip_bombs_are_cut() {
+        use std::io::Write;
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let zeros = vec![b' '; 1 << 20];
+        for _ in 0..(crate::sitemap::MAX_UNZIPPED >> 20) + 8 {
+            e.write_all(&zeros).unwrap();
+        }
+        let gz = e.finish().unwrap();
+        assert_eq!(
+            body_text(&gz, None).len() as u64,
+            crate::sitemap::MAX_UNZIPPED
+        );
     }
 }
