@@ -52,6 +52,17 @@
 # Sites added on start, besides those added with `newsr daemon add`.
 # sources = ["https://www.example.com"]
 
+[tracing]
+# Each article's way through the service, timed stage by stage (queue
+# wait, throttle wait, fetch, extract, enrich, match, save), written as
+# JSON lines; errors are always kept.
+# Share of articles traced, 0 to 1.
+# sample = 0.01
+# Default: spans.jsonl next to the state file.
+# file = "/var/lib/newspaper/spans.jsonl"
+# Also send them to an OpenTelemetry collector (OTLP/HTTP).
+# endpoint = "http://localhost:4318"
+
 [notifications]
 # Desktop notifications, through notify-send, of new articles that match
 # the watch rules below; nothing else is notified. They need a desktop

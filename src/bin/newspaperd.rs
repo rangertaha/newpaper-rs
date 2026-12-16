@@ -134,6 +134,17 @@ fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
     s.feeds.max = minutes(fd.feed_max_interval.unwrap_or(360)).max(s.feeds.min);
     s.feeds.start = minutes(fd.feed_interval.unwrap_or(10)).clamp(s.feeds.min, s.feeds.max);
     s.notify = newspaper::notify::Notifier::from_config(&file.notifications);
+    let tr = &file.tracing;
+    newspaper::spans::install(newspaper::spans::TraceSettings {
+        sample: tr.sample.unwrap_or(0.01),
+        file: Some(tr.file.clone().unwrap_or_else(|| {
+            s.state
+                .parent()
+                .map(|d| d.join("spans.jsonl"))
+                .unwrap_or_else(|| "spans.jsonl".into())
+        })),
+        endpoint: tr.endpoint.clone().filter(|e| !e.is_empty()),
+    });
     s.watch = newspaper::watch::Watch::new(
         file.watch.keywords.iter().flatten(),
         file.watch.patterns.iter().flatten(),

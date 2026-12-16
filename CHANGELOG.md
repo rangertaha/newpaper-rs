@@ -7,6 +7,7 @@ All notable changes to this project are kept here. The format follows
 ## [Unreleased]
 
 ### Added
+- Per-article traces (`[tracing]` in newspaperd.toml: `sample`, default 0.01; `file`, default `spans.jsonl` next to the state file; `endpoint` for an OpenTelemetry collector over OTLP/HTTP): each article's discover, queue wait, throttle wait, fetch, extract, enrich, match and save stages as JSON lines, errors always kept.
 - Download metrics by page kind (robots, sitemap, feed, homepage, section, article, other): `fetch.pages.<kind>`, `fetch.bytes.<kind>`, and `fetch.head_bytes.<kind>` (bytes up to `</head>`) for HTML pages, to measure what stopping after the meta tags would save.
 - Smaller API payloads: the client and server now exchange protobuf over HTTP (`application/x-protobuf`, a few times smaller than JSON), replies over 1 KiB are gzipped when the client accepts it, and JSON replies leave out empty fields. Metrics `api.requests`, `api.bytes_in`, `api.bytes_out`, `api.bytes_saved` and `api.protobuf_replies` track this.
 - Settings that can change while newspaperd runs, from a client: `newsr settings [set KEY VALUE | reset KEY]`, the ListSettings/SetSetting API and the MCP tools `list_settings`/`set_setting`. The configuration file gives the defaults; changes are kept in the database until reset.
@@ -192,6 +193,8 @@ All notable changes to this project are kept here. The format follows
   errors go to the log and the metrics.
 
 ### Fixed
+- One bot check on one URL (a guarded sitemap, say) no longer stops a whole site for ten minutes; a second one does.
+- Links of section pages to other hosts (app stores, other companies, sister subdomains) are no longer downloaded as articles.
 - Elements a page hides (`display: none`, `visibility: hidden`, `hidden`) are left out of the article text.
 - A follow-up crawl takes the ranked links the last pass left (kept 10 minutes) instead of reading the home page and sections again, and sections named for a past year (`/paris-olympics-2024/`) are skipped.
 - The daemon no longer looks for a site's feeds and sitemaps again on every crawl once it has them (they are read on their own schedule), and sitemap index children named for an old month or listing pages that are not articles are skipped.

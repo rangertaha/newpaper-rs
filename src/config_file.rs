@@ -155,6 +155,22 @@ section!(
 );
 
 section!(
+    /// `[tracing]`: per-article traces of newspaperd, each stage timed
+    /// (queue wait, throttle, fetch, extract, enrich, match, save).
+    Tracing {
+        /// Share of articles traced, 0 to 1 (default 0.01); errors are
+        /// always kept.
+        sample: f64,
+        /// File the spans are appended to as JSON lines; default
+        /// `spans.jsonl` next to the daemon's state file.
+        file: PathBuf,
+        /// An OpenTelemetry collector (OTLP/HTTP), e.g.
+        /// `http://localhost:4318`; spans are also sent there.
+        endpoint: String,
+    }
+);
+
+section!(
     /// `[notifications]`: desktop notifications of newspaperd, sent only
     /// for new articles that match `[watch]`.
     Notifications {
@@ -298,6 +314,8 @@ pub struct ConfigFile {
     #[serde(default, skip_serializing_if = "is_default")]
     pub notifications: Notifications,
     #[serde(default, skip_serializing_if = "is_default")]
+    pub tracing: Tracing,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub watch: Watch,
     #[serde(default, skip_serializing_if = "is_default")]
     pub stories: Stories,
@@ -391,6 +409,7 @@ impl ConfigFile {
         self.storage.merge(other.storage);
         self.daemon.merge(other.daemon);
         self.notifications.merge(other.notifications);
+        self.tracing.merge(other.tracing);
         self.watch.merge(other.watch);
         self.stories.merge(other.stories);
         self.backfill.merge(other.backfill);

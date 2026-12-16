@@ -856,6 +856,9 @@ impl Source {
                     };
                     Some((url, doc.leading_text(a).unwrap_or("").trim().to_string()))
                 })
+                // Links to other hosts are rarely the site's news: another
+                // company, an app store, a sister site's subdomain.
+                .filter(|(u, _)| on_host(u, &self.url) || on_host(u, &c.url))
                 .filter(|(u, _)| self.worth(u))
                 .filter_map(|(u, t)| self.new_article(&u, &c.url, &t))
                 .collect();
@@ -906,6 +909,24 @@ impl Source {
         } else {
             (0..urls.len()).map(|i| -(i as i64)).collect()
         };
+        if crate::spans::enabled() {
+            let site = self.site();
+            let now = std::time::SystemTime::now();
+            for a in &self.articles {
+                crate::spans::begin(&a.url, &site);
+                let from = a.discovered_from.as_deref().unwrap_or_default();
+                let kind = if from.contains("sitemap") {
+                    "sitemap"
+                } else if ["rss", "feed", "atom"].iter().any(|k| from.contains(k)) {
+                    "feed"
+                } else if from.is_empty() {
+                    "other"
+                } else {
+                    "section"
+                };
+                crate::spans::span(&a.url, "discover", now, now, &[("page_type", kind)]);
+            }
+        }
         let responses = self.fetch_all_ranked(&urls, &priority);
         let mut failed = 0;
         for (resp, u) in responses.iter().zip(&urls) {
@@ -914,6 +935,7 @@ impl Source {
             {
                 metrics::incr(&format!("source.http_{}", r.status));
                 log::warn!("status {} for {u}", r.status);
+                crate::spans::finish(u, &format!("http_{}", r.status));
             }
         }
         for (resp, a) in responses.into_iter().zip(self.articles.iter_mut()) {
@@ -925,6 +947,7 @@ impl Source {
                 None => {
                     failed += 1;
                     a.download_html("");
+                    crate::spans::finish(&a.url, "fetch_error");
                 }
             }
         }
@@ -961,6 +984,7 @@ impl Source {
             .build();
         let work = |articles: &mut Vec<Article>| {
             articles.par_iter_mut().for_each(|a| {
+                let _t = crate::spans::Timer::new(&a.url, "extract");
                 if let Err(e) = a.parse() {
                     log::debug!("parse failed for {}: {e}", a.url);
                 }
@@ -979,11 +1003,13 @@ impl Source {
                 self.config.profiles.record_link(&site, from, &a.url, valid);
             }
             if !valid {
+                crate::spans::finish(&a.url, "rejected");
                 continue;
             }
             let fp = Self::fingerprint(&a);
             if seen.contains_key(&fp) {
                 metrics::incr("source.duplicate_content");
+                crate::spans::finish(&a.url, "duplicate");
                 continue;
             }
             seen.insert(fp, a.url.clone());
@@ -1030,6 +1056,17 @@ impl std::fmt::Display for Source {
         writeln!(f, "category_urls:\n{:?}", self.category_urls())?;
         write!(f, "feed_urls:\n{:?}", self.feed_urls())
     }
+}
+
+/// Whether `url` is on the host of `page`, `www.` aside.
+fn on_host(url: &str, page: &str) -> bool {
+    let host = |u: &str| {
+        url::Url::parse(u).ok().and_then(|u| {
+            u.host_str()
+                .map(|h| h.trim_start_matches("www.").to_ascii_lowercase())
+        })
+    };
+    matches!((host(url), host(page)), (Some(a), Some(b)) if a == b)
 }
 
 #[cfg(test)]
@@ -1099,6 +1136,15 @@ mod tests {
         );
         assert_eq!(s.articles[0].title, "Big story");
         assert!(s.to_string().contains("news.example.com"));
+    }
+
+    #[test]
+    fn section_links_stay_on_the_site() {
+        let home = "https://www.time.com/";
+        assert!(on_host("https://time.com/7000/story/", home));
+        assert!(on_host("https://www.time.com/7000/story/", home));
+        assert!(!on_host("https://africa.time.com/x/", home));
+        assert!(!on_host("https://apps.apple.com/app/time/id1", home));
     }
 
     #[test]

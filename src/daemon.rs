@@ -1595,19 +1595,34 @@ impl Daemon {
         let profiles = &self.profiles;
         let mut r = CrawlResult::default();
         for a in src.articles.iter_mut().filter(|a| a.is_parsed) {
+            let enrich = crate::spans::Timer::new(&a.url, "enrich");
             if let Err(e) = a.nlp() {
                 log::debug!("nlp of {} failed: {e}", a.url);
             }
             if let Some(l) = &learner {
                 l.collect(a, &self.config());
             }
+            enrich.end();
             // Every article checked trains the site's interest model.
+            let matching = crate::spans::Timer::new(&a.url, "match");
             let rules = watch.matches(a);
+            matching.end();
             if !watch.is_empty() {
                 let from = a.discovered_from.as_deref().unwrap_or_default();
                 profiles.learn_interest(site, &a.url, from, !rules.is_empty());
             }
-            match self.store.save(a) {
+            let saving = crate::spans::Timer::new(&a.url, "save");
+            let saved = self.store.save(a);
+            saving.end();
+            crate::spans::finish(
+                &a.url,
+                match &saved {
+                    Ok(_) if !rules.is_empty() => "saved_watched",
+                    Ok(_) => "saved",
+                    Err(_) => "error_store",
+                },
+            );
+            match saved {
                 Ok(_) => {
                     r.new += 1;
                     r.titles.push(a.title.clone());

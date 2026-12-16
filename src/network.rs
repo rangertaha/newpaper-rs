@@ -392,6 +392,8 @@ pub fn fetch(req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
         && e.age < config.cache_ttl
     {
         metrics::incr("fetch.cache_hit");
+        let mut t = crate::spans::Timer::new(&req.url, "fetch");
+        t.attr("cache", "hit");
         return Ok(e.response.clone());
     }
     let asked = req.clone();
@@ -403,11 +405,25 @@ pub fn fetch(req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
     // under the tool's name) is in.
     let _slot = polite.then(|| hosts::slot(&host, config.max_per_site));
     if polite {
+        let _t = crate::spans::Timer::new(&asked.url, "throttle_wait");
         hosts::wait_turn_jittered(&host, config.host_delay, config.host_delay_jitter)?;
     }
+    let mut traced = crate::spans::Timer::new(&asked.url, "fetch");
+    traced.attr(
+        "cache",
+        if cached.is_some() {
+            "revalidated"
+        } else {
+            "miss"
+        },
+    );
     let start = Instant::now();
     let mut res = fetcher.fetch(&req, config);
     let mut elapsed = start.elapsed();
+    if let Ok(r) = &res {
+        traced.attr("status", r.status.to_string());
+    }
+    traced.end();
     if polite {
         match &res {
             Ok(r) => hosts::answered(&host, r),
@@ -765,6 +781,13 @@ pub mod hosts {
             None => h.refusals = 0,
             Some(p) => {
                 h.refusals += 1;
+                // One bot check is often one guarded URL (a sitemap, say):
+                // the site is left alone only when it checks again.
+                let p = if p == BOT_CHECK_PAUSE && h.refusals < 2 {
+                    Duration::ZERO
+                } else {
+                    p
+                };
                 let p = if h.refusals >= MAX_REFUSALS {
                     log::warn!(
                         "{host} refused {} requests in a row; leaving it alone for 30 minutes",
@@ -917,7 +940,10 @@ pub mod hosts {
             wait_turn(h, Duration::ZERO).unwrap();
             assert!(t.elapsed() >= Duration::from_millis(900));
 
+            // One guarded URL does not stop the site; a second check does.
             let h = "cf.example";
+            answered(h, &resp(403, &[], "<title>Just a moment...</title>"));
+            assert!(wait_turn(h, Duration::ZERO).is_ok());
             answered(h, &resp(403, &[], "<title>Just a moment...</title>"));
             assert!(wait_turn(h, Duration::ZERO).is_err());
 
