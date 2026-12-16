@@ -90,6 +90,20 @@ impl Notifier {
         })
     }
 
+    /// A notification of a story that matches watch rules.
+    pub fn story_notice(&self, title: &str, rules: &[String], urls: &[String]) -> Option<Notice> {
+        if !self.enabled || rules.is_empty() {
+            return None;
+        }
+        Some(Notice {
+            title: format!("Story on {}", rules.join(", ")),
+            body: format!("{}\n{} sources", title.trim(), urls.len()),
+            source: "stories".to_string(),
+            rules: rules.to_vec(),
+            urls: urls.to_vec(),
+        })
+    }
+
     /// Sends `n` without waiting for it.
     pub fn send(&self, n: &Notice) {
         let mut cmd = match &self.command {

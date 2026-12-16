@@ -341,6 +341,21 @@ pub fn fetch(req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
     }
     // Politeness applies to real downloads, not to test fetchers.
     let polite = config.fetcher.is_none();
+    let cache = config
+        .http_cache
+        .as_deref()
+        .filter(|_| polite && crate::http_cache::cacheable(&req));
+    let cached = cache.and_then(|d| crate::http_cache::get(d, &req));
+    if let Some(e) = &cached
+        && e.age < config.cache_ttl
+    {
+        metrics::incr("fetch.cache_hit");
+        return Ok(e.response.clone());
+    }
+    let asked = req.clone();
+    if let Some(e) = &cached {
+        req.headers.extend(e.validators());
+    }
     let host = urls::get_domain(&req.url);
     if polite {
         hosts::wait_turn(&host, config.host_delay)?;
@@ -380,6 +395,17 @@ pub fn fetch(req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
         res = again;
     }
     metrics::observe("fetch", elapsed);
+    if let Some(d) = cache {
+        match (&res, &cached) {
+            (Ok(r), Some(e)) if r.status == 304 => {
+                metrics::incr("fetch.cache_not_modified");
+                crate::http_cache::touch(d, &asked, e);
+                return Ok(e.response.clone());
+            }
+            (Ok(r), _) => crate::http_cache::put(d, &asked, r, config.cache_max_bytes),
+            _ => {}
+        }
+    }
     match &res {
         Ok(r) => {
             metrics::incr("fetch.ok");

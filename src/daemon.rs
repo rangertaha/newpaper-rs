@@ -70,6 +70,8 @@ pub struct Settings {
     pub watch: crate::watch::Watch,
     /// How often the sites' feeds are read; each feed adapts within it.
     pub feeds: crate::feeds::Schedule,
+    /// Writes AI stories this often, when set (`[stories]`).
+    pub stories: Option<(crate::stories::Options, Duration)>,
 }
 
 impl Default for Settings {
@@ -85,6 +87,7 @@ impl Default for Settings {
             notify: crate::notify::Notifier::default(),
             watch: crate::watch::Watch::default(),
             feeds: crate::feeds::Schedule::default(),
+            stories: None,
         }
     }
 }
@@ -341,6 +344,69 @@ impl Daemon {
             .name("feeds".into())
             .spawn(move || d.feed_loop())
             .expect("feed thread");
+        if self.settings.stories.is_some() {
+            let d = Arc::clone(self);
+            std::thread::Builder::new()
+                .name("stories".into())
+                .spawn(move || d.stories_loop())
+                .expect("stories thread");
+        }
+    }
+
+    /// Writes stories every interval: the first run after one interval, so
+    /// a starting service crawls first.
+    fn stories_loop(&self) {
+        let Some((opts, every)) = self.settings.stories.clone() else {
+            return;
+        };
+        loop {
+            {
+                // `changed` is notified after every crawl, so wait out the
+                // whole interval, not just until the next notification.
+                let due = std::time::Instant::now() + every;
+                let mut st = lock(&self.state);
+                loop {
+                    if st.stop {
+                        return;
+                    }
+                    let left = due.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    st = self.changed.wait_timeout(st, left).unwrap().0;
+                }
+                if st.paused {
+                    continue;
+                }
+            }
+            let _t = metrics::Timer::new("daemon.stories");
+            match crate::stories::run(self.store.as_ref(), &opts) {
+                Ok(r) => {
+                    metrics::add("daemon.stories_written", r.written.len() as u64);
+                    for m in &r.matched {
+                        if let Some(n) = self
+                            .settings
+                            .notify
+                            .story_notice(&m.title, &m.rules, &m.urls)
+                        {
+                            metrics::incr("daemon.notifications");
+                            self.settings.notify.send(&n);
+                        }
+                    }
+                    log::info!(
+                        "stories: {} articles embedded, {} tagged, {} groups, {} written",
+                        r.embedded,
+                        r.tagged,
+                        r.groups,
+                        r.written.len()
+                    );
+                }
+                Err(e) => {
+                    metrics::incr("daemon.stories_errors");
+                    log::warn!("stories: {e}");
+                }
+            }
+        }
     }
 
     /// Reads the feeds as they fall due, each on its own schedule.
@@ -587,7 +653,8 @@ impl Daemon {
             f.interval
         );
         metrics::add("daemon.feed_articles_new", new);
-        if let Some(n) = self.settings.notify.notice(&f.url, &f.site, &hits) {
+        if self.settings.stories.is_some() {
+        } else if let Some(n) = self.settings.notify.notice(&f.url, &f.site, &hits) {
             metrics::incr("daemon.notifications");
             self.settings.notify.send(&n);
         }
@@ -737,7 +804,10 @@ impl Daemon {
                 .record_crawl_matches(&site, r.hits.len() as u64);
         }
         let notify = &self.settings.notify;
-        if let Some(n) = notify.notice(url, &site, &r.hits) {
+        // With stories on, users are notified of matching stories; matching
+        // articles still teach the crawler (above).
+        if self.settings.stories.is_some() {
+        } else if let Some(n) = notify.notice(url, &site, &r.hits) {
             metrics::incr("daemon.notifications");
             notify.send(&n);
         }
@@ -1288,6 +1358,7 @@ impl Daemon {
             site: some(r.site),
             kind: some(r.kind),
             review_status: some(r.review_status),
+            entity: some(r.entity),
             limit: Some(if r.limit == 0 {
                 50
             } else {

@@ -20,7 +20,7 @@ use sea_orm::{
     Order, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Schema, Set,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::Article;
 use crate::classifier::PageKind;
@@ -212,10 +212,519 @@ pub mod feed {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// A story: one AI-written article that sums up a group of stored articles
+/// about the same thing, with its sources in [`story_article`].
+pub mod story {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
+    #[sea_orm(table_name = "stories")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        /// Names the group: the id of its first source article, so a story
+        /// is updated, not repeated, when articles join the group.
+        #[sea_orm(unique, indexed)]
+        pub key: String,
+        pub title: String,
+        /// The AI-written text, with numbered citations (\[1\], \[2\]...) of
+        /// its sources in their order in [`super::story_article`].
+        pub summary: String,
+        /// The model that wrote it; every story is AI-generated.
+        pub model: String,
+        pub created_at: ChronoDateTimeUtc,
+        pub updated_at: ChronoDateTimeUtc,
+        /// Sources cited in its text (at most [`crate::stories::MAX_SOURCES`]).
+        pub sources: i64,
+        /// The group's articles when its text was written: the text is
+        /// rewritten once the group has grown enough.
+        pub written_articles: i64,
+        // Metrics, updated as articles join the group; their history is in
+        // [`super::story_metric`].
+        /// All the articles of its group.
+        pub articles: i64,
+        /// Distinct sites among them.
+        pub sites: i64,
+        /// When its first and newest articles were fetched.
+        pub first_seen: Option<ChronoDateTimeUtc>,
+        #[sea_orm(indexed)]
+        pub last_seen: Option<ChronoDateTimeUtc>,
+        /// Articles per hour over the last 6 hours: how fast it grows.
+        pub velocity: f64,
+        /// Mean similarity of its articles to their centre (0 to 1): how
+        /// closely they are about the same thing.
+        pub cohesion: f64,
+        /// The watch rules (`[watch]`) the story matches, one per line;
+        /// empty when none.
+        pub matches: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// The source articles of a story, in citation order.
+pub mod story_article {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
+    #[sea_orm(table_name = "story_articles")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        #[sea_orm(indexed)]
+        pub story_id: i64,
+        #[sea_orm(indexed)]
+        pub article_id: i64,
+        /// Its number in the story's citations, from 1; 0 for articles of
+        /// the group the text does not cite.
+        pub position: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// A backfill job: a site's articles of past dates, with the URLs found and
+/// how far it got, so it resumes where it stopped.
+pub mod backfill {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
+    #[sea_orm(table_name = "backfills")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        /// The site's home page.
+        pub site: String,
+        /// Articles published from this time, and before `to_date`.
+        pub from_date: ChronoDateTimeUtc,
+        pub to_date: ChronoDateTimeUtc,
+        /// Also look in the Wayback Machine's index.
+        pub wayback: bool,
+        /// [`crate::backfill::status`].
+        pub status: String,
+        /// URLs found, and how many of them were handled.
+        pub found: i64,
+        pub done: i64,
+        pub saved: i64,
+        /// Stored already.
+        pub skipped: i64,
+        /// Not downloaded, or not an article.
+        pub failed: i64,
+        /// The URLs found, as a JSON list.
+        #[serde(skip)]
+        pub queue: String,
+        pub created_at: ChronoDateTimeUtc,
+        pub updated_at: ChronoDateTimeUtc,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// A story's metrics over time: a row each time they change.
+pub mod story_metric {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
+    #[sea_orm(table_name = "story_metrics")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        #[sea_orm(indexed)]
+        pub story_id: i64,
+        pub at: ChronoDateTimeUtc,
+        pub articles: i64,
+        pub sites: i64,
+        pub velocity: f64,
+        pub cohesion: f64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// An article's embedding: a vector of its title and lead, for finding
+/// articles about the same thing and ranking links like past ones.
+pub mod article_vector {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "article_vectors")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub article_id: i64,
+        pub model: String,
+        pub dim: i64,
+        /// `dim` f32s, little-endian.
+        pub vector: Vec<u8>,
+        pub created_at: ChronoDateTimeUtc,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// An IPTC Media Topic, with its vector once embedded.
+pub mod topic {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
+    #[sea_orm(table_name = "topics")]
+    pub struct Model {
+        /// The IPTC code, such as `16000000` (conflict, war and peace).
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub code: String,
+        /// The broader topic's code; empty at the top level.
+        #[sea_orm(indexed)]
+        pub parent: String,
+        pub label: String,
+        pub definition: String,
+        /// 1 for the 17 top-level topics.
+        pub level: i64,
+        /// The embedding model of `vector`; empty until embedded.
+        pub model: String,
+        #[serde(skip)]
+        pub vector: Vec<u8>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// An article's IPTC topics.
+pub mod article_topic {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
+    #[sea_orm(table_name = "article_topics")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        #[sea_orm(indexed)]
+        pub article_id: i64,
+        #[sea_orm(indexed)]
+        pub code: String,
+        /// How well it fits, 0 to 1.
+        pub score: f64,
+        /// What tagged it: `vector` (similarity to the topic) or `llm`.
+        pub source: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// A named entity: a person, organization, place or other, once per type
+/// and key. The schema is shared with the Go port of newspaper.
+pub mod entity {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
+    #[sea_orm(table_name = "entities")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        /// [`crate::db::entity_type`]: PERSON, ORG, LOCATION or MISC.
+        #[sea_orm(column_name = "type")]
+        #[serde(rename = "type")]
+        pub entity_type: String,
+        /// [`crate::db::entity_key`] of the name; unique with the type.
+        #[sea_orm(indexed)]
+        pub key: String,
+        /// The name as shown, e.g. "John Thune".
+        pub name: String,
+        /// Role or position, e.g. "Senate majority leader"; "" if unknown.
+        pub title: String,
+        /// One line about it; "" if unknown.
+        pub description: String,
+        /// Other names it goes by: a JSON array, e.g. ["Thune","Sen. Thune"].
+        pub aliases: String,
+        /// Anything else: a JSON object, e.g. {"wikidata":"Q1340034"}.
+        pub meta: String,
+        /// Articles that name it, and its mentions over them.
+        pub articles: i64,
+        pub mentions: i64,
+        /// RFC 3339 UTC with seconds, e.g. "2026-12-16T05:40:12Z".
+        pub first_seen: String,
+        pub last_seen: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// Which entities an article names, and how often.
+pub mod article_entity {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
+    #[sea_orm(table_name = "article_entities")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub article_id: i64,
+        #[sea_orm(primary_key, auto_increment = false, indexed)]
+        pub entity_id: i64,
+        pub mentions: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// Types of named entities.
+pub mod entity_type {
+    pub const PERSON: &str = "PERSON";
+    pub const ORG: &str = "ORG";
+    pub const LOCATION: &str = "LOCATION";
+    pub const MISC: &str = "MISC";
+    pub const ALL: &[&str] = &[PERSON, ORG, LOCATION, MISC];
+
+    /// The type a name stands for, case ignored: also "organization",
+    /// "place", "GPE"...
+    pub fn parse(s: &str) -> Option<&'static str> {
+        Some(match s.trim().to_ascii_uppercase().as_str() {
+            "PERSON" | "PER" | "PEOPLE" => PERSON,
+            "ORG" | "ORGANIZATION" | "ORGANISATION" | "COMPANY" => ORG,
+            "LOCATION" | "LOC" | "PLACE" | "GPE" | "COUNTRY" | "CITY" => LOCATION,
+            "MISC" | "OTHER" | "EVENT" => MISC,
+            _ => return None,
+        })
+    }
+}
+
+/// An entity's key: the name lower-cased, without dots, every other run of
+/// punctuation or spaces one space ("U.S." is "us", "Jean-Luc Picard" is
+/// "jean luc picard"). Aliases are compared the same way.
+pub fn entity_key(name: &str) -> String {
+    let mut n = String::new();
+    for w in name
+        .to_lowercase()
+        .replace('.', "")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        if !n.is_empty() {
+            n.push(' ');
+        }
+        n.push_str(w);
+    }
+    n
+}
+
+/// A name as stored, or `None` for one to drop: leading sentence words
+/// ("But", "And", "The"...) and a possessive 's are stripped; placeholders
+/// (NIL), names without a capital and lone MISC words are dropped.
+pub fn clean_entity_name(entity_type: &str, name: &str) -> Option<String> {
+    const LEADING: &[&str] = &[
+        "But",
+        "And",
+        "The",
+        "A",
+        "An",
+        "So",
+        "Or",
+        "Yet",
+        "Then",
+        "When",
+        "While",
+        "If",
+        "As",
+        "In",
+        "On",
+        "At",
+        "For",
+        "With",
+        "By",
+        "From",
+        "After",
+        "Before",
+        "Meanwhile",
+    ];
+    let mut n = name
+        .trim()
+        .trim_matches(|c: char| c == '"' || c == '\'')
+        .trim();
+    for w in LEADING {
+        if let Some(rest) = n.strip_prefix(w).and_then(|r| r.strip_prefix(' ')) {
+            n = rest.trim_start();
+            break;
+        }
+    }
+    let n = n
+        .strip_suffix("'s")
+        .or_else(|| n.strip_suffix("\u{2019}s"))
+        .unwrap_or(n)
+        .trim();
+    if n.is_empty()
+        || n.eq_ignore_ascii_case("nil")
+        || !n.chars().any(char::is_uppercase)
+        || (entity_type == entity_type::MISC && !n.contains(char::is_whitespace))
+    {
+        return None;
+    }
+    Some(n.to_string())
+}
+
+/// Now in the stored form: RFC 3339 UTC with seconds.
+fn stamp() -> String {
+    Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// Sets the entities' article and mention counts from their links.
+async fn recount_entities(
+    db: &sea_orm::DatabaseConnection,
+    ids: &[i64],
+) -> std::result::Result<(), sea_orm::DbErr> {
+    let ids: std::collections::BTreeSet<i64> = ids.iter().copied().collect();
+    for id in ids {
+        let links = article_entity::Entity::find()
+            .filter(article_entity::Column::EntityId.eq(id))
+            .all(db)
+            .await?;
+        entity::Entity::update_many()
+            .col_expr(
+                entity::Column::Articles,
+                sea_orm::sea_query::Expr::value(links.len() as i64),
+            )
+            .col_expr(
+                entity::Column::Mentions,
+                sea_orm::sea_query::Expr::value(links.iter().map(|l| l.mentions).sum::<i64>()),
+            )
+            .filter(entity::Column::Id.eq(id))
+            .exec(db)
+            .await?;
+    }
+    Ok(())
+}
+
+/// An entity as tools show it, with its aliases and meta as JSON.
+pub fn entity_json(e: &Entity) -> Value {
+    json!({
+        "id": e.id, "type": e.entity_type, "name": e.name, "title": e.title,
+        "description": e.description,
+        "aliases": serde_json::from_str::<Value>(&e.aliases).unwrap_or(json!([])),
+        "meta": serde_json::from_str::<Value>(&e.meta).unwrap_or(json!({})),
+        "articles": e.articles, "mentions": e.mentions,
+        "first_seen": e.first_seen, "last_seen": e.last_seen,
+    })
+}
+
+/// Adds new aliases: not the name, and not one it has (by key).
+fn merge_aliases(aliases: &mut Vec<String>, name: &str, new: &[String]) {
+    let mut seen: std::collections::BTreeSet<String> = aliases
+        .iter()
+        .map(|a| entity_key(a))
+        .chain([entity_key(name)])
+        .collect();
+    for a in new {
+        let a = a.trim();
+        if !entity_key(a).is_empty() && seen.insert(entity_key(a)) {
+            aliases.push(a.to_string());
+        }
+    }
+}
+
+/// Adds the keys of `new` (an object) to `meta`; true if any changed.
+fn merge_meta(meta: &mut Value, new: &Value) -> bool {
+    let (Some(m), Some(n)) = (meta.as_object_mut(), new.as_object()) else {
+        return false;
+    };
+    let mut changed = false;
+    for (k, v) in n {
+        if m.get(k) != Some(v) {
+            m.insert(k.clone(), v.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// An entity an article names, for [`Store::set_article_entities`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NamedEntity {
+    /// [`entity_type`], or a name [`entity_type::parse`] knows; others are
+    /// MISC.
+    #[serde(rename = "type")]
+    pub entity_type: String,
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    pub aliases: Vec<String>,
+    /// A JSON object, merged into the entity's.
+    pub meta: Value,
+    /// Times the article names it (at least 1).
+    pub mentions: i64,
+}
+
+/// A story's IPTC topics: its five best, from a vector of its own text.
+pub mod story_topic {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
+    #[sea_orm(table_name = "story_topics")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        #[sea_orm(indexed)]
+        pub story_id: i64,
+        #[sea_orm(indexed)]
+        pub code: String,
+        pub score: f64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// f32s as little-endian bytes, as vectors are stored.
+pub fn vector_bytes(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+/// The f32s of stored vector bytes.
+pub fn vector_from_bytes(b: &[u8]) -> Vec<f32> {
+    b.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect()
+}
+
 pub use article::Model as StoredArticle;
+pub use article_entity::Model as ArticleEntity;
+pub use article_topic::Model as ArticleTopic;
+pub use backfill::Model as Backfill;
 pub use crawl_run::Model as CrawlRun;
+pub use entity::Model as Entity;
 pub use feed::Model as Feed;
 pub use revision::Model as Revision;
+pub use story::Model as Story;
+pub use story_metric::Model as StoryMetric;
+pub use story_topic::Model as StoryTopic;
+pub use topic::Model as Topic;
 
 /// What to look for in [`Store::search`]. Empty fields match everything.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -229,6 +738,11 @@ pub struct Query {
     pub kind: Option<String>,
     #[serde(default)]
     pub review_status: Option<String>,
+    /// Articles naming this entity, by name ("Jane Doe", "U.S.") or kind
+    /// and name ("PERSON:Jane Doe"); case, dots and punctuation do not
+    /// matter.
+    #[serde(default)]
+    pub entity: Option<String>,
     #[serde(default)]
     pub limit: Option<u64>,
     #[serde(default)]
@@ -245,6 +759,30 @@ pub struct NewCrawlRun {
     pub new_articles: i64,
     pub errors: i64,
     pub metrics: Value,
+}
+
+/// A story to keep, for [`Store::save_story`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NewStory {
+    pub key: String,
+    pub title: String,
+    pub summary: String,
+    pub model: String,
+    /// The watch rules it matches.
+    pub matches: Vec<String>,
+    /// The group's articles when the text was written.
+    pub articles: i64,
+}
+
+/// A story's metrics, for [`Store::update_story_metrics`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StoryMetrics {
+    pub articles: i64,
+    pub sites: i64,
+    pub first_seen: Option<chrono::DateTime<Utc>>,
+    pub last_seen: Option<chrono::DateTime<Utc>>,
+    pub velocity: f64,
+    pub cohesion: f64,
 }
 
 /// A feed to keep, for [`Store::add_feed`].
@@ -355,6 +893,78 @@ pub trait Store: Send + Sync {
     fn update_feed(&self, f: &Feed) -> Result<()>;
     /// Stops reading a feed; true if it was kept.
     fn disable_feed(&self, url: &str) -> Result<bool>;
+    /// Stores an article's vector, replacing one it had.
+    fn save_vector(&self, article_id: i64, model: &str, v: &[f32]) -> Result<()>;
+    /// Stored articles fetched since the time that have a vector of the
+    /// model, with it, newest first.
+    fn vectors_since(
+        &self,
+        since: chrono::DateTime<chrono::Utc>,
+        model: &str,
+        limit: u64,
+    ) -> Result<Vec<(StoredArticle, Vec<f32>)>>;
+    /// Stored articles with no vector of the model yet, newest first.
+    fn without_vector(&self, model: &str, limit: u64) -> Result<Vec<StoredArticle>>;
+    /// Inserts or updates the story (by key) with its sources in citation
+    /// order, and returns its id.
+    fn save_story(&self, s: &NewStory, sources: &[i64]) -> Result<i64>;
+    /// The story of a group, by its key.
+    fn story_by_key(&self, key: &str) -> Result<Option<Story>>;
+    /// The story most of these articles belong to, if any does.
+    fn story_of_articles(&self, ids: &[i64]) -> Result<Option<Story>>;
+    /// Sets the story's group (its cited sources stay cited) and metrics,
+    /// and keeps a [`StoryMetric`] row when they changed. Returns whether
+    /// they did.
+    fn update_story_metrics(&self, id: i64, members: &[i64], m: &StoryMetrics) -> Result<bool>;
+    /// The story's metrics over time, the oldest first.
+    fn story_metrics(&self, id: i64) -> Result<Vec<StoryMetric>>;
+    /// Replaces the entities the article names with these, adding those not
+    /// known yet, and updates every touched entity's counts.
+    fn set_article_entities(&self, article_id: i64, entities: &[NamedEntity]) -> Result<()>;
+    /// The article's entities, with how often it names each.
+    fn article_entities(&self, article_id: i64) -> Result<Vec<(Entity, i64)>>;
+    /// Entities (of one type) named by the most articles.
+    fn top_entities(&self, entity_type: Option<&str>, limit: u64) -> Result<Vec<Entity>>;
+    /// Entities a query names: "John Thune" or "PERSON:John Thune", by key
+    /// or alias, case ignored.
+    fn find_entities(&self, query: &str) -> Result<Vec<Entity>>;
+    /// Ids of the articles naming the entity, the newest first.
+    fn entity_articles(&self, entity_id: i64, limit: u64) -> Result<Vec<i64>>;
+    /// A new backfill job of the site's articles from `from` to `to`.
+    fn create_backfill(
+        &self,
+        site: &str,
+        from: chrono::DateTime<Utc>,
+        to: chrono::DateTime<Utc>,
+        wayback: bool,
+    ) -> Result<Backfill>;
+    /// Saves a job's progress.
+    fn update_backfill(&self, job: &Backfill) -> Result<Backfill>;
+    fn backfill(&self, id: i64) -> Result<Option<Backfill>>;
+    /// Jobs, the newest first.
+    fn backfills(&self, limit: u64) -> Result<Vec<Backfill>>;
+    /// Stories, the newest first.
+    fn stories(&self, limit: u64) -> Result<Vec<Story>>;
+    /// Inserts or updates topics (by code).
+    fn save_topics(&self, topics: &[Topic]) -> Result<()>;
+    fn topics(&self) -> Result<Vec<Topic>>;
+    /// Replaces the article's topics from `source` with these.
+    fn set_article_topics(
+        &self,
+        article_id: i64,
+        topics: &[(String, f64)],
+        source: &str,
+    ) -> Result<()>;
+    /// The article's topics, the best first.
+    fn article_topics(&self, article_id: i64) -> Result<Vec<ArticleTopic>>;
+    /// Replaces the story's topics with these.
+    fn set_story_topics(&self, story_id: i64, topics: &[(String, f64)]) -> Result<()>;
+    /// The story's topics, the best first.
+    fn story_topics(&self, story_id: i64) -> Result<Vec<StoryTopic>>;
+    /// Articles with a vector of the model but no topics, newest first.
+    fn untagged(&self, model: &str, limit: u64) -> Result<Vec<(StoredArticle, Vec<f32>)>>;
+    /// A story and its cited sources in citation order.
+    fn story(&self, id: i64) -> Result<Option<(Story, Vec<StoredArticle>)>>;
     fn stats(&self) -> Result<Stats>;
     /// The page HTML stored with the article.
     fn html(&self, id: i64) -> Result<Option<String>> {
@@ -500,6 +1110,21 @@ impl SqliteStore {
             table!(feedback::Entity);
             table!(crawl_run::Entity);
             table!(feed::Entity);
+            table!(story::Entity);
+            table!(story_article::Entity);
+            table!(article_vector::Entity);
+            table!(topic::Entity);
+            table!(article_topic::Entity);
+            table!(story_topic::Entity);
+            table!(story_metric::Entity);
+            table!(backfill::Entity);
+            table!(entity::Entity);
+            table!(article_entity::Entity);
+            // UNIQUE(type, key), as in the Go port's schema.
+            db.execute_unprepared(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_entities_type_key ON entities(type, key)",
+            )
+            .await?;
             Ok::<_, sea_orm::DbErr>(db)
         })?;
         Ok(SqliteStore { db, rt })
@@ -626,6 +1251,18 @@ impl Store for SqliteStore {
             match existing {
                 Some(e) => {
                     m.id = Set(e.id);
+                    // A new title or lead makes the article's vector (and
+                    // the topics from it) stale: it is embedded again.
+                    if !reviewed && (e.title != a.title || e.description != a.meta_description) {
+                        article_vector::Entity::delete_by_id(e.id)
+                            .exec(&self.db)
+                            .await?;
+                        article_topic::Entity::delete_many()
+                            .filter(article_topic::Column::ArticleId.eq(e.id))
+                            .filter(article_topic::Column::Source.eq("vector"))
+                            .exec(&self.db)
+                            .await?;
+                    }
                     m.update(&self.db).await.map(|r| r.id)
                 }
                 None => {
@@ -673,6 +1310,18 @@ impl Store for SqliteStore {
         if let Some(r) = &q.review_status {
             s = s.filter(article::Column::ReviewStatus.eq(r.as_str()));
         }
+        if let Some(name) = q.entity.as_deref().filter(|n| !n.trim().is_empty()) {
+            let ids: Vec<i64> = self.find_entities(name)?.iter().map(|e| e.id).collect();
+            s = s.filter(
+                article::Column::Id.in_subquery(
+                    sea_orm::sea_query::Query::select()
+                        .column(article_entity::Column::ArticleId)
+                        .from(article_entity::Entity)
+                        .and_where(article_entity::Column::EntityId.is_in(ids))
+                        .to_owned(),
+                ),
+            );
+        }
         let s = s
             .order_by_desc(article::Column::PublishDate)
             .order_by_desc(article::Column::Id)
@@ -688,6 +1337,29 @@ impl Store for SqliteStore {
                     .filter(revision::Column::ArticleId.eq(id))
                     .exec(&self.db)
                     .await?;
+                article_vector::Entity::delete_by_id(id)
+                    .exec(&self.db)
+                    .await?;
+                article_topic::Entity::delete_many()
+                    .filter(article_topic::Column::ArticleId.eq(id))
+                    .exec(&self.db)
+                    .await?;
+                story_article::Entity::delete_many()
+                    .filter(story_article::Column::ArticleId.eq(id))
+                    .exec(&self.db)
+                    .await?;
+                let named: Vec<i64> = article_entity::Entity::find()
+                    .filter(article_entity::Column::ArticleId.eq(id))
+                    .all(&self.db)
+                    .await?
+                    .iter()
+                    .map(|l| l.entity_id)
+                    .collect();
+                article_entity::Entity::delete_many()
+                    .filter(article_entity::Column::ArticleId.eq(id))
+                    .exec(&self.db)
+                    .await?;
+                recount_entities(&self.db, &named).await?;
                 article::Entity::delete_by_id(id).exec(&self.db).await
             })?
             .rows_affected
@@ -874,6 +1546,608 @@ impl Store for SqliteStore {
         })?)
     }
 
+    fn save_vector(&self, article_id: i64, model: &str, v: &[f32]) -> Result<()> {
+        let m = article_vector::ActiveModel {
+            article_id: Set(article_id),
+            model: Set(model.to_string()),
+            dim: Set(v.len() as i64),
+            vector: Set(vector_bytes(v)),
+            created_at: Set(Utc::now()),
+        };
+        self.block(async {
+            article_vector::Entity::delete_by_id(article_id)
+                .exec(&self.db)
+                .await?;
+            m.insert(&self.db).await
+        })?;
+        Ok(())
+    }
+
+    fn vectors_since(
+        &self,
+        since: chrono::DateTime<Utc>,
+        model: &str,
+        limit: u64,
+    ) -> Result<Vec<(StoredArticle, Vec<f32>)>> {
+        Ok(self.block(async {
+            // Only pages that are articles make stories: not listings,
+            // error pages or those a review rejected.
+            let arts = article::Entity::find()
+                .filter(article::Column::FetchedAt.gte(since))
+                .filter(article::Column::Kind.eq(kind_name(crate::classifier::PageKind::Article)))
+                .filter(article::Column::ReviewStatus.ne(status::REJECTED))
+                .filter(
+                    article::Column::Id.in_subquery(
+                        sea_orm::sea_query::Query::select()
+                            .column(article_vector::Column::ArticleId)
+                            .from(article_vector::Entity)
+                            .and_where(article_vector::Column::Model.eq(model))
+                            .to_owned(),
+                    ),
+                )
+                .order_by_desc(article::Column::FetchedAt)
+                .limit(limit)
+                .all(&self.db)
+                .await?;
+            let ids: Vec<i64> = arts.iter().map(|a| a.id).collect();
+            let vecs: std::collections::HashMap<i64, Vec<f32>> = article_vector::Entity::find()
+                .filter(article_vector::Column::ArticleId.is_in(ids))
+                .all(&self.db)
+                .await?
+                .into_iter()
+                .map(|v| (v.article_id, vector_from_bytes(&v.vector)))
+                .collect();
+            Ok::<_, sea_orm::DbErr>(
+                arts.into_iter()
+                    .filter_map(|a| vecs.get(&a.id).cloned().map(|v| (a, v)))
+                    .collect(),
+            )
+        })?)
+    }
+
+    fn without_vector(&self, model: &str, limit: u64) -> Result<Vec<StoredArticle>> {
+        Ok(self.block(
+            article::Entity::find()
+                .filter(
+                    article::Column::Id.not_in_subquery(
+                        sea_orm::sea_query::Query::select()
+                            .column(article_vector::Column::ArticleId)
+                            .from(article_vector::Entity)
+                            .and_where(article_vector::Column::Model.eq(model))
+                            .to_owned(),
+                    ),
+                )
+                .order_by_desc(article::Column::FetchedAt)
+                .limit(limit)
+                .all(&self.db),
+        )?)
+    }
+
+    fn save_story(&self, s: &NewStory, sources: &[i64]) -> Result<i64> {
+        Ok(self.block(async {
+            let now = Utc::now();
+            let old = story::Entity::find()
+                .filter(story::Column::Key.eq(&s.key))
+                .one(&self.db)
+                .await?;
+            let mut a = match &old {
+                Some(m) => story::ActiveModel::from(m.clone()),
+                None => story::ActiveModel {
+                    key: Set(s.key.clone()),
+                    created_at: Set(now),
+                    ..Default::default()
+                },
+            };
+            a.title = Set(s.title.clone());
+            a.summary = Set(s.summary.clone());
+            a.model = Set(s.model.clone());
+            a.updated_at = Set(now);
+            a.sources = Set(sources.len() as i64);
+            a.written_articles = Set(s.articles);
+            a.matches = Set(s.matches.join("\n"));
+            if old.is_none() {
+                a.articles = Set(0);
+                a.sites = Set(0);
+                a.first_seen = Set(None);
+                a.last_seen = Set(None);
+                a.velocity = Set(0.0);
+                a.cohesion = Set(0.0);
+            }
+            let m = match old {
+                Some(_) => a.update(&self.db).await?,
+                None => a.insert(&self.db).await?,
+            };
+            story_article::Entity::delete_many()
+                .filter(story_article::Column::StoryId.eq(m.id))
+                .exec(&self.db)
+                .await?;
+            for (i, id) in sources.iter().enumerate() {
+                story_article::ActiveModel {
+                    story_id: Set(m.id),
+                    article_id: Set(*id),
+                    position: Set(i as i64 + 1),
+                    ..Default::default()
+                }
+                .insert(&self.db)
+                .await?;
+            }
+            Ok::<_, sea_orm::DbErr>(m.id)
+        })?)
+    }
+
+    fn story_by_key(&self, key: &str) -> Result<Option<Story>> {
+        Ok(self.block(
+            story::Entity::find()
+                .filter(story::Column::Key.eq(key))
+                .one(&self.db),
+        )?)
+    }
+
+    fn story_of_articles(&self, ids: &[i64]) -> Result<Option<Story>> {
+        Ok(self.block(async {
+            let mut n: std::collections::BTreeMap<i64, usize> = Default::default();
+            for r in story_article::Entity::find()
+                .filter(story_article::Column::ArticleId.is_in(ids.iter().copied()))
+                .all(&self.db)
+                .await?
+            {
+                *n.entry(r.story_id).or_default() += 1;
+            }
+            let Some((id, _)) = n.into_iter().max_by_key(|&(id, c)| (c, id)) else {
+                return Ok::<_, sea_orm::DbErr>(None);
+            };
+            story::Entity::find_by_id(id).one(&self.db).await
+        })?)
+    }
+
+    fn update_story_metrics(&self, id: i64, members: &[i64], m: &StoryMetrics) -> Result<bool> {
+        Ok(self.block(async {
+            let Some(st) = story::Entity::find_by_id(id).one(&self.db).await? else {
+                return Ok::<_, sea_orm::DbErr>(false);
+            };
+            let cited: std::collections::BTreeSet<i64> = story_article::Entity::find()
+                .filter(story_article::Column::StoryId.eq(id))
+                .filter(story_article::Column::Position.gt(0))
+                .all(&self.db)
+                .await?
+                .into_iter()
+                .map(|r| r.article_id)
+                .collect();
+            story_article::Entity::delete_many()
+                .filter(story_article::Column::StoryId.eq(id))
+                .filter(story_article::Column::Position.eq(0))
+                .exec(&self.db)
+                .await?;
+            for a in members.iter().filter(|a| !cited.contains(a)) {
+                story_article::ActiveModel {
+                    story_id: Set(id),
+                    article_id: Set(*a),
+                    position: Set(0),
+                    ..Default::default()
+                }
+                .insert(&self.db)
+                .await?;
+            }
+            let round = |x: f64| (x * 1000.0).round() / 1000.0;
+            let changed = st.articles != m.articles
+                || st.sites != m.sites
+                || round(st.velocity) != round(m.velocity)
+                || round(st.cohesion) != round(m.cohesion);
+            if !changed {
+                return Ok(false);
+            }
+            let mut a = story::ActiveModel::from(st);
+            a.articles = Set(m.articles);
+            a.sites = Set(m.sites);
+            a.first_seen = Set(m.first_seen);
+            a.last_seen = Set(m.last_seen);
+            a.velocity = Set(m.velocity);
+            a.cohesion = Set(m.cohesion);
+            a.update(&self.db).await?;
+            story_metric::ActiveModel {
+                story_id: Set(id),
+                at: Set(Utc::now()),
+                articles: Set(m.articles),
+                sites: Set(m.sites),
+                velocity: Set(m.velocity),
+                cohesion: Set(m.cohesion),
+                ..Default::default()
+            }
+            .insert(&self.db)
+            .await?;
+            Ok(true)
+        })?)
+    }
+
+    fn set_article_entities(&self, article_id: i64, entities: &[NamedEntity]) -> Result<()> {
+        self.block(async {
+            let mut touched: Vec<i64> = article_entity::Entity::find()
+                .filter(article_entity::Column::ArticleId.eq(article_id))
+                .all(&self.db)
+                .await?
+                .iter()
+                .map(|l| l.entity_id)
+                .collect();
+            article_entity::Entity::delete_many()
+                .filter(article_entity::Column::ArticleId.eq(article_id))
+                .exec(&self.db)
+                .await?;
+            // Mentions per entity, a name given twice counted once more.
+            let mut links: std::collections::BTreeMap<i64, i64> = Default::default();
+            for e in entities {
+                let t = entity_type::parse(&e.entity_type).unwrap_or(entity_type::MISC);
+                let Some(name) = clean_entity_name(t, &e.name) else {
+                    continue;
+                };
+                let key = entity_key(&name);
+                let now = stamp();
+                let old = entity::Entity::find()
+                    .filter(entity::Column::EntityType.eq(t))
+                    .filter(entity::Column::Key.eq(&key))
+                    .one(&self.db)
+                    .await?;
+                let id = match old {
+                    Some(m) => {
+                        // What is new about it is added: aliases, a title or
+                        // description it lacked, meta keys.
+                        let mut aliases: Vec<String> =
+                            serde_json::from_str(&m.aliases).unwrap_or_default();
+                        merge_aliases(&mut aliases, &m.name, &e.aliases);
+                        let mut meta: Value = serde_json::from_str(&m.meta).unwrap_or(json!({}));
+                        merge_meta(&mut meta, &e.meta);
+                        let id = m.id;
+                        let mut a = entity::ActiveModel::from(m.clone());
+                        a.aliases = Set(json!(aliases).to_string());
+                        a.meta = Set(meta.to_string());
+                        if m.title.is_empty() && !e.title.trim().is_empty() {
+                            a.title = Set(e.title.trim().to_string());
+                        }
+                        if m.description.is_empty() && !e.description.trim().is_empty() {
+                            a.description = Set(e.description.trim().to_string());
+                        }
+                        a.last_seen = Set(now);
+                        a.update(&self.db).await?;
+                        id
+                    }
+                    None => {
+                        let mut aliases = Vec::new();
+                        merge_aliases(&mut aliases, &name, &e.aliases);
+                        let mut meta = json!({});
+                        merge_meta(&mut meta, &e.meta);
+                        entity::ActiveModel {
+                            entity_type: Set(t.to_string()),
+                            key: Set(key),
+                            name: Set(name),
+                            title: Set(e.title.trim().to_string()),
+                            description: Set(e.description.trim().to_string()),
+                            aliases: Set(json!(aliases).to_string()),
+                            meta: Set(meta.to_string()),
+                            articles: Set(0),
+                            mentions: Set(0),
+                            first_seen: Set(now.clone()),
+                            last_seen: Set(now),
+                            ..Default::default()
+                        }
+                        .insert(&self.db)
+                        .await?
+                        .id
+                    }
+                };
+                *links.entry(id).or_default() += Ord::max(e.mentions, 1);
+            }
+            for (&entity_id, &mentions) in &links {
+                article_entity::ActiveModel {
+                    article_id: Set(article_id),
+                    entity_id: Set(entity_id),
+                    mentions: Set(mentions),
+                }
+                .insert(&self.db)
+                .await?;
+                touched.push(entity_id);
+            }
+            recount_entities(&self.db, &touched).await
+        })?;
+        Ok(())
+    }
+
+    fn article_entities(&self, article_id: i64) -> Result<Vec<(Entity, i64)>> {
+        Ok(self.block(async {
+            let links = article_entity::Entity::find()
+                .filter(article_entity::Column::ArticleId.eq(article_id))
+                .all(&self.db)
+                .await?;
+            let mut out = Vec::new();
+            for l in links {
+                if let Some(e) = entity::Entity::find_by_id(l.entity_id)
+                    .one(&self.db)
+                    .await?
+                {
+                    out.push((e, l.mentions));
+                }
+            }
+            out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name.cmp(&b.0.name)));
+            Ok::<_, sea_orm::DbErr>(out)
+        })?)
+    }
+
+    fn top_entities(&self, entity_type: Option<&str>, limit: u64) -> Result<Vec<Entity>> {
+        let mut q = entity::Entity::find().filter(entity::Column::Articles.gt(0));
+        if let Some(t) = entity_type {
+            let t = entity_type::parse(t).ok_or_else(|| {
+                crate::Error::Config(format!(
+                    "unknown entity type {t}; one of PERSON, ORG, LOCATION, MISC"
+                ))
+            })?;
+            q = q.filter(entity::Column::EntityType.eq(t));
+        }
+        Ok(self.block(
+            q.order_by_desc(entity::Column::Articles)
+                .order_by_desc(entity::Column::Mentions)
+                .order_by_asc(entity::Column::Name)
+                .limit(limit)
+                .all(&self.db),
+        )?)
+    }
+
+    fn find_entities(&self, query: &str) -> Result<Vec<Entity>> {
+        let (t, name) = match query.split_once(':') {
+            Some((t, n)) if entity_type::parse(t).is_some() => (entity_type::parse(t), n),
+            _ => (None, query),
+        };
+        let key = entity_key(name);
+        if key.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The key, or an alias: aliases are found by a word of the key in
+        // SQL, then compared by key here.
+        let word = key
+            .split(' ')
+            .max_by_key(|w| w.len())
+            .unwrap_or(&key)
+            .to_string();
+        let mut q = entity::Entity::find().filter(
+            entity::Column::Key
+                .eq(&key)
+                .or(entity::Column::Aliases.like(format!("%{word}%"))),
+        );
+        if let Some(t) = t {
+            q = q.filter(entity::Column::EntityType.eq(t));
+        }
+        let rows = self.block(q.all(&self.db))?;
+        Ok(rows
+            .into_iter()
+            .filter(|e| {
+                e.key == key
+                    || serde_json::from_str::<Vec<String>>(&e.aliases)
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|a| entity_key(a) == key)
+            })
+            .collect())
+    }
+
+    fn entity_articles(&self, entity_id: i64, limit: u64) -> Result<Vec<i64>> {
+        Ok(self
+            .block(
+                article_entity::Entity::find()
+                    .filter(article_entity::Column::EntityId.eq(entity_id))
+                    .order_by_desc(article_entity::Column::ArticleId)
+                    .limit(limit)
+                    .all(&self.db),
+            )?
+            .into_iter()
+            .map(|l| l.article_id)
+            .collect())
+    }
+
+    fn create_backfill(
+        &self,
+        site: &str,
+        from: chrono::DateTime<Utc>,
+        to: chrono::DateTime<Utc>,
+        wayback: bool,
+    ) -> Result<Backfill> {
+        let now = Utc::now();
+        Ok(self.block(
+            backfill::ActiveModel {
+                site: Set(site.to_string()),
+                from_date: Set(from),
+                to_date: Set(to),
+                wayback: Set(wayback),
+                status: Set(crate::backfill::status::NEW.into()),
+                found: Set(0),
+                done: Set(0),
+                saved: Set(0),
+                skipped: Set(0),
+                failed: Set(0),
+                queue: Set(String::new()),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            }
+            .insert(&self.db),
+        )?)
+    }
+
+    fn update_backfill(&self, job: &Backfill) -> Result<Backfill> {
+        let mut a = backfill::ActiveModel::from(job.clone()).reset_all();
+        a.updated_at = Set(Utc::now());
+        Ok(self.block(a.update(&self.db))?)
+    }
+
+    fn backfill(&self, id: i64) -> Result<Option<Backfill>> {
+        Ok(self.block(backfill::Entity::find_by_id(id).one(&self.db))?)
+    }
+
+    fn backfills(&self, limit: u64) -> Result<Vec<Backfill>> {
+        Ok(self.block(
+            backfill::Entity::find()
+                .order_by_desc(backfill::Column::Id)
+                .limit(limit)
+                .all(&self.db),
+        )?)
+    }
+
+    fn story_metrics(&self, id: i64) -> Result<Vec<StoryMetric>> {
+        Ok(self.block(
+            story_metric::Entity::find()
+                .filter(story_metric::Column::StoryId.eq(id))
+                .order_by_asc(story_metric::Column::At)
+                .all(&self.db),
+        )?)
+    }
+
+    fn save_topics(&self, topics: &[Topic]) -> Result<()> {
+        self.block(async {
+            for t in topics {
+                topic::Entity::delete_by_id(t.code.clone())
+                    .exec(&self.db)
+                    .await?;
+                topic::ActiveModel::from(t.clone()).insert(&self.db).await?;
+            }
+            Ok::<_, sea_orm::DbErr>(())
+        })?;
+        Ok(())
+    }
+
+    fn topics(&self) -> Result<Vec<Topic>> {
+        Ok(self.block(
+            topic::Entity::find()
+                .order_by_asc(topic::Column::Code)
+                .all(&self.db),
+        )?)
+    }
+
+    fn set_article_topics(
+        &self,
+        article_id: i64,
+        topics: &[(String, f64)],
+        source: &str,
+    ) -> Result<()> {
+        self.block(async {
+            article_topic::Entity::delete_many()
+                .filter(article_topic::Column::ArticleId.eq(article_id))
+                .filter(article_topic::Column::Source.eq(source))
+                .exec(&self.db)
+                .await?;
+            for (code, score) in topics {
+                article_topic::ActiveModel {
+                    article_id: Set(article_id),
+                    code: Set(code.clone()),
+                    score: Set(*score),
+                    source: Set(source.to_string()),
+                    ..Default::default()
+                }
+                .insert(&self.db)
+                .await?;
+            }
+            Ok::<_, sea_orm::DbErr>(())
+        })?;
+        Ok(())
+    }
+
+    fn article_topics(&self, article_id: i64) -> Result<Vec<ArticleTopic>> {
+        Ok(self.block(
+            article_topic::Entity::find()
+                .filter(article_topic::Column::ArticleId.eq(article_id))
+                .filter(article_topic::Column::Code.ne(""))
+                .order_by_desc(article_topic::Column::Score)
+                .all(&self.db),
+        )?)
+    }
+
+    fn set_story_topics(&self, story_id: i64, topics: &[(String, f64)]) -> Result<()> {
+        self.block(async {
+            story_topic::Entity::delete_many()
+                .filter(story_topic::Column::StoryId.eq(story_id))
+                .exec(&self.db)
+                .await?;
+            for (code, score) in topics {
+                story_topic::ActiveModel {
+                    story_id: Set(story_id),
+                    code: Set(code.clone()),
+                    score: Set(*score),
+                    ..Default::default()
+                }
+                .insert(&self.db)
+                .await?;
+            }
+            Ok::<_, sea_orm::DbErr>(())
+        })?;
+        Ok(())
+    }
+
+    fn story_topics(&self, story_id: i64) -> Result<Vec<StoryTopic>> {
+        Ok(self.block(
+            story_topic::Entity::find()
+                .filter(story_topic::Column::StoryId.eq(story_id))
+                .order_by_desc(story_topic::Column::Score)
+                .all(&self.db),
+        )?)
+    }
+
+    fn untagged(&self, model: &str, limit: u64) -> Result<Vec<(StoredArticle, Vec<f32>)>> {
+        Ok(self.block(async {
+            let vecs = article_vector::Entity::find()
+                .filter(article_vector::Column::Model.eq(model))
+                .filter(
+                    article_vector::Column::ArticleId.not_in_subquery(
+                        sea_orm::sea_query::Query::select()
+                            .column(article_topic::Column::ArticleId)
+                            .from(article_topic::Entity)
+                            .to_owned(),
+                    ),
+                )
+                .order_by_desc(article_vector::Column::ArticleId)
+                .limit(limit)
+                .all(&self.db)
+                .await?;
+            let mut out = Vec::new();
+            for v in vecs {
+                if let Some(a) = article::Entity::find_by_id(v.article_id)
+                    .one(&self.db)
+                    .await?
+                {
+                    out.push((a, vector_from_bytes(&v.vector)));
+                }
+            }
+            Ok::<_, sea_orm::DbErr>(out)
+        })?)
+    }
+
+    fn stories(&self, limit: u64) -> Result<Vec<Story>> {
+        Ok(self.block(
+            story::Entity::find()
+                .order_by_desc(story::Column::UpdatedAt)
+                .limit(limit)
+                .all(&self.db),
+        )?)
+    }
+
+    fn story(&self, id: i64) -> Result<Option<(Story, Vec<StoredArticle>)>> {
+        Ok(self.block(async {
+            let Some(s) = story::Entity::find_by_id(id).one(&self.db).await? else {
+                return Ok::<_, sea_orm::DbErr>(None);
+            };
+            let links = story_article::Entity::find()
+                .filter(story_article::Column::StoryId.eq(id))
+                .filter(story_article::Column::Position.gt(0))
+                .order_by_asc(story_article::Column::Position)
+                .all(&self.db)
+                .await?;
+            let mut arts = Vec::new();
+            for l in links {
+                if let Some(a) = article::Entity::find_by_id(l.article_id)
+                    .one(&self.db)
+                    .await?
+                {
+                    arts.push(a);
+                }
+            }
+            Ok(Some((s, arts)))
+        })?)
+    }
+
     fn due_feeds(&self, now: i64, limit: u64) -> Result<Vec<Feed>> {
         Ok(self.block(
             feed::Entity::find()
@@ -969,6 +2243,177 @@ mod tests {
         <p>Thousands of homes lost power as the storm moved inland during the night, \
         while emergency crews worked to clear roads that had been blocked.</p>\
         </article></body></html>";
+
+    #[test]
+    fn named_entities_have_their_own_tables() {
+        let s = SqliteStore::memory().unwrap();
+        let id = s
+            .save(&parsed("https://example.com/2024/01/02/storm.html", HTML))
+            .unwrap();
+        let e = |t: &str, name: &str, mentions: i64| NamedEntity {
+            entity_type: t.into(),
+            name: name.into(),
+            mentions,
+            ..Default::default()
+        };
+        s.set_article_entities(
+            id,
+            &[
+                e("LOCATION", "U.S.", 2),
+                e("place", "US", 1),
+                e("LOCATION", "Paris", 1),
+                e("PERSON", "But Jane Doe's", 1),
+                e("PERSON", "NIL", 1),
+                e("PERSON", "someone", 1),
+                e("MISC", "Olympics", 1),
+                e("event", "World Cup", 1),
+            ],
+        )
+        .unwrap();
+        let got = s.article_entities(id).unwrap();
+        let names: Vec<(&str, &str, i64)> = got
+            .iter()
+            .map(|(e, n)| (e.entity_type.as_str(), e.name.as_str(), *n))
+            .collect();
+        // "U.S." and "US" are one entity named 3 times; names are cleaned;
+        // placeholders, lower-case names and lone MISC words are dropped.
+        assert_eq!(
+            names,
+            vec![
+                ("LOCATION", "U.S.", 3),
+                ("PERSON", "Jane Doe", 1),
+                ("LOCATION", "Paris", 1),
+                ("MISC", "World Cup", 1)
+            ],
+        );
+        let us = &got[0].0;
+        assert_eq!((us.key.as_str(), us.articles, us.mentions), ("us", 1, 3));
+        assert!(
+            us.first_seen.ends_with('Z') && us.first_seen.len() == 20,
+            "{}",
+            us.first_seen
+        );
+        // Users find articles by the entities they name.
+        let by = |q: &str| {
+            s.search(&Query {
+                entity: Some(q.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .len()
+        };
+        assert_eq!(by("paris"), 1);
+        assert_eq!(by("US"), 1);
+        assert_eq!(by("person:jane doe"), 1);
+        assert_eq!(by("LOCATION:Jane Doe"), 0);
+        assert_eq!(by("London"), 0);
+        // Seen again with more about it: aliases, title and meta are added,
+        // and aliases find it, compared by key.
+        let mut p = e("LOCATION", "Paris", 2);
+        p.aliases = vec!["Ville-Lumière".into(), "paris".into()];
+        p.title = "Capital of France".into();
+        p.meta = json!({"wikidata": "Q90"});
+        s.set_article_entities(id, &[p]).unwrap();
+        let got = s.article_entities(id).unwrap();
+        assert_eq!(got.len(), 1, "replaced");
+        let city = &got[0].0;
+        assert_eq!(
+            city.aliases, r#"["Ville-Lumière"]"#,
+            "the name itself is no alias"
+        );
+        assert_eq!(
+            (city.title.as_str(), city.meta.as_str()),
+            ("Capital of France", r#"{"wikidata":"Q90"}"#)
+        );
+        assert_eq!(by("ville lumière"), 1);
+        assert_eq!(entity_json(city)["type"], "LOCATION");
+        // The others lost their article.
+        assert!(s.top_entities(Some("person"), 10).unwrap().is_empty());
+        assert_eq!(s.entity_articles(city.id, 10).unwrap(), vec![id]);
+        assert!(s.delete(id).unwrap());
+        assert!(s.top_entities(None, 10).unwrap().is_empty());
+        assert_eq!(entity_key("  Jean-Luc   PICARD "), "jean luc picard");
+        assert_eq!(entity_key("U.S."), "us");
+    }
+
+    #[test]
+    fn stories_and_vectors_have_their_own_tables() {
+        let s = SqliteStore::memory().unwrap();
+        let a = s
+            .save(&parsed("https://example.com/2024/01/02/storm.html", HTML))
+            .unwrap();
+        let b = s
+            .save(&parsed(
+                "https://other.org/2024/01/02/storm-hits.html",
+                HTML,
+            ))
+            .unwrap();
+        let m = "nomic-embed-text";
+        assert_eq!(s.without_vector(m, 10).unwrap().len(), 2);
+        s.save_vector(a, m, &[0.5, -1.0, 2.0]).unwrap();
+        s.save_vector(a, m, &[1.0, 0.0, 0.0]).unwrap();
+        let left = s.without_vector(m, 10).unwrap();
+        assert_eq!(left.iter().map(|x| x.id).collect::<Vec<_>>(), vec![b]);
+        let since = Utc::now() - chrono::Duration::days(1);
+        let got = s.vectors_since(since, m, 10).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].0.id, got[0].1.clone()), (a, vec![1.0, 0.0, 0.0]));
+        assert!(
+            s.vectors_since(since, "other-model", 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        let story = NewStory {
+            key: a.to_string(),
+            title: "Storm hits the coast".into(),
+            summary: "A storm hit the coast [1][2].".into(),
+            model: "qwen3:4b".into(),
+            articles: 2,
+            ..Default::default()
+        };
+        let id = s.save_story(&story, &[a, b]).unwrap();
+        let again = NewStory {
+            summary: "Updated [1].".into(),
+            ..story.clone()
+        };
+        assert_eq!(s.save_story(&again, &[b]).unwrap(), id, "same key updates");
+        let (st, sources) = s.story(id).unwrap().unwrap();
+        assert_eq!((st.summary.as_str(), st.sources), ("Updated [1].", 1));
+        assert_eq!(sources.iter().map(|x| x.id).collect::<Vec<_>>(), vec![b]);
+        assert_eq!(s.stories(10).unwrap().len(), 1);
+        // Metrics follow the group; a row of history each time they change.
+        let m = StoryMetrics {
+            articles: 3,
+            sites: 2,
+            velocity: 0.5,
+            cohesion: 0.9,
+            ..Default::default()
+        };
+        assert!(s.update_story_metrics(id, &[a, b], &m).unwrap());
+        assert!(
+            !s.update_story_metrics(id, &[a, b], &m).unwrap(),
+            "unchanged"
+        );
+        let grown = StoryMetrics {
+            articles: 4,
+            ..m.clone()
+        };
+        assert!(s.update_story_metrics(id, &[a, b], &grown).unwrap());
+        let hist = s.story_metrics(id).unwrap();
+        assert_eq!(
+            hist.iter().map(|h| h.articles).collect::<Vec<_>>(),
+            vec![3, 4]
+        );
+        let st = s.story_by_key(&a.to_string()).unwrap().unwrap();
+        assert_eq!((st.articles, st.sites, st.sources), (4, 2, 1));
+        // The uncited member is in the group, not among the cited sources.
+        assert_eq!(s.story(id).unwrap().unwrap().1.len(), 1);
+        assert_eq!(
+            s.get(a).unwrap().unwrap().title,
+            s.get(b).unwrap().unwrap().title
+        );
+    }
 
     #[test]
     fn save_search_review() {

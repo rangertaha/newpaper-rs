@@ -148,10 +148,10 @@ pub fn meta_refresh_url(html: &str) -> Option<String> {
     let content = doc.attr(m, "content")?;
     let (_, part) = content.split_once(';')?;
     let part = part.trim();
-    if part.len() >= 4 && part[..4].eq_ignore_ascii_case("url=") {
-        Some(part[4..].replace(['"', '\''], ""))
-    } else {
-        None
+    // `get` and not `[..4]`: the value need not be ASCII.
+    match part.get(..4) {
+        Some(k) if k.eq_ignore_ascii_case("url=") => Some(part[4..].replace(['"', '\''], "")),
+        _ => None,
     }
 }
 
@@ -779,6 +779,8 @@ mod tests {
             Some("http://x.com/a")
         );
         assert!(meta_refresh_url("<p>x</p>").is_none());
+        // Not ASCII where "url=" would be: no panic.
+        assert!(meta_refresh_url(r#"<meta http-equiv="refresh" content="0;aé€b">"#).is_none());
     }
 
     #[test]
