@@ -72,6 +72,16 @@ impl Watch {
         self.keywords.is_empty() && self.patterns.is_empty()
     }
 
+    /// The keywords, in lower case.
+    pub fn keywords(&self) -> &[String] {
+        &self.keywords
+    }
+
+    /// The patterns as written.
+    pub fn patterns(&self) -> Vec<String> {
+        self.patterns.iter().map(|(p, _)| p.clone()).collect()
+    }
+
     /// The rules as matches name them: keywords as written in lower case,
     /// patterns between slashes.
     pub fn rules(&self) -> Vec<String> {

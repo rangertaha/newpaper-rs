@@ -104,6 +104,9 @@ const RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 #[derive(Debug, Clone)]
 pub struct Source {
     pub config: Config,
+    /// Download priorities of `articles`, in their order, for the URL
+    /// frontier; empty: the order of `articles`.
+    pub link_priority: Vec<i64>,
     pub url: String,
     pub domain: String,
     pub scheme: String,
@@ -171,6 +174,7 @@ impl Source {
             categories: Vec::new(),
             feeds: Vec::new(),
             articles: Vec::new(),
+            link_priority: Vec::new(),
             html: String::new(),
             doc: None,
             description: String::new(),
@@ -304,20 +308,49 @@ impl Source {
         self.fetch_all_with(urls, &self.config)
     }
 
+    /// [`Source::fetch_all`] at the given priorities, one per URL, for
+    /// the URL frontier when one runs.
+    fn fetch_all_ranked(&self, urls: &[String], priority: &[i64]) -> Vec<Option<FetchResponse>> {
+        self.fetch_with(urls, Some(priority), &self.config)
+    }
+
     /// [`Source::fetch_all`] with another configuration.
     fn fetch_all_with(&self, urls: &[String], config: &Config) -> Vec<Option<FetchResponse>> {
+        self.fetch_with(urls, None, config)
+    }
+
+    fn fetch_with(
+        &self,
+        urls: &[String],
+        priority: Option<&[i64]>,
+        config: &Config,
+    ) -> Vec<Option<FetchResponse>> {
         let allowed: Vec<bool> = urls.iter().map(|u| self.allowed(u)).collect();
-        let to_get: Vec<String> = urls
+        let to_get: Vec<(String, i64)> = urls
             .iter()
+            .enumerate()
             .zip(&allowed)
             .filter(|(_, a)| **a)
-            .map(|(u, _)| u.clone())
+            .map(|((i, u), _)| {
+                let p = priority
+                    .and_then(|p| p.get(i).copied())
+                    .unwrap_or(crate::frontier::DISCOVERY - i as i64);
+                (u.clone(), p)
+            })
             .collect();
-        // One site at a time: a few requests at once, and those it refuses
-        // as too many (429) once more, slowly.
-        let mut polite = config.clone();
-        polite.number_threads = polite.number_threads.clamp(1, MAX_PER_SITE);
-        let mut got = network::multithread_request(&to_get, &polite);
+        // With the service's frontier, its fetchers download; else one
+        // site at a time: a few requests at once. Those it refuses as too
+        // many (429) are asked once more, slowly.
+        let mut got = match crate::frontier::global().filter(|_| config.fetcher.is_none()) {
+            Some(f) => f.fetch_all(&to_get, config),
+            None => {
+                let mut polite = config.clone();
+                polite.number_threads = polite.number_threads.clamp(1, MAX_PER_SITE);
+                let urls: Vec<String> = to_get.iter().map(|(u, _)| u.clone()).collect();
+                network::multithread_request(&urls, &polite)
+            }
+        };
+        let to_get: Vec<String> = to_get.into_iter().map(|(u, _)| u).collect();
         let mut retries = 0;
         for (r, u) in got.iter_mut().zip(&to_get) {
             if retries >= MAX_RETRIES || !r.as_ref().is_some_and(|x| x.status == 429) {
@@ -868,7 +901,12 @@ impl Source {
     /// Downloads every article.
     pub fn download_articles(&mut self) -> &mut Vec<Article> {
         let urls = self.article_urls();
-        let responses = self.fetch_all(&urls);
+        let priority: Vec<i64> = if self.link_priority.len() == urls.len() {
+            self.link_priority.clone()
+        } else {
+            (0..urls.len()).map(|i| -(i as i64)).collect()
+        };
+        let responses = self.fetch_all_ranked(&urls, &priority);
         let mut failed = 0;
         for (resp, u) in responses.iter().zip(&urls) {
             if let Some(r) = resp
@@ -894,6 +932,10 @@ impl Source {
             log::warn!("{failed} articles failed to download");
             metrics::add("source.article_download_failed", failed);
         }
+        metrics::add(
+            "source.articles_downloaded",
+            (self.articles.len() as u64).saturating_sub(failed),
+        );
         self.is_downloaded = true;
         &mut self.articles
     }
@@ -948,6 +990,7 @@ impl Source {
             kept.push(a);
         }
         self.config.profiles.record_crawl(&site, kept.len() as u64);
+        metrics::add("source.articles_kept", kept.len() as u64);
         self.articles = kept;
         self.is_parsed = true;
     }

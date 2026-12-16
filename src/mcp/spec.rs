@@ -194,6 +194,8 @@ pub fn annotations(tool: &str) -> Value {
             | "list_stories"
             | "get_story"
             | "list_entities"
+            | "list_interests"
+            | "quality_report"
             | "news_sites"
     );
     // Tools that reach the web rather than only stored data.
@@ -204,7 +206,8 @@ pub fn annotations(tool: &str) -> Value {
     json!({
         "readOnlyHint": read_only || matches!(tool, "build_source"),
         "destructiveHint": false,
-        "idempotentHint": read_only || matches!(tool, "add_source" | "submit_review"),
+        "idempotentHint": read_only
+            || matches!(tool, "add_source" | "submit_review" | "add_interest" | "remove_interest"),
         "openWorldHint": open_world,
     })
 }

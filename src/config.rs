@@ -97,6 +97,11 @@ pub struct Config {
     /// Most requests open at once to one site (its registrable domain:
     /// `www.` and `feeds.` count together); 0 for no limit.
     pub max_per_site: usize,
+    /// How much the wait between two requests to one host varies at
+    /// random, as a share of it: 0.5 draws each wait between half and one
+    /// and a half times `host_delay` (the same on average), so requests do
+    /// not come at a fixed beat. 0: fixed waits.
+    pub host_delay_jitter: f64,
     /// Follow HTTP redirects.
     pub allow_redirects: bool,
     /// Threads for downloading the articles of a source.
@@ -176,6 +181,7 @@ impl Default for Config {
             verify_ssl: true,
             host_delay: Duration::from_millis(500),
             max_per_site: 2,
+            host_delay_jitter: 0.5,
             http_cache: None,
             cache_ttl: Duration::ZERO,
             cache_max_bytes: 1 << 30,

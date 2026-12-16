@@ -123,6 +123,13 @@ fn tools(with_db: bool, with_servers: bool, providers: &[String]) -> Vec<Value> 
                        "server": server}), &["url"])}),
             json!({"name": "crawl_now", "description": "Crawl one site now, or all sites of the servers.",
                    "inputSchema": schema(json!({"url": {"type": "string"}, "server": server}), &[])}),
+            json!({"name": "list_interests", "description": "What the servers watch for: keywords, regexes, IPTC Media Topics and named entities, each with the terms it matches by. Matching links are downloaded first, matching articles steer the crawl, matching stories are notified.",
+                   "inputSchema": schema(json!({"server": server}), &[])}),
+            json!({"name": "add_interest", "description": "Have the servers watch for something: a keyword, a regex, an IPTC Media Topic (code like 20000568 or label like 'election'; narrower topics included) or a named entity (a name, matched with its aliases).",
+                   "inputSchema": schema(json!({"kind": {"type": "string", "enum": ["keyword", "regex", "topic", "entity"]},
+                       "value": {"type": "string"}, "server": server}), &["kind", "value"])}),
+            json!({"name": "remove_interest", "description": "Stop watching for an interest, by its id from list_interests.",
+                   "inputSchema": schema(json!({"id": {"type": "integer"}, "server": server}), &["id"])}),
         ]);
     } else if with_db {
         t.extend([
@@ -150,6 +157,8 @@ fn tools(with_db: bool, with_servers: bool, providers: &[String]) -> Vec<Value> 
                    "inputSchema": schema(json!({"limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Most stories (default 20)."}}), &[])}),
             json!({"name": "get_story", "description": "A story with its cited sources, IPTC topics and metrics over time.",
                    "inputSchema": schema(json!({"id": {"type": "integer"}}), &["id"])}),
+            json!({"name": "quality_report", "description": "How well the stored data is extracted, as shares (0 to 1) each with what it measures: articles (title, date, authors, full text; no future dates, duplicates or banners), URLs (share of downloaded links that were articles), named entities (share found in their articles' text, junk names) and IPTC topics (coverage, agreement with the URL's section).",
+                   "inputSchema": schema(json!({}), &[])}),
             json!({"name": "db_stats", "description": "Counts of stored articles, reviews and crawls.",
                    "inputSchema": schema(json!({}), &[])}),
         ]);
@@ -442,6 +451,11 @@ impl Server {
                 v["history"] = serde_json::to_value(s.story_metrics(id).map_err(e)?)
                     .map_err(|x| x.to_string())?;
                 Ok(v)
+            }
+            #[cfg(feature = "db")]
+            "quality_report" => {
+                let s = self.store.as_ref().ok_or("no database")?;
+                s.quality().map_err(e)
             }
             #[cfg(feature = "db")]
             "search_articles" | "get_article" | "review_queue" | "db_stats" => {
@@ -835,6 +849,31 @@ mod remote {
                     let mut v = serde_json::to_value(r).unwrap_or_default();
                     v["server"] = json!(pool.client(s).name());
                     Ok(v)
+                }
+                "list_interests" | "add_interest" | "remove_interest" => {
+                    let mut out = serde_json::Map::new();
+                    for s in chosen(pool, a)? {
+                        let c = pool.client(s);
+                        let r = match name {
+                            "list_interests" => c
+                                .interests()
+                                .map(|l| json!({"interests": l})),
+                            "add_interest" => c
+                                .add_interest(
+                                    arg_str(a, "kind").unwrap_or_default(),
+                                    arg_str(a, "value").unwrap_or_default(),
+                                )
+                                .map(|(i, added)| json!({"interest": i, "added": added})),
+                            _ => c
+                                .remove_interest(a.get("id").and_then(Value::as_i64).unwrap_or(0))
+                                .map(|removed| json!({"removed": removed})),
+                        };
+                        out.insert(
+                            c.name().into(),
+                            r.unwrap_or_else(|err| json!({"error": err.to_string()})),
+                        );
+                    }
+                    Ok(Value::Object(out))
                 }
                 "crawl_now" => {
                     let mut out = serde_json::Map::new();

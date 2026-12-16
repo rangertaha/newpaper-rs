@@ -77,6 +77,11 @@ url = "grpc://127.0.0.1:7171"
 # subdomains count together), however many sites are crawled at once.
 # 0: no limit.
 # max_per_site = 2
+# The wait between two requests to one site varies at random by this
+# share: 0.5 draws each wait between half and one and a half times
+# host_delay_ms (the same on average), so requests do not come at a fixed
+# beat. 0: fixed waits.
+# host_delay_jitter = 0.5
 # robots.txt is always read for the site's sitemaps; its rules are obeyed
 # only when this is true. In the EU a site's robots.txt can be its opt-out
 # from text and data mining (Directive 2019/790, art. 4): where that

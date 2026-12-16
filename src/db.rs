@@ -162,6 +162,71 @@ pub mod crawl_run {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// What the user wants watched, sent from a client: keywords, regular
+/// expressions, IPTC Media Topics (by code) and named entities.
+pub mod interest {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
+    #[sea_orm(table_name = "interests")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        /// keyword, regex, topic or entity.
+        #[sea_orm(indexed)]
+        pub kind: String,
+        pub value: String,
+        pub created_at: ChronoDateTimeUtc,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// The sites crawled, ranked by what their crawls bring: how many new
+/// articles, how many matching the watch rules, and how reliably the site
+/// answers. Each crawl updates its site's row; the ranks are redone at
+/// most once a minute.
+pub mod site {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
+    #[sea_orm(table_name = "sites")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        #[sea_orm(unique, indexed)]
+        pub site: String,
+        /// 1 for the best site; 0 until first ranked.
+        #[sea_orm(indexed)]
+        pub rank: i64,
+        /// `(new_rate + 5 * hit_rate) * uptime`.
+        #[sea_orm(indexed)]
+        pub score: f64,
+        /// Moving averages over the last crawls (each crawl weighs 1/5):
+        /// new articles per crawl, watched matches per crawl, and the share
+        /// of crawls the site answered.
+        pub new_rate: f64,
+        pub hit_rate: f64,
+        pub uptime: f64,
+        pub crawls: i64,
+        /// Crawls in a row that failed.
+        pub failures: i64,
+        pub articles: i64,
+        pub hits: i64,
+        pub last_crawl: ChronoDateTimeUtc,
+        /// When a crawl last brought a new article.
+        pub last_new: Option<ChronoDateTimeUtc>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 /// Feeds of the sites: RSS, Atom, JSON Feed and news sitemaps, each read
 /// on its own schedule.
 pub mod feed {
@@ -718,6 +783,16 @@ pub use article_entity::Model as ArticleEntity;
 pub use article_topic::Model as ArticleTopic;
 pub use backfill::Model as Backfill;
 pub use crawl_run::Model as CrawlRun;
+pub use interest::Model as Interest;
+pub use site::Model as SiteRank;
+
+/// Weight of the newest crawl in a site's moving averages.
+const RANK_WEIGHT: f64 = 0.2;
+/// Watched matches count this many times a plain new article.
+const HIT_WEIGHT: f64 = 5.0;
+/// Seconds between two re-rankings of the sites.
+const RERANK_EVERY: i64 = 60;
+static LAST_RERANK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 pub use entity::Model as Entity;
 pub use feed::Model as Feed;
 pub use revision::Model as Revision;
@@ -758,6 +833,8 @@ pub struct NewCrawlRun {
     pub found: i64,
     pub new_articles: i64,
     pub errors: i64,
+    /// New articles matching the watch rules.
+    pub hits: i64,
     pub metrics: Value,
 }
 
@@ -882,6 +959,23 @@ pub trait Store: Send + Sync {
     fn revisions(&self, article_id: i64) -> Result<Vec<Revision>>;
     fn record_crawl(&self, run: &NewCrawlRun) -> Result<i64>;
     fn crawl_runs(&self, site: Option<&str>, limit: u64) -> Result<Vec<CrawlRun>>;
+    /// Deletes up to `limit` articles fetched before `before`, with their
+    /// topics, entity links, vectors and story links; articles a user
+    /// reviewed are kept (they teach the models). Returns how many went.
+    fn expire_articles(&self, before: chrono::DateTime<Utc>, limit: u64) -> Result<u64>;
+    /// How well the stored data is extracted ([`crate::quality`]).
+    fn quality(&self) -> Result<Value>;
+    /// The interests sent by clients, the oldest first.
+    fn interests(&self) -> Result<Vec<Interest>>;
+    /// Keeps an interest (already normalized); one kept already is
+    /// returned as it is. True if new.
+    fn add_interest(&self, kind: &str, value: &str) -> Result<(Interest, bool)>;
+    /// Removes an interest by id; true if there was one.
+    fn remove_interest(&self, id: i64) -> Result<bool>;
+    /// The sites by rank, the best first; `limit` 0 for all.
+    fn site_ranking(&self, limit: u64) -> Result<Vec<SiteRank>>;
+    /// Re-ranks every site by score now.
+    fn rerank_sites(&self) -> Result<()>;
     /// Keeps a feed; a feed already kept is returned as it is (enabled
     /// again if a user had removed it and `enable` is set). True if new.
     fn add_feed(&self, f: &NewFeed, enable: bool) -> Result<(Feed, bool)>;
@@ -1069,6 +1163,117 @@ fn kind_name(k: PageKind) -> String {
 }
 
 impl SqliteStore {
+    /// The first column of the first row of `sql`, as a number (0 if
+    /// none): for reports such as [`crate::quality`].
+    pub fn sql_number(&self, sql: &str) -> Result<f64> {
+        use sea_orm::{DbBackend, Statement};
+        let row = self.block(
+            self.db
+                .query_one_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string())),
+        )?;
+        Ok(row
+            .and_then(|r| {
+                r.try_get_by_index::<Option<f64>>(0)
+                    .ok()
+                    .flatten()
+                    .or_else(|| {
+                        r.try_get_by_index::<Option<i64>>(0)
+                            .ok()
+                            .flatten()
+                            .map(|x| x as f64)
+                    })
+            })
+            .unwrap_or(0.0))
+    }
+
+    /// Rows of `sql` as name (first column) and count (second).
+    pub fn sql_groups(&self, sql: &str) -> Result<std::collections::BTreeMap<String, i64>> {
+        use sea_orm::{DbBackend, Statement};
+        let rows = self.block(
+            self.db
+                .query_all_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string())),
+        )?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                Some((
+                    r.try_get_by_index::<String>(0).ok()?,
+                    r.try_get_by_index::<i64>(1).ok()?,
+                ))
+            })
+            .collect())
+    }
+
+    /// The counters of the last `n` crawl runs, summed.
+    pub fn sql_json_counters(&self, n: u64) -> Result<std::collections::BTreeMap<String, f64>> {
+        let mut acc = std::collections::BTreeMap::new();
+        for r in self.crawl_runs(None, n)? {
+            crate::quality::add_counters(&mut acc, &r.metrics);
+        }
+        Ok(acc)
+    }
+
+    /// Folds a crawl into its site's row of the ranking.
+    fn rank_crawl(&self, run: &NewCrawlRun) -> Result<()> {
+        let ok = run.errors == 0;
+        let old = self.block(
+            site::Entity::find()
+                .filter(site::Column::Site.eq(&run.site))
+                .one(&self.db),
+        )?;
+        let ema = |old: f64, x: f64| old + RANK_WEIGHT * (x - old);
+        let (new_rate, hit_rate, uptime) = match &old {
+            Some(o) => (
+                ema(o.new_rate, run.new_articles as f64),
+                ema(o.hit_rate, run.hits as f64),
+                ema(o.uptime, if ok { 1.0 } else { 0.0 }),
+            ),
+            None => (
+                run.new_articles as f64,
+                run.hits as f64,
+                if ok { 1.0 } else { 0.0 },
+            ),
+        };
+        let score = (new_rate + HIT_WEIGHT * hit_rate) * uptime;
+        let last_new = (run.new_articles > 0)
+            .then_some(run.finished_at)
+            .or(old.as_ref().and_then(|o| o.last_new));
+        let mut m = site::ActiveModel {
+            site: Set(run.site.clone()),
+            score: Set(score),
+            new_rate: Set(new_rate),
+            hit_rate: Set(hit_rate),
+            uptime: Set(uptime),
+            crawls: Set(old.as_ref().map_or(0, |o| o.crawls) + 1),
+            failures: Set(if ok {
+                0
+            } else {
+                old.as_ref().map_or(0, |o| o.failures) + 1
+            }),
+            articles: Set(old.as_ref().map_or(0, |o| o.articles) + run.new_articles),
+            hits: Set(old.as_ref().map_or(0, |o| o.hits) + run.hits),
+            last_crawl: Set(run.finished_at),
+            last_new: Set(last_new),
+            ..Default::default()
+        };
+        match old {
+            Some(o) => {
+                m.id = Set(o.id);
+                m.rank = Set(o.rank);
+                self.block(m.update(&self.db))?;
+            }
+            None => {
+                m.rank = Set(0);
+                self.block(m.insert(&self.db))?;
+            }
+        }
+        let last = LAST_RERANK.load(std::sync::atomic::Ordering::Relaxed);
+        if Utc::now().timestamp() - last >= RERANK_EVERY {
+            self.rerank_sites()?;
+        }
+        Ok(())
+    }
+
     /// Opens (and creates when missing) the database file.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
@@ -1109,6 +1314,8 @@ impl SqliteStore {
             table!(revision::Entity);
             table!(feedback::Entity);
             table!(crawl_run::Entity);
+            table!(site::Entity);
+            table!(interest::Entity);
             table!(feed::Entity);
             table!(story::Entity);
             table!(story_article::Entity);
@@ -1488,6 +1695,89 @@ impl Store for SqliteStore {
                 .insert(&self.db),
             )?
             .id)
+        .and_then(|id| {
+            self.rank_crawl(run)?;
+            Ok(id)
+        })
+    }
+
+    fn quality(&self) -> Result<Value> {
+        crate::quality::report(self)
+    }
+
+    fn expire_articles(&self, before: chrono::DateTime<Utc>, limit: u64) -> Result<u64> {
+        let ids: Vec<i64> = self.block(
+            article::Entity::find()
+                .select_only()
+                .column(article::Column::Id)
+                .filter(article::Column::FetchedAt.lt(before))
+                .filter(article::Column::ReviewStatus.ne(status::REVIEWED))
+                .order_by_asc(article::Column::Id)
+                .limit(limit)
+                .into_tuple::<i64>()
+                .all(&self.db),
+        )?;
+        let mut n = 0;
+        for id in ids {
+            if self.delete(id)? {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    fn interests(&self) -> Result<Vec<Interest>> {
+        Ok(self.block(
+            interest::Entity::find()
+                .order_by_asc(interest::Column::Id)
+                .all(&self.db),
+        )?)
+    }
+
+    fn add_interest(&self, kind: &str, value: &str) -> Result<(Interest, bool)> {
+        let old = self.block(
+            interest::Entity::find()
+                .filter(interest::Column::Kind.eq(kind))
+                .filter(interest::Column::Value.eq(value))
+                .one(&self.db),
+        )?;
+        if let Some(i) = old {
+            return Ok((i, false));
+        }
+        let i = self.block(
+            interest::ActiveModel {
+                kind: Set(kind.to_string()),
+                value: Set(value.to_string()),
+                created_at: Set(Utc::now()),
+                ..Default::default()
+            }
+            .insert(&self.db),
+        )?;
+        Ok((i, true))
+    }
+
+    fn remove_interest(&self, id: i64) -> Result<bool> {
+        let r = self.block(interest::Entity::delete_by_id(id).exec(&self.db))?;
+        Ok(r.rows_affected > 0)
+    }
+
+    fn site_ranking(&self, limit: u64) -> Result<Vec<SiteRank>> {
+        let mut q = site::Entity::find()
+            .order_by_desc(site::Column::Score)
+            .order_by_asc(site::Column::Site);
+        if limit > 0 {
+            q = q.limit(limit);
+        }
+        Ok(self.block(q.all(&self.db))?)
+    }
+
+    fn rerank_sites(&self) -> Result<()> {
+        self.block(self.db.execute_unprepared(
+            "UPDATE sites SET rank = (SELECT r FROM (SELECT id, ROW_NUMBER() OVER \
+             (ORDER BY score DESC, site) AS r FROM sites) AS x WHERE x.id = sites.id)",
+        ))?;
+        LAST_RERANK.store(Utc::now().timestamp(), std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     fn crawl_runs(&self, site: Option<&str>, limit: u64) -> Result<Vec<CrawlRun>> {
@@ -2416,6 +2706,66 @@ mod tests {
     }
 
     #[test]
+    fn articles_past_their_time_to_live_are_deleted() {
+        let s = SqliteStore::memory().unwrap();
+        let old = s
+            .save(&parsed("https://example.com/a/1.html", HTML))
+            .unwrap();
+        let b = parsed("https://example.com/a/2.html", HTML);
+        let kept = s.save(&b).unwrap();
+        s.review(&Feedback {
+            url: b.url.clone(),
+            source: "agent:test".into(),
+            is_article: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+        let future = Utc::now() + chrono::Duration::days(1);
+        assert_eq!(
+            s.expire_articles(Utc::now() - chrono::Duration::days(1), 100)
+                .unwrap(),
+            0
+        );
+        assert_eq!(s.expire_articles(future, 100).unwrap(), 1);
+        assert!(s.get(old).unwrap().is_none());
+        assert!(s.get(kept).unwrap().is_some(), "reviewed articles stay");
+    }
+
+    #[test]
+    fn the_quality_report_measures_the_store() {
+        let s = SqliteStore::memory().unwrap();
+        let empty = s.quality().unwrap();
+        assert_eq!(empty["articles"]["count"], 0.0);
+        let a = parsed("https://example.com/politics/2024/01/02/storm.html", HTML);
+        let id = s.save(&a).unwrap();
+        let mut b = parsed("https://example.com/sport/2024/01/03/match.html", HTML);
+        b.text = "Accept cookies to continue.".into();
+        s.save(&b).unwrap();
+        s.set_article_entities(
+            id,
+            &[NamedEntity {
+                entity_type: "LOCATION".into(),
+                name: "Northern Coast".into(),
+                mentions: 1,
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let r = s.quality().unwrap();
+        assert_eq!(r["articles"]["count"], 2.0, "{r}");
+        assert_eq!(r["articles"]["boilerplate"]["value"], 0.5, "{r}");
+        assert_eq!(r["articles"]["short_text"]["value"], 1.0, "{r}");
+        // The name is not in the article: extracted wrongly.
+        assert_eq!(r["entities"]["count"], 1.0, "{r}");
+        assert_eq!(r["entities"]["grounded"]["value"], 0.0, "{r}");
+        assert!(r["articles"]["title"]["about"].is_string());
+        for part in ["articles", "urls", "entities", "topics"] {
+            assert!(r[part].is_object(), "{part}");
+        }
+        assert!(crate::quality::text(&r).contains("boilerplate"));
+    }
+
+    #[test]
     fn save_search_review() {
         let s = SqliteStore::memory().unwrap();
         let a = parsed("https://example.com/2024/01/02/storm.html", HTML);
@@ -2508,10 +2858,44 @@ mod tests {
             found: 3,
             new_articles: 1,
             errors: 0,
+            hits: 1,
             metrics: serde_json::json!({}),
         })
         .unwrap();
         assert_eq!(s.crawl_runs(Some("example.com"), 5).unwrap().len(), 1);
         assert!(s.crawl_runs(Some("other.org"), 5).unwrap().is_empty());
+
+        // Each crawl updates its site's row of the ranking.
+        let run = |site: &str, new, hits, errors| {
+            s.record_crawl(&NewCrawlRun {
+                site: site.into(),
+                started_at: now,
+                finished_at: now,
+                found: 10,
+                new_articles: new,
+                errors,
+                hits,
+                metrics: serde_json::json!({}),
+            })
+            .unwrap();
+        };
+        run("quiet.example", 2, 0, 0);
+        run("busy.example", 10, 3, 0);
+        run("busy.example", 10, 3, 0);
+        run("down.example", 20, 5, 0);
+        run("down.example", 0, 0, 1);
+        s.rerank_sites().unwrap();
+        let r = s.site_ranking(0).unwrap();
+        let order: Vec<(&str, i64)> = r.iter().map(|x| (x.site.as_str(), x.rank)).collect();
+        assert_eq!(order[0], ("down.example", 1), "{r:?}");
+        let busy = r.iter().find(|x| x.site == "busy.example").unwrap();
+        assert_eq!((busy.crawls, busy.articles, busy.hits), (2, 20, 6));
+        assert!((busy.score - 25.0).abs() < 1e-9, "{busy:?}");
+        let down = r.iter().find(|x| x.site == "down.example").unwrap();
+        assert_eq!(down.failures, 1);
+        assert!(down.uptime < 1.0 && down.last_new.is_some());
+        let quiet = r.iter().find(|x| x.site == "quiet.example").unwrap();
+        assert!(quiet.rank > busy.rank);
+        assert_eq!(s.site_ranking(1).unwrap().len(), 1);
     }
 }

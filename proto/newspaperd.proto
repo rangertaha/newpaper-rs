@@ -30,6 +30,12 @@ service Newspaperd {
   // Read a feed from now on (and right away).
   rpc AddFeed(AddFeedRequest) returns (FeedInfo);
   rpc RemoveFeed(RemoveFeedRequest) returns (RemoveFeedReply);
+  // What to watch for, kept by the server: keywords, regexes, IPTC Media
+  // Topics and named entities. Matching links are downloaded first, and
+  // matching articles steer the crawl and are notified.
+  rpc ListInterests(ListInterestsRequest) returns (ListInterestsReply);
+  rpc AddInterest(AddInterestRequest) returns (AddInterestReply);
+  rpc RemoveInterest(RemoveInterestRequest) returns (RemoveInterestReply);
 
   // Stored articles, newest first, without their text.
   rpc ListArticles(ListArticlesRequest) returns (ListArticlesReply);
@@ -106,6 +112,27 @@ message ListFeedsReply { repeated FeedInfo feeds = 1; }
 message AddFeedRequest { string url = 1; }
 message RemoveFeedRequest { string url = 1; }
 message RemoveFeedReply { bool removed = 1; }
+
+message Interest {
+  int64 id = 1;
+  // keyword, regex, topic or entity.
+  string kind = 2;
+  // A topic's IPTC code (e.g. 20000568); others as sent, keywords and
+  // entities in lower case.
+  string value = 3;
+  // For a topic, its label.
+  string label = 4;
+  // The words and patterns it matches by.
+  repeated string matches = 5;
+  string created_at = 6;
+}
+message ListInterestsRequest {}
+message ListInterestsReply { repeated Interest interests = 1; }
+// A topic is given by IPTC code or label.
+message AddInterestRequest { string kind = 1; string value = 2; }
+message AddInterestReply { Interest interest = 1; bool added = 2; }
+message RemoveInterestRequest { int64 id = 1; }
+message RemoveInterestReply { bool removed = 1; }
 
 message FeedInfo {
   string url = 1;

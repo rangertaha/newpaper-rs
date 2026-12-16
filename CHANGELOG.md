@@ -7,6 +7,13 @@ All notable changes to this project are kept here. The format follows
 ## [Unreleased]
 
 ### Added
+- One URL frontier for the whole service (`[daemon] fetchers`, default 16): each fetcher downloads the best link of any site with a free slot. Links whose titles name a watched term go first, then the pages that find links, then newer links (by feed, news sitemap or URL date), then the links of better-ranked sites.
+- A `sites` table ranks the crawled sites by new articles, watched matches and uptime; crawls of better sites come first.
+- Interests sent from clients and kept by the server: keywords, regexes, IPTC Media Topics (with narrower topics) and named entities (with aliases): `newsr interests`, the gRPC and HTTP API, and the MCP tools `list_interests`, `add_interest`, `remove_interest`.
+- `newsr quality` and the MCP tool `quality_report`: how well stored data is extracted (fields filled and sane, link precision, entity grounding, topic agreement with the URL section).
+- `[daemon] article_ttl_days` (default 90): older articles are deleted, except reviewed ones.
+- `[http] host_delay_jitter` (default 0.5): waits between requests to one site vary at random.
+- Sites and feeds that are down (no answer, timeouts, 5xx) are paused and retried less and less often, up to `[daemon] down_retry_max_hours` (default 24), for as long as an outage lasts; feeds are no longer dropped during one.
 - `[http] max_per_site` (default 2): most requests open at once to one site, `www.`, `feeds.` and its other subdomains together, however many sites are crawled at once. The daemon reads feeds of different sites in parallel (as many as `[daemon] workers`), and crawls sites whose last crawl found watched articles first.
 
 - A catalogue of 14,000+ known news sites (domain, country, home page)
