@@ -1,9 +1,10 @@
 name: CI
 
+# Runs for release tags only (and by hand); day-to-day changes are checked
+# locally with `make check`.
 on:
   push:
-    branches: [main]
-  pull_request:
+    tags: ['v*.*.*']
   workflow_dispatch:
 
 permissions:
