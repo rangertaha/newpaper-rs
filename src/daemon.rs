@@ -512,6 +512,9 @@ impl SourceState {
             reason: self.reason.clone(),
             title: self.title.clone(),
             country: self.country.clone(),
+            failures: self.failures,
+            articles: 0,
+            score: 0.0,
         }
     }
 }
@@ -2388,14 +2391,34 @@ impl Daemon {
 
     pub fn status(&self) -> pb::StatusReply {
         let articles = self.store.stats().map(|s| s.articles).unwrap_or(0);
+        // Each site's stored articles and score, from its rank.
+        let ranks: HashMap<String, (u64, f64)> = self
+            .store
+            .site_ranking(0)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.site, (r.articles.max(0) as u64, r.score)))
+            .collect();
         let st = lock(&self.state);
+        let sources = st
+            .sources
+            .values()
+            .map(|s| {
+                let mut i = s.info();
+                if let Some((articles, score)) = ranks.get(&i.site) {
+                    i.articles = *articles;
+                    i.score = *score;
+                }
+                i
+            })
+            .collect();
         pb::StatusReply {
             version: env!("CARGO_PKG_VERSION").into(),
             started: self.started,
             paused: st.paused,
             db: self.settings().db.display().to_string(),
             articles,
-            sources: st.sources.values().map(SourceState::info).collect(),
+            sources,
         }
     }
 }
@@ -2523,6 +2546,7 @@ impl Daemon {
             kind: some(r.kind),
             review_status: some(r.review_status),
             entity: some(r.entity),
+            topic: some(r.topic),
             limit: Some(if r.limit == 0 {
                 50
             } else {
@@ -2673,6 +2697,105 @@ fn list_settings(d: &Daemon) -> Result<pb::ListSettingsReply> {
 fn set_setting(d: &Daemon, q: &pb::SetSettingRequest) -> Result<pb::Setting> {
     let value = d.set_setting(&q.key, (!q.reset).then_some(q.value.as_str()))?;
     Ok(setting_info(&q.key, value, !q.reset))
+}
+
+/// An entity as the API sends it; `count`, its mentions in one article.
+fn entity_info(e: &crate::db::Entity, count: u64) -> pb::EntityInfo {
+    pb::EntityInfo {
+        id: e.id,
+        r#type: e.entity_type.clone(),
+        name: e.name.clone(),
+        title: e.title.clone(),
+        description: e.description.clone(),
+        aliases: serde_json::from_str(&e.aliases).unwrap_or_default(),
+        articles: e.articles.max(0) as u64,
+        mentions: e.mentions.max(0) as u64,
+        count,
+    }
+}
+
+/// IPTC media topic labels by code.
+fn topic_labels() -> &'static HashMap<String, String> {
+    static LABELS: std::sync::LazyLock<HashMap<String, String>> = std::sync::LazyLock::new(|| {
+        crate::topics::vocabulary()
+            .into_iter()
+            .map(|t| (t.code, t.label))
+            .collect()
+    });
+    &LABELS
+}
+
+fn list_entities(d: &Daemon, q: pb::ListEntitiesRequest) -> Result<pb::ListEntitiesReply> {
+    let limit = if q.limit == 0 {
+        100
+    } else {
+        q.limit.min(MAX_LIST)
+    };
+    let some = (!q.r#type.is_empty()).then_some(q.r#type.as_str());
+    let mut found = if q.query.trim().is_empty() {
+        d.store.top_entities(some, limit)?
+    } else {
+        d.store.find_entities(q.query.trim())?
+    };
+    if let Some(t) = some {
+        found.retain(|e| e.entity_type.eq_ignore_ascii_case(t));
+    }
+    found.truncate(limit as usize);
+    Ok(pb::ListEntitiesReply {
+        entities: found.iter().map(|e| entity_info(e, 0)).collect(),
+    })
+}
+
+fn list_topics(d: &Daemon, q: pb::ListTopicsRequest) -> Result<pb::ListTopicsReply> {
+    let labels = topic_labels();
+    Ok(pb::ListTopicsReply {
+        topics: d
+            .store
+            .topic_counts(q.limit)?
+            .into_iter()
+            .map(|(code, articles)| pb::TopicInfo {
+                label: labels.get(&code).cloned().unwrap_or_default(),
+                code,
+                articles,
+                score: 0.0,
+            })
+            .collect(),
+    })
+}
+
+fn article_insight(d: &Daemon, q: pb::ArticleInsightRequest) -> Result<pb::ArticleInsightReply> {
+    let labels = topic_labels();
+    let publisher = d.store.get(q.id)?.map(|a| a.publisher).unwrap_or_default();
+    Ok(pb::ArticleInsightReply {
+        publisher,
+        topics: d
+            .store
+            .article_topics(q.id)?
+            .into_iter()
+            .map(|t| pb::TopicInfo {
+                label: labels.get(&t.code).cloned().unwrap_or_default(),
+                code: t.code,
+                articles: 0,
+                score: t.score,
+            })
+            .collect(),
+        entities: d
+            .store
+            .article_entities(q.id)?
+            .iter()
+            .map(|(e, n)| entity_info(e, (*n).max(0) as u64))
+            .collect(),
+    })
+}
+
+fn store_stats(d: &Daemon) -> Result<pb::StatsReply> {
+    let json = serde_json::json!({
+        "store": d.store.stats()?,
+        "quality": d.store.quality()?,
+    });
+    Ok(pb::StatsReply {
+        json: json.to_string(),
+    })
 }
 
 fn list_interests(d: &Daemon) -> Result<pb::ListInterestsReply> {
@@ -2938,6 +3061,23 @@ pub fn router(daemon: Arc<Daemon>, local: bool) -> Router {
     let r = rpc!(r, "SetSetting", |d, q: pb::SetSettingRequest| {
         Ok(set_setting(d, &q)?)
     });
+    let r = rpc!(r, "ListEntities", |d, q: pb::ListEntitiesRequest| {
+        Ok(list_entities(d, q)?)
+    });
+    let r = rpc!(r, "ListTopics", |d, q: pb::ListTopicsRequest| {
+        Ok(list_topics(d, q)?)
+    });
+    let r = rpc!(r, "ArticleInsight", |d, q: pb::ArticleInsightRequest| {
+        Ok(article_insight(d, q)?)
+    });
+    let r = rpc!(r, "DeleteArticle", |d, q: pb::DeleteArticleRequest| Ok(
+        pb::DeleteArticleReply {
+            deleted: d.store.delete(q.id)?
+        }
+    ));
+    let r = rpc!(r, "Stats", |d, _q: pb::StatsRequest| {
+        Ok(store_stats(d)?)
+    });
     let r = rpc!(r, "RemoveInterest", |d, q: pb::RemoveInterestRequest| Ok(
         pb::RemoveInterestReply {
             removed: d.remove_interest(q.id)?
@@ -3169,6 +3309,54 @@ impl pb::newspaperd_server::Newspaperd for Service {
         self.blocking(move |d| add_interest(d, &q))
             .await
             .map(tonic::Response::new)
+    }
+
+    async fn list_entities(
+        &self,
+        r: tonic::Request<pb::ListEntitiesRequest>,
+    ) -> Reply<pb::ListEntitiesReply> {
+        let q = r.into_inner();
+        self.blocking(move |d| list_entities(d, q))
+            .await
+            .map(tonic::Response::new)
+    }
+
+    async fn list_topics(
+        &self,
+        r: tonic::Request<pb::ListTopicsRequest>,
+    ) -> Reply<pb::ListTopicsReply> {
+        let q = r.into_inner();
+        self.blocking(move |d| list_topics(d, q))
+            .await
+            .map(tonic::Response::new)
+    }
+
+    async fn article_insight(
+        &self,
+        r: tonic::Request<pb::ArticleInsightRequest>,
+    ) -> Reply<pb::ArticleInsightReply> {
+        let q = r.into_inner();
+        self.blocking(move |d| article_insight(d, q))
+            .await
+            .map(tonic::Response::new)
+    }
+
+    async fn delete_article(
+        &self,
+        r: tonic::Request<pb::DeleteArticleRequest>,
+    ) -> Reply<pb::DeleteArticleReply> {
+        let q = r.into_inner();
+        self.blocking(move |d| {
+            Ok(pb::DeleteArticleReply {
+                deleted: d.store.delete(q.id)?,
+            })
+        })
+        .await
+        .map(tonic::Response::new)
+    }
+
+    async fn stats(&self, _r: tonic::Request<pb::StatsRequest>) -> Reply<pb::StatsReply> {
+        self.blocking(store_stats).await.map(tonic::Response::new)
     }
 
     async fn remove_interest(

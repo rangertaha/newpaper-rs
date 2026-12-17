@@ -35,7 +35,8 @@ command line and its JSON output, and adds:
   matches only. Clients on the machine use gRPC; remote ones HTTP/JSON
 * a client for several servers at once (`[[servers]]`), with the
   articles merged and each shown once
-* `rnews tui`, a terminal reader with Neovim-style keys
+* `rnews tui`, a terminal interface on ctm with Neovim-style keys: news,
+  entities, topics, watches, sources and stats
 * a pluggable pipeline: add, replace or remove extraction steps, and bring
   your own HTTP fetcher
 
@@ -125,12 +126,12 @@ rnews db stats
 rnews tui                # the articles of all servers, each once
 ```
 
-The articles of the crawling services in a table that loads more as you
-scroll, with Neovim keys: `j`/`k`, `gg`/`G`, `^d`/`^u`, counts. `l` or Enter
-slides in a pane on the right to read the selected article, `h` closes it,
-`gt` switches to the review queue, `/` searches, `]s` goes to the next
-server, and `a`, `x` or `m` followed by a kind review the selected article
-(`c` to correct a field, `?` for all keys).
+Tabs of NEWS, ENTITIES, TOPICS, KEYWORDS, SOURCES and STATS, each a table
+with row actions (`a`) and a menu to hide, move and sort columns (`m`).
+NEWS loads more articles as you scroll; Enter slides a pane in from the
+right with the article's text, topics and entities, Esc or `h` closes it.
+Neovim keys throughout (`j`/`k`, `gg`/`G`, `gt`, `/`); see
+[docs/cli.md](docs/cli.md#reading-in-the-terminal).
 
 ### Reviews and corrections
 

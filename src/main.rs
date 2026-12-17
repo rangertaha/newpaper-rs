@@ -219,10 +219,10 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<std::ffi::OsString>,
     },
-    /// Read and review the articles of newspaperd in a full-screen terminal interface.
+    /// Browse news, entities, topics, watches, sources and stats
     #[cfg(feature = "tui")]
     Tui {
-        /// Who reviews, stored with each review.
+        /// Who reviews (kept for scripts: reviews go through `rnews feedback`).
         #[arg(long, default_value = "human:tui")]
         source: String,
     },

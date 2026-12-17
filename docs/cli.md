@@ -100,44 +100,54 @@ added again.
 ```console
 $ rnews tui                           # all servers as one list
 $ rnews --server newsbox tui          # one server
-$ rnews tui --source human:alice      # who the reviews are from
 ```
 
-The TUI is a client of [the service](daemon.md): it reads and reviews the
-articles of the servers. Articles fill a table (date, site, title, authors,
-words, article score, review status) that loads more rows as you scroll.
-With several servers it starts on all of them as one list, newest first,
-each article once, with the server that has it (`+1` when another has a
-copy); `]s` and `[s` go through the servers one by one and back.
+The TUI is a client of [the service](daemon.md), built on ctm: six tabs
+along the top, ctm's command line (`:`) and status bar at the bottom.
 
-The keys follow Neovim. A count before a motion repeats it (`5j`, `10G`).
+| tab | |
+|---|---|
+| NEWS | the articles (title, author, published, modified, read, site), loading more as the cursor nears the end; with several servers, all of them as one list, each article once |
+| ENTITIES | people, organizations, places and events, searched by name or alias (`/`) |
+| TOPICS | the IPTC media topics articles are tagged with, and how many each |
+| KEYWORDS | what the servers watch for: keywords, regular expressions, topics, entities |
+| SOURCES | the sites crawled: status, crawls, failures, articles, score, last crawl, last error |
+| STATS | the server, the store's counts, the quality report and the metrics |
+
+Enter on a row slides a pane in from the right: an article's title,
+authors and publisher, description and text, with its topics and entities
+on the right; an entity's or a topic's articles, topics and entities. Tab
+moves between the text and the lists, Enter on an entry shows it, Esc goes
+back to what was shown before, `h` closes the pane and `o` opens the link
+in the browser. An article opened is marked read.
+
+Each table has row actions (`a`) and a menu (`m`) to hide, move and sort
+columns (or `k` up to the headings and `s` there):
+
+| tab | actions |
+|---|---|
+| NEWS | read, archive, delete |
+| KEYWORDS | edit, delete (`n` or `:add keyword\|regex\|topic\|entity VALUE` adds one) |
+| SOURCES | pause, resume, crawl now, reject (with a reason), approve |
+
+Read and archived marks are the reader's own, kept in
+`~/.local/share/newspaper/tui.json`; delete removes the article from the
+server.
 
 | keys | |
 |---|---|
-| `j` `k` | next, previous article |
-| `gg` `G`, `nG` | first, last, row n |
-| `^d` `^u`, `^f` `^b`, Space | half a page, a page |
-| `H` `M` `L` | top, middle, bottom of the screen |
-| `l` Enter, `h` Esc | open the article in the pane, close it |
-| in the pane: `j` `k` `^e` `^y` `^d` `^u` `gg` `G` | scroll |
-| in the pane: `n` `N`, `]]` `[[` | next, previous article |
-| `^w w`, `^w h`, `^w l` | between the table and the pane |
-| `gt`, Tab | articles, review queue |
-| `/` | search |
-| `]s` `[s` | next, previous server (or all) |
-| `R` | reload |
-| `:q` `ZZ` `:12` `:server NAME` `:server` `:review` `:articles` | commands |
-| `?` | every key |
+| `j` `k`, `h` `l` | rows, columns |
+| `gg` `G`, `^d` `^u` | first, last row, half a page |
+| Enter, Esc or `h` | open the pane, close it |
+| Tab, Shift+Tab, `gt` `gT`, `1`–`6` | next, previous tab, a tab |
+| `a`, `m` | the row's actions, the table's menu |
+| `/` | find articles (NEWS), search entities (ENTITIES) |
+| `R` | load again |
+| `q`, `:q` | quit |
+| `:find WORDS` `:topic CODE` `:entity NAME` `:archived` `:all` | NEWS filters |
+| `:server NAME`, `:server all` | another server, or all |
 
-Reviews of the selected article, in the table or the pane: `a` article,
-`x` not an article, and the other kinds after `m`: `ml` listing, `mv`
-video, `mg` gallery, `mp` paywall, `me` error page, `ma` advertisement,
-`mo` other. Before that, `c` changes a field (`ct` title, `cd` description,
-`cw` authors, `cp` date, `ci` image, `cl` language, `cb` or `T` the text in
-`$EDITOR`), `r1` to `r5` rate the extraction and `u` clears what is
-pending; corrections show in yellow until sent, and `s` or `:w` sends them
-alone. A review is saved and trains the engine like `rnews feedback`,
-on every server that has the article, and the review queue moves on.
+Reviews are sent with `rnews review` and `rnews feedback`.
 
 ## Reviews
 

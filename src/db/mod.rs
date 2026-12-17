@@ -1147,6 +1147,9 @@ pub struct Query {
     /// matter.
     #[serde(default)]
     pub entity: Option<String>,
+    /// Articles tagged with this IPTC media topic code.
+    #[serde(default)]
+    pub topic: Option<String>,
     #[serde(default)]
     pub limit: Option<u64>,
     #[serde(default)]
@@ -1377,6 +1380,9 @@ pub trait Store: Send + Sync {
     /// Inserts or updates topics (by code).
     fn save_topics(&self, topics: &[Topic]) -> Result<()>;
     fn topics(&self) -> Result<Vec<Topic>>;
+    /// Topic codes with the number of articles tagged with each, the most
+    /// first; `limit` 0 for all.
+    fn topic_counts(&self, limit: u64) -> Result<Vec<(String, u64)>>;
     /// Replaces the article's topics from `source` with these.
     fn set_article_topics(
         &self,
@@ -1924,6 +1930,18 @@ impl Store for SqliteStore {
                         .column(article_entity::Column::ArticleId)
                         .from(article_entity::Entity)
                         .and_where(article_entity::Column::EntityId.is_in(ids))
+                        .to_owned(),
+                ),
+            );
+        }
+        if let Some(code) = q.topic.as_deref().filter(|c| !c.trim().is_empty()) {
+            s = s.filter(
+                article::Column::Id.in_subquery(
+                    sea_orm::sea_query::Query::select()
+                        .column(tag::Column::Owner)
+                        .from(tag::Entity)
+                        .and_where(tag::Column::Kind.eq(kind::ARTICLE))
+                        .and_where(tag::Column::Code.eq(code))
                         .to_owned(),
                 ),
             );
@@ -2877,6 +2895,30 @@ impl Store for SqliteStore {
                 rank: t.rank,
                 source: t.model,
             })
+            .collect())
+    }
+
+    fn topic_counts(&self, limit: u64) -> Result<Vec<(String, u64)>> {
+        #[derive(sea_orm::FromQueryResult)]
+        struct Count {
+            code: String,
+            n: i64,
+        }
+        let mut q = tag::Entity::find()
+            .select_only()
+            .column(tag::Column::Code)
+            .column_as(tag::Column::Owner.count(), "n")
+            .filter(tag::Column::Kind.eq(kind::ARTICLE))
+            .filter(tag::Column::Code.ne(""))
+            .group_by(tag::Column::Code)
+            .order_by_desc(Expr::cust("n"));
+        if limit > 0 {
+            q = q.limit(limit);
+        }
+        Ok(self
+            .block(q.into_model::<Count>().all(&self.db))?
+            .into_iter()
+            .map(|c| (c.code, Ord::max(c.n, 0) as u64))
             .collect())
     }
 
