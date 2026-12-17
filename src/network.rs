@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::io::Read;
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::IpAddr;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -149,6 +149,7 @@ fn client(config: &Config) -> Result<reqwest::blocking::Client> {
     let mut b = reqwest::blocking::Client::builder()
         .timeout(None)
         .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(std::sync::Arc::new(crate::dns::Resolver))
         .danger_accept_invalid_certs(!config.verify_ssl);
     if let Some(p) = &config.proxy {
         b = b.proxy(reqwest::Proxy::all(p)?);
@@ -213,19 +214,27 @@ pub fn is_public_url(url: &str) -> bool {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return is_global_ip(ip);
     }
-    let port = u.port_or_known_default().unwrap_or(80);
-    match (host, port).to_socket_addrs() {
-        Ok(addrs) => {
-            let addrs: Vec<_> = addrs.collect();
-            !addrs.is_empty() && addrs.iter().all(|a| is_global_ip(a.ip()))
-        }
-        Err(_) => false,
-    }
+    crate::dns::lookup(host).is_ok_and(|ips| ips.iter().all(|ip| is_global_ip(*ip)))
 }
 
-/// Returns an error unless `url` is public or private hosts are allowed.
+/// Returns an error unless `url` is public or private hosts are allowed;
+/// a name that does not resolve is a [`Error::Dns`].
 pub fn ensure_public(url: &str, config: &Config) -> Result<()> {
-    if config.allow_private_hosts || is_public_url(url) {
+    if config.allow_private_hosts {
+        return Ok(());
+    }
+    if let Some(host) = url::Url::parse(url)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+        .and_then(|u| u.host_str().map(str::to_string))
+        && host.parse::<IpAddr>().is_err()
+        && !host.starts_with('[')
+        && let Err(e) = crate::dns::lookup(&host)
+    {
+        metrics::incr("fetch.dns_errors");
+        return Err(Error::Dns(e.to_string()));
+    }
+    if is_public_url(url) {
         Ok(())
     } else {
         metrics::incr("fetch.blocked_private");
