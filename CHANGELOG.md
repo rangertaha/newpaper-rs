@@ -101,6 +101,16 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- Entity linking keeps a cache of the names it resolved
+  (`linkcache`): an author's byline per site, other names per top-level
+  IPTC subject of the article, and a name one entity holds nearly all
+  uses of in any scope. A name seen before is linked with no database
+  reads, and with no write to the entity when nothing about it is new.
+  Only decisions that do not depend on the article are cached (the same
+  name and type, the same Wikidata id, a first sighting), and one hit in
+  100 is resolved again and compared (`linkcache_recheck_agree`,
+  `linkcache_recheck_disagree`), so the cache measures its own errors.
+
 - A crawl's pages go through more graph nodes: `dom` (the page parsed
   once), `meta` (the pipeline's steps before `body`), `gate` (section and
   listing pages are dropped before the body work: `gate_rejected`,

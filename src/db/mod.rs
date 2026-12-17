@@ -802,7 +802,7 @@ async fn resolve_group(
     wikidata: Option<&str>,
     article_topics: &[(String, f64)],
     others: &[i64],
-) -> std::result::Result<Option<i64>, sea_orm::DbErr> {
+) -> std::result::Result<Resolved, sea_orm::DbErr> {
     use crate::resolve::{self, Candidate};
     let forms: Vec<String> = g.forms.iter().map(|(f, _)| f.clone()).collect();
     // The best weight of the group's forms naming each entity: the form's
@@ -835,7 +835,10 @@ async fn resolve_group(
         });
     }
     if weight.is_empty() {
-        return Ok(None);
+        return Ok(Resolved {
+            id: None,
+            by_context: false,
+        });
     }
     let ids: Vec<i64> = weight.keys().copied().collect();
     let found = entity::Entity::find()
@@ -865,7 +868,14 @@ async fn resolve_group(
     }
     if let Some(id) = resolve::by_rules(g, wikidata, &cands) {
         crate::metrics::incr("resolve.by_rules");
-        return Ok(Some(id));
+        // A lone surname is the one person with it only until a second
+        // one is stored: cached are the same name and the same Wikidata
+        // id, which stay true.
+        let same_name = cands.iter().any(|c| c.id == id && c.key == g.key);
+        return Ok(Resolved {
+            id: Some(id),
+            by_context: !(same_name || wikidata.is_some()),
+        });
     }
     // Only scoring reads the context.
     for c in &mut cands {
@@ -926,7 +936,19 @@ async fn resolve_group(
         c.topics = topics;
     }
     crate::metrics::incr("resolve.scored");
-    Ok(resolve::decide(g, wikidata, &cands))
+    Ok(Resolved {
+        id: resolve::decide(g, wikidata, &cands),
+        by_context: true,
+    })
+}
+
+/// What [`resolve_group`] found, and whether the article's context
+/// decided it: a name decided by its context (a lone surname shared by
+/// two people) may mean another entity in the next article, so it is not
+/// cached.
+struct Resolved {
+    id: Option<i64>,
+    by_context: bool,
 }
 
 /// Stores a group's forms for an entity: new ones at their weight, and
@@ -1524,6 +1546,8 @@ pub fn submit(store: &dyn Store, config: &crate::Config, fb: &Feedback) -> Resul
 pub struct SqliteStore {
     db: DatabaseConnection,
     rt: tokio::runtime::Runtime,
+    /// Which entity a name means, known without reading the database.
+    links: crate::linkcache::LinkCache,
 }
 
 impl std::fmt::Debug for SqliteStore {
@@ -1750,7 +1774,11 @@ impl SqliteStore {
             migrate::after(&db).await?;
             Ok::<_, sea_orm::DbErr>(db)
         })?;
-        Ok(SqliteStore { db, rt })
+        Ok(SqliteStore {
+            db,
+            rt,
+            links: crate::linkcache::LinkCache::new(),
+        })
     }
 
     /// Runs SQL statements, panicking on failure: for tests.
@@ -2665,6 +2693,7 @@ impl Store for SqliteStore {
             }
         }
         let groups = resolve::group(&named);
+        let links_cache = &self.links;
         self.block(async {
             // One commit for the article's links, not one per row.
             let txn = self.db.begin().await?;
@@ -2688,6 +2717,19 @@ impl Store for SqliteStore {
                 .into_iter()
                 .map(|t| (t.code, t.score))
                 .collect();
+            // The cache's scopes: the article's site, for its authors, and
+            // the top-level subject of its strongest topic.
+            let site = article::Entity::find_by_id(article_id)
+                .one(db)
+                .await?
+                .map(|a| crate::feedback::site_of(&a.url))
+                .unwrap_or_default();
+            let top_topic = topics
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|t| crate::topics::top_level(&t.0))
+                .unwrap_or_default();
+            let mut fresh: Vec<i64> = Vec::new();
             // Mentions per entity, its role the strongest given (author,
             // publisher, none).
             let mut links: std::collections::BTreeMap<i64, (String, i64)> = Default::default();
@@ -2698,7 +2740,63 @@ impl Store for SqliteStore {
                     .iter()
                     .find_map(|e| e.meta.get("wikidata").and_then(Value::as_str))
                     .map(str::to_string);
-                let found = resolve_group(db, g, wikidata.as_deref(), &topics, &resolved).await?;
+                let forms: Vec<String> = g.members.iter().map(|&i| named[i].1.clone()).collect();
+                let role = members
+                    .iter()
+                    .map(|e| e.role.as_str())
+                    .max_by_key(|r| role_rank(r))
+                    .unwrap_or("");
+                let key = entity_key(&g.name);
+                let scope = crate::linkcache::scope(role, &site, &top_topic);
+                // A Wikidata id settles it by the rules; the cache is for
+                // names alone.
+                let cached = if wikidata.is_some() {
+                    crate::linkcache::Lookup::Miss
+                } else {
+                    links_cache.get(&g.entity_type, &key, &scope, &forms)
+                };
+                let (found, cacheable) = match cached {
+                    crate::linkcache::Lookup::Hit { id, .. } => (Some(id), true),
+                    crate::linkcache::Lookup::Recheck(id) => {
+                        let r =
+                            resolve_group(db, g, wikidata.as_deref(), &topics, &resolved).await?;
+                        links_cache.rechecked(id, r.id.unwrap_or(-1));
+                        (r.id, !r.by_context)
+                    }
+                    crate::linkcache::Lookup::Miss => {
+                        let r =
+                            resolve_group(db, g, wikidata.as_deref(), &topics, &resolved).await?;
+                        (r.id, !r.by_context)
+                    }
+                };
+                // Nothing new to add to an entity the cache knows with these
+                // forms: no read, no write, only its link.
+                if let (
+                    crate::linkcache::Lookup::Hit {
+                        id,
+                        known_forms: true,
+                    },
+                    Some(f),
+                ) = (&cached, found)
+                    && *id == f
+                    && members.iter().all(|e| {
+                        e.aliases.is_empty()
+                            && e.title.trim().is_empty()
+                            && e.description.trim().is_empty()
+                            && e.meta.as_object().is_none_or(|m| m.is_empty())
+                    })
+                {
+                    fresh.push(f);
+                    resolved.push(f);
+                    let l = links.entry(f).or_default();
+                    for e in &members {
+                        l.1 += Ord::max(e.mentions, 1);
+                        if role_rank(&e.role) > role_rank(&l.0) {
+                            l.0 = e.role.clone();
+                        }
+                    }
+                    continue;
+                }
                 let now = stamp();
                 let id = match found {
                     Some(id) => {
@@ -2768,6 +2866,9 @@ impl Store for SqliteStore {
                     }
                 };
                 add_forms(db, id, g).await?;
+                if cacheable && wikidata.is_none() {
+                    links_cache.put(&g.entity_type, &key, &scope, id, &forms);
+                }
                 resolved.push(id);
                 let l = links.entry(id).or_default();
                 for e in &members {
@@ -2787,6 +2888,17 @@ impl Store for SqliteStore {
                 .insert(db)
                 .await?;
                 touched.push(entity_id);
+            }
+            if !fresh.is_empty() {
+                let ids: Vec<String> = fresh.iter().map(i64::to_string).collect();
+                // Integers and a stamp of digits and separators: nothing to
+                // escape.
+                db.execute_unprepared(&format!(
+                    "UPDATE entities SET last = '{}' WHERE id IN ({})",
+                    stamp(),
+                    ids.join(",")
+                ))
+                .await?;
             }
             recount_entities(db, &touched).await?;
             txn.commit().await
@@ -3526,6 +3638,21 @@ mod tests {
         let who = entity_of(&s, f, "world health organization");
         let g = with_names(&s, 7, &[("ORG", "WHO", "")]);
         assert_eq!(entity_of(&s, g, "who"), who);
+    }
+
+    #[test]
+    fn a_name_seen_before_is_linked_from_the_cache() {
+        let s = SqliteStore::memory().unwrap();
+        let a = with_names(&s, 1, &[("PERSON", "Ada Lovelace", "")]);
+        let ada = entity_of(&s, a, "ada lovelace");
+        assert_eq!(s.links.len(), 1);
+        // Again and again: the same entity, its counts kept.
+        for i in 2..6 {
+            let b = with_names(&s, i, &[("PERSON", "Ada Lovelace", "")]);
+            assert_eq!(entity_of(&s, b, "ada lovelace"), ada);
+        }
+        let e = s.article_entities(a).unwrap().into_iter().next().unwrap().0;
+        assert_eq!(e.articles, 5);
     }
 
     #[test]

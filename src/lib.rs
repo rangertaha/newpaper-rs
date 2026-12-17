@@ -43,6 +43,8 @@ pub mod insight;
 pub mod interests;
 pub mod languages;
 pub mod learn;
+#[cfg(feature = "db")]
+pub mod linkcache;
 pub mod load;
 pub mod mcp;
 pub mod metrics;
