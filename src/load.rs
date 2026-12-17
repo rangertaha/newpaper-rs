@@ -65,9 +65,11 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 /// Set when work waited for a slot since the last reading.
 static WAITING: AtomicBool = AtomicBool::new(false);
 
+/// The smoothed run queue; NaN before the first reading.
+static RUN_QUEUE: Mutex<f64> = Mutex::new(f64::NAN);
 const EVERY: Duration = Duration::from_secs(2);
 /// How far each reading moves the share toward its target.
-const GAIN: f64 = 0.5;
+const GAIN: f64 = 0.2;
 /// The least share: one of each, whatever their number.
 const MIN_SHARE: f64 = 0.01;
 
@@ -108,10 +110,25 @@ fn read() -> Option<Reading> {
             .and_then(|v| v.parse::<u64>().ok())
             .map(|v| v * 1024)
     };
-    let load = std::fs::read_to_string("/proc/loadavg")
-        .ok()
-        .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse().ok()))
-        .unwrap_or(0.0);
+    // The run queue now (field 4, "running/total", less this reading's
+    // own thread), smoothed over about 10 s: load1 is a minute old and
+    // makes the share overshoot.
+    let loadavg = std::fs::read_to_string("/proc/loadavg").ok()?;
+    let running = loadavg
+        .split_whitespace()
+        .nth(3)
+        .and_then(|f| f.split('/').next())
+        .and_then(|v| v.parse::<f64>().ok())
+        .map_or(0.0, |n| (n - 1.0).max(0.0));
+    let load = {
+        let mut avg = RUN_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        *avg = if avg.is_nan() {
+            running
+        } else {
+            *avg + 0.2 * (running - *avg)
+        };
+        *avg
+    };
     let (mut available, mut total) = (kb("MemAvailable:")?, kb("MemTotal:")?);
     let mut limited = false;
     // Inside a memory-limited cgroup (a systemd scope with MemoryMax), its

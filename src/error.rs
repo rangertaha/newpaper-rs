@@ -26,7 +26,7 @@ pub enum Error {
     Url(String),
     #[error("configuration: {0}")]
     Config(String),
-    #[error("http error: {0}")]
+    #[error("http error: {}", chain(.0))]
     Http(#[from] reqwest::Error),
     #[error("{0}")]
     Io(#[from] std::io::Error),
@@ -43,3 +43,19 @@ pub enum Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// An error and its causes, "a: b: c", so "error sending request" says
+/// why (DNS, connection refused, TLS, timeout...).
+fn chain(e: &dyn std::error::Error) -> String {
+    let mut out = e.to_string();
+    let mut cause = e.source();
+    while let Some(c) = cause {
+        let c_s = c.to_string();
+        if !out.contains(&c_s) {
+            out.push_str(": ");
+            out.push_str(&c_s);
+        }
+        cause = c.source();
+    }
+    out
+}
