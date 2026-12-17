@@ -7,6 +7,7 @@ All notable changes to this project are kept here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- The URL frontier scanned every queued download on each pick, parsing its URL and taking two locks per job, under the queue's lock. It now keeps one heap per site and a heap of sites by their best job, so a pick looks only at the best sites.
 - All network work went through one blocking HTTP client, which does every handshake, read and decryption on one thread of its own; hosts are now spread over four clients. Connections time out after 3 s of connecting instead of the whole request timeout, idle ones close after 20 s (at most 2 per host), and a DNS cache miss no longer runs on a client's network thread.
 - Checking whether a crawl's links were already stored scanned the whole articles table, full rows and stored HTML included, once per link (`canonical` had no index): 155 GB of reads in half an hour on 14k sites, and every save waited behind them. `canonical` is indexed, and a crawl's or feed's links are checked in one query that reads only the URL columns (`Store::known_urls`). SQLite runs with `synchronous=NORMAL` (safe with WAL) and a 64 MB page cache, so a save no longer fsyncs every statement.
 - `rnews server` crawled two sites per share unit when its config set no `workers`, not the daemon's default of eight: after probes, Rust crawled 8 sites at once against gnews's 59.

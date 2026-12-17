@@ -7,7 +7,7 @@
 //! here and wait for their own batch. Without an installed frontier
 //! (tests, the library, the CLI) downloads run where they are asked for.
 
-use std::collections::HashMap;
+use std::collections::{BinaryHeap, HashMap};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
@@ -42,6 +42,8 @@ pub fn freshness(age: chrono::Duration) -> i64 {
 struct Job {
     url: String,
     site: String,
+    /// The URL's host, for its politeness limit.
+    host: String,
     priority: i64,
     seq: u64,
     /// When it was queued: its time waiting is traced.
@@ -51,9 +53,106 @@ struct Job {
     reply: mpsc::Sender<(usize, Option<FetchResponse>)>,
 }
 
+impl PartialEq for Job {
+    fn eq(&self, o: &Self) -> bool {
+        self.seq == o.seq
+    }
+}
+impl Eq for Job {}
+impl PartialOrd for Job {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Job {
+    /// Higher priority first, then the oldest.
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (self.priority, std::cmp::Reverse(self.seq)).cmp(&(o.priority, std::cmp::Reverse(o.seq)))
+    }
+}
+
+/// The queued downloads: one heap per site, and a heap of sites by their
+/// best job, so a pick looks at the best sites only, never at every job
+/// (the old scan parsed each queued URL and took two locks per job, under
+/// the queue's lock, on every pick).
+#[derive(Default)]
+struct Queue {
+    sites: HashMap<String, BinaryHeap<Job>>,
+    /// (priority, -seq, site) of each site's best job when it was queued;
+    /// entries that no longer match the site's best are skipped.
+    ready: BinaryHeap<(i64, std::cmp::Reverse<u64>, String)>,
+    seq: u64,
+    len: usize,
+}
+
+impl Queue {
+    fn push(&mut self, job: Job) {
+        let key = (job.priority, std::cmp::Reverse(job.seq), job.site.clone());
+        let heap = self.sites.entry(job.site.clone()).or_default();
+        let better = heap.peek().is_none_or(|b| job > *b);
+        heap.push(job);
+        self.len += 1;
+        if better {
+            self.ready.push(key);
+        }
+    }
+
+    /// Whether the entry still names its site's best job.
+    fn current(&self, e: &(i64, std::cmp::Reverse<u64>, String)) -> bool {
+        self.sites
+            .get(&e.2)
+            .and_then(|h| h.peek())
+            .is_some_and(|j| j.seq == e.1.0)
+    }
+
+    fn pop_site(&mut self, site: &str) -> Option<Job> {
+        let heap = self.sites.get_mut(site)?;
+        let job = heap.pop()?;
+        self.len -= 1;
+        match heap.peek() {
+            Some(n) => {
+                let key = (n.priority, std::cmp::Reverse(n.seq), site.to_string());
+                self.ready.push(key);
+            }
+            None => {
+                self.sites.remove(site);
+            }
+        }
+        Some(job)
+    }
+
+    /// The best job of a site with a free slot (or paused: its links are
+    /// answered at once with the pause, so the crawl that asked is not
+    /// held up).
+    fn pick(&mut self) -> Option<Job> {
+        let mut full = Vec::new();
+        let mut found = None;
+        while let Some(e) = self.ready.pop() {
+            if !self.current(&e) {
+                continue;
+            }
+            let site = e.2.clone();
+            let open = |q: &Queue| {
+                let j = q.sites[&site].peek().expect("current");
+                let max = network::hosts::limit(&j.host, j.config.max_per_site);
+                network::hosts::paused(&site)
+                    || max == 0
+                    || network::hosts::open_requests(&site) < max
+            };
+            if open(self) {
+                found = self.pop_site(&site);
+                break;
+            }
+            full.push(e);
+        }
+        self.ready.extend(full);
+        found
+    }
+}
+
 /// Downloads waiting, and the fetchers that take them.
 pub struct Frontier {
-    queue: Mutex<(Vec<Job>, u64)>,
+    queue: Mutex<Queue>,
     added: Condvar,
 }
 
@@ -100,14 +199,14 @@ impl Default for Frontier {
 impl Frontier {
     pub fn new() -> Self {
         Frontier {
-            queue: Mutex::new((Vec::new(), 0)),
+            queue: Mutex::new(Queue::default()),
             added: Condvar::new(),
         }
     }
 
     /// Downloads waiting now.
     pub fn len(&self) -> usize {
-        self.queue.lock().unwrap_or_else(|e| e.into_inner()).0.len()
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).len
     }
 
     pub fn is_empty(&self) -> bool {
@@ -122,10 +221,14 @@ impl Frontier {
         {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             for (index, (url, priority)) in urls.iter().enumerate() {
-                q.1 += 1;
-                let seq = q.1;
-                q.0.push(Job {
+                q.seq += 1;
+                let seq = q.seq;
+                q.push(Job {
                     site: site_of(url),
+                    host: url::Url::parse(url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(str::to_string))
+                        .unwrap_or_default(),
                     url: url.clone(),
                     priority: *priority,
                     seq,
@@ -150,33 +253,8 @@ impl Frontier {
     fn take(&self) -> Job {
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            let mut open: HashMap<&str, usize> = HashMap::new();
-            let mut best: Option<usize> = None;
-            for (i, j) in q.0.iter().enumerate() {
-                let max =
-                    network::hosts::limit(&crate::urls::get_domain(&j.url), j.config.max_per_site);
-                let n = *open
-                    .entry(j.site.as_str())
-                    .or_insert_with(|| network::hosts::open_requests(&j.site));
-                // A site that is down (or asked us to wait) costs nothing:
-                // its links are answered at once with the pause, so the
-                // crawl that asked is not held up.
-                if network::hosts::paused(&j.site) {
-                    best = Some(i);
-                    break;
-                }
-                if max > 0 && n >= max {
-                    continue;
-                }
-                if best.is_none_or(|b| {
-                    let b = &q.0[b];
-                    (j.priority, std::cmp::Reverse(j.seq)) > (b.priority, std::cmp::Reverse(b.seq))
-                }) {
-                    best = Some(i);
-                }
-            }
-            if let Some(i) = best {
-                return q.0.swap_remove(i);
+            if let Some(job) = q.pick() {
+                return job;
             }
             // Nothing queued, or every queued site is busy: wait for new
             // work or a slot to free up.
@@ -192,7 +270,7 @@ impl Frontier {
         loop {
             crate::load::gate(index, fetchers);
             let job = self.take();
-            if self.queue.lock().unwrap_or_else(|e| e.into_inner()).0.len() > fetchers {
+            if self.queue.lock().unwrap_or_else(|e| e.into_inner()).len > fetchers {
                 crate::load::waiting();
             }
             crate::spans::span(
@@ -230,6 +308,7 @@ mod tests {
         let job = |url: &str, priority, seq| Job {
             url: url.into(),
             site: site_of(url),
+            host: site_of(url),
             priority,
             seq,
             queued: std::time::SystemTime::now(),
@@ -239,10 +318,10 @@ mod tests {
         };
         {
             let mut q = f.queue.lock().unwrap();
-            q.0.push(job("https://busy.example/a", 10, 1));
-            q.0.push(job("https://calm.example/b", 5, 2));
-            q.0.push(job("https://calm.example/c", 5, 3));
-            q.0.push(job("https://calm.example/d", 7, 4));
+            q.push(job("https://busy.example/a", 10, 1));
+            q.push(job("https://calm.example/b", 5, 2));
+            q.push(job("https://calm.example/c", 5, 3));
+            q.push(job("https://calm.example/d", 7, 4));
         }
         assert_eq!(f.take().url, "https://busy.example/a");
         // busy.example's one slot is taken: its site is passed over.
@@ -250,12 +329,50 @@ mod tests {
         f.queue
             .lock()
             .unwrap()
-            .0
             .push(job("https://busy.example/e", 99, 5));
         assert_eq!(f.take().url, "https://calm.example/d");
         // Same priority: the oldest first.
         assert_eq!(f.take().url, "https://calm.example/b");
         assert_eq!(f.len(), 2);
+    }
+
+    #[test]
+    fn picks_stay_cheap_with_thousands_of_sites() {
+        let f = Frontier::new();
+        let c = Arc::new(Config::default());
+        let tx = mpsc::channel().0;
+        {
+            let mut q = f.queue.lock().unwrap();
+            for i in 0..20_000u64 {
+                let url = format!("https://site{}.example/a{i}", i % 4000);
+                q.seq += 1;
+                let seq = q.seq;
+                q.push(Job {
+                    site: site_of(&url),
+                    host: site_of(&url),
+                    url,
+                    priority: (i % 97) as i64,
+                    seq,
+                    queued: std::time::SystemTime::now(),
+                    config: Arc::clone(&c),
+                    index: 0,
+                    reply: tx.clone(),
+                });
+            }
+        }
+        let start = std::time::Instant::now();
+        let mut last = i64::MAX;
+        for _ in 0..2000 {
+            let j = f.take();
+            assert!(j.priority <= last, "best first");
+            last = j.priority;
+        }
+        assert_eq!(f.len(), 18_000);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
