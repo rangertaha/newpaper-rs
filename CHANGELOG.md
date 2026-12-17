@@ -8,6 +8,11 @@ All notable changes to this project are kept here. The format follows
 
 ### Fixed
 
+- Publish dates: a date later than the latest time anywhere (UTC+14) is
+  dropped; a slug's leading number after `/YYYY/MM/` is not a day
+  (`/2026/12/29-avocats-…` was dated the 29th). The Go
+  agent found 44 future-dated Rust articles in iteration 20.
+
 - Authors: web addresses and social sites ("www.crosswalk.com",
   "www.facebook.com") are not kept as names; a page whose author
   elements hold more than four names (a sidebar of the site's writers)
