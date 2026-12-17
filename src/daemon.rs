@@ -483,6 +483,14 @@ pub struct SourceState {
     pub probing: bool,
 }
 
+/// Whether a fetch error is a TLS failure (handshake, certificate).
+fn tls_failure(e: &str) -> bool {
+    let e = e.to_ascii_lowercase();
+    ["tls", "certificate", "handshake", "close_notify", "ssl"]
+        .iter()
+        .any(|k| e.contains(k))
+}
+
 fn is_zero_i(n: &i64) -> bool {
     *n == 0
 }
@@ -1533,7 +1541,20 @@ impl Daemon {
             s.url.clone()
         };
         let config = self.config();
-        let res = crate::network::fetch(&crate::network::FetchRequest::get(&url), &config);
+        let mut res = crate::network::fetch(&crate::network::FetchRequest::get(&url), &config);
+        // A failed TLS handshake: the site may serve plain http only.
+        if let (Err(e), Some(plain)) = (&res, url.strip_prefix("https://"))
+            && tls_failure(&e.to_string())
+        {
+            let again = crate::network::fetch(
+                &crate::network::FetchRequest::get(&format!("http://{plain}")),
+                &config,
+            );
+            if again.as_ref().is_ok_and(|r| r.status < 400) {
+                metrics::incr("daemon.probes_plain_http");
+                res = again;
+            }
+        }
         let (err, score) = match res {
             Ok(r) if (200..400).contains(&r.status) => {
                 (String::new(), self.probe_score(&url, &r.text()))

@@ -26,6 +26,7 @@ pub mod config_file;
 #[cfg(feature = "daemon")]
 pub mod daemon;
 pub mod dates;
+pub mod dns;
 pub mod dom;
 pub mod error;
 pub mod eval;

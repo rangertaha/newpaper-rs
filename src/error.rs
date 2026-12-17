@@ -12,6 +12,9 @@ pub enum Error {
     /// The URL resolves to a private, loopback or link-local address.
     #[error("blocked request to non-public host: {0}")]
     PrivateHost(String),
+    /// The host's name could not be resolved.
+    #[error("{0}")]
+    Dns(String),
     /// robots.txt does not allow the URL.
     #[error("access denied by robots.txt: {0}")]
     Robots(String),
