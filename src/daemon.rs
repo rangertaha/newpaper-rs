@@ -466,6 +466,29 @@ pub struct SourceState {
     pub title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub country: String,
+    /// Unix seconds of the homepage probe that decided whether the site
+    /// is up before its first crawl; 0 when not probed.
+    #[serde(default, skip_serializing_if = "is_zero_i")]
+    pub probed: i64,
+    /// Why the probe failed; empty when the site answered.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub probe_error: String,
+    /// What the probe's homepage promised: the link model's value of its
+    /// links and its anchors naming watched terms. First crawls go to the
+    /// highest first.
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    pub probe_score: f64,
+    /// Being probed now.
+    #[serde(skip)]
+    pub probing: bool,
+}
+
+fn is_zero_i(n: &i64) -> bool {
+    *n == 0
+}
+
+fn is_zero_f(n: &f64) -> bool {
+    *n == 0.0
 }
 
 impl SourceState {
@@ -892,6 +915,23 @@ impl Daemon {
                     }
                 })
                 .expect("crawl thread");
+        }
+        // Probes: a homepage fetch for each site never crawled, as many at
+        // once as the fetchers' share.
+        let fetchers = self.settings().fetchers.max(1);
+        for i in 0..crate::load::most(fetchers) {
+            let d = Arc::clone(self);
+            std::thread::Builder::new()
+                .name(format!("probe-{i}"))
+                .spawn(move || {
+                    loop {
+                        crate::load::gate(i, fetchers);
+                        if !d.probe_next() {
+                            std::thread::sleep(Duration::from_secs(5));
+                        }
+                    }
+                })
+                .expect("probe thread");
         }
         let d = Arc::clone(self);
         std::thread::Builder::new()
@@ -1423,7 +1463,8 @@ impl Daemon {
             let mut next = t + 60;
             if !st.paused {
                 for s in st.sources.values_mut() {
-                    if s.paused || s.crawling {
+                    // A site never crawled waits for its probe.
+                    if s.paused || s.crawling || (s.crawls == 0 && s.probed == 0) {
                         continue;
                     }
                     if s.next_crawl <= t {
@@ -1445,6 +1486,7 @@ impl Daemon {
                 (
                     std::cmp::Reverse((score.ln_1p() * 4.0) as i64),
                     s.last_crawl,
+                    std::cmp::Reverse((s.probe_score * 10.0) as i64),
                     rotation(u),
                 )
             });
@@ -1465,6 +1507,88 @@ impl Daemon {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+    }
+
+    /// Probes the next site never crawled nor probed: one fetch of its
+    /// homepage says whether it is up, and how promising (see
+    /// [`SourceState::probe_score`]). False when none is left.
+    fn probe_next(&self) -> bool {
+        static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let url = {
+            let mut st = lock(&self.state);
+            if st.stop || st.paused {
+                return false;
+            }
+            let Some(s) = st
+                .sources
+                .values_mut()
+                .find(|s| !s.paused && !s.probing && s.crawls == 0 && s.probed == 0)
+            else {
+                return false;
+            };
+            s.probing = true;
+            s.url.clone()
+        };
+        let config = self.config();
+        let res = crate::network::fetch(&crate::network::FetchRequest::get(&url), &config);
+        let (err, score) = match res {
+            Ok(r) if (200..400).contains(&r.status) => {
+                (String::new(), self.probe_score(&url, &r.text()))
+            }
+            Ok(r) => (format!("status {}", r.status), 0.0),
+            Err(e) => (e.to_string(), 0.0),
+        };
+        metrics::incr(if err.is_empty() {
+            "daemon.probes_up"
+        } else {
+            "daemon.probes_down"
+        });
+        let mut st = lock(&self.state);
+        if let Some(s) = st.sources.get_mut(&url) {
+            s.probing = false;
+            s.probed = now().max(1);
+            s.probe_score = score;
+            if !err.is_empty() {
+                // Down: counted as a failed crawl, tried again later.
+                s.probe_error = err.clone();
+                s.last_error = err;
+                s.failures += 1;
+                s.next_crawl = now() + 6 * 3600;
+            }
+        }
+        let n = PROBES.fetch_add(1, Ordering::Relaxed) + 1;
+        if n.is_multiple_of(100) {
+            self.save_state(&st);
+        }
+        self.changed.notify_all();
+        true
+    }
+
+    /// What a homepage promises: the sum of the link model's best twenty
+    /// values of its links on the same site, and two for each anchor whose
+    /// text names a watched term.
+    fn probe_score(&self, url: &str, html: &str) -> f64 {
+        let doc = crate::dom::Document::parse(html);
+        let site = site_of(url);
+        let watch = self.watch();
+        let watching = !watch.is_empty();
+        let mut values = Vec::new();
+        let mut watched = 0.0;
+        for a in doc.find_all(doc.root(), "a") {
+            let Some(href) = doc.attr(a, "href") else {
+                continue;
+            };
+            let link = crate::urls::urljoin_if_valid(url, href);
+            if link.is_empty() || site_of(&link) != site || link == url {
+                continue;
+            }
+            values.push(self.profiles.link_value(&link, url, watching));
+            if watching && !watch.matches_text(&doc.text(a)).is_empty() {
+                watched += 2.0;
+            }
+        }
+        values.sort_by(|a, b| b.total_cmp(a));
+        values.iter().take(20).sum::<f64>() + watched
     }
 
     fn run_crawl(&self, url: &str) {
