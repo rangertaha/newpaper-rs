@@ -8,6 +8,15 @@ All notable changes to this project are kept here. The format follows
 
 ### Fixed
 
+- Resolving an entity counts its co-occurrence in one SQL query over its
+  latest 200 articles, instead of reading back every article link of
+  every candidate. In iteration 17 writing one article's entities took
+  500 ms and grew as the hour went on.
+- When the enrichment queue is full the server leaves the article
+  unenriched for `rnews db enrich` (counted as
+  `daemon_enrich_deferred_total`) instead of writing it inline, which
+  held up storing: 1,385 inline writes had left 256 articles waiting.
+
 - When the CPU share leaves fewer replicas than the nodes want, they go
   to the node with the most work per replica, not to every node in
   proportion: on a busy machine the store node had one replica and 170
