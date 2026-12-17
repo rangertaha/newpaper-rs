@@ -31,6 +31,8 @@ const STORE_REPLICAS: usize = 1;
 const STORE_BATCH: usize = 32;
 /// How often the supervisor looks.
 const SUPERVISE: Duration = Duration::from_secs(1);
+/// Nodes doing CPU work, one replica each at least: parse and enrich.
+const CPU_NODES: usize = 2;
 /// The longest a crawl waits for its articles.
 pub(crate) const CRAWL_WAIT: Duration = Duration::from_secs(900);
 
@@ -182,10 +184,15 @@ pub(crate) fn build(d: Weak<Daemon>) -> Arc<Graph<Item>> {
             loop {
                 std::thread::sleep(SUPERVISE);
                 let Some(g) = w.upgrade() else { break };
-                // Parsing and enriching are CPU work: replicas past the
-                // machine's CPU share would only wait; storing gets its
-                // own on top.
-                g.supervise(crate::load::slots(cores).max(2) + STORE_REPLICAS);
+                // Parsing and enriching are CPU work: past their one
+                // replica each, they share the machine's CPU share, but
+                // never less than half the cores. On a busy machine the
+                // share falls to its floor (the fetchers' CPU counts as
+                // ours), and three replicas for three nodes left parsing
+                // at one with 256 pages waiting while downloads went on.
+                // Storing gets its own on top.
+                let extra = crate::load::slots(cores).max(cores.div_ceil(2));
+                g.supervise(CPU_NODES + extra + STORE_REPLICAS);
             }
         });
     if let Err(e) = started {
