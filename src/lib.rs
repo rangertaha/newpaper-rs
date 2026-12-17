@@ -33,6 +33,7 @@ pub mod eval;
 pub mod extractors;
 pub mod feedback;
 pub mod feeds;
+pub mod flow;
 pub mod frontier;
 pub mod help;
 pub mod http_cache;

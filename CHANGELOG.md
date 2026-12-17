@@ -64,6 +64,14 @@ All notable changes to this project are kept here. The format follows
 - Search providers: `rnews discover`, `rnews providers`, the MCP `discover` tool, `Client::add_leads` and `[[providers]]` (still read in older files, and ignored). Servers still take articles a client sends (`AddArticles`) and crawl their sites.
 
 ### Added
+
+- `flow`: a small streaming engine for the pipeline. Nodes are joined by
+  bounded queues into chains or graphs (fan-out to branches, fan-in to one
+  node, `Join` by key). A supervisor sets each node's worker replicas from
+  its arrival rate and service time, drains backlogs within 2 s and stays
+  inside a replica budget. Every node reports replicas, target, queue,
+  arrived, done, emitted and service and wait times (Prometheus, labelled
+  `node`), and items with a URL get a span per node in `spans.jsonl`.
 - `make promote LEARNED=dir` folds a running service's learning into the models compiled into the binary: the learned body model replaces `resources/model/blocks.json` when its mean F1 on the ScrapingHub and NAEB sets is no worse than the shipped one's (within 0.005), and the article classifier goes into `resources/model/profiles.json.gz`, which a first run starts from. Per-site profiles are merged only with `--with-sites`, for builds never scored on those sites.
 - Probes: before its first crawl, every site gets one homepage fetch that decides whether it is up (a failed probe counts as a failed crawl and is tried again in six hours) and scores what it promises (the link model's value of its best twenty links, plus two for each anchor naming a watched term); first crawls go to the highest. `probed`, `probe_error` and `probe_score` are kept in the source state; counters `daemon.probes_up` / `daemon.probes_down`.
 - New RPCs for clients: ListEntities, ListTopics, ArticleInsight (an article's publisher, topics and entities), DeleteArticle and Stats (the store's counts and quality report); ListArticles takes a `topic`; a source's status has its failures, stored articles and score.
