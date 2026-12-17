@@ -27,6 +27,7 @@ All notable changes to this project are kept here. The format follows
 - Two-word phrases that the text also writes in lower case ("Roll Call", "House Clerk") are no longer people; "U.S. House" and the like are organizations; capitalized datelines ("LONDON") are written as names.
 
 ### Changed
+- The body model retrains when its labelled set has grown by a quarter (at least 12 pages), not every 12 pages, and trains on one thread: on 14k sites it retrained every minute or two, re-reading every page, and its CPU shrank the crawl.
 - The load governor leaves itself half a core on a busy machine (was a quarter), as gnews does.
 - Relicensed under the GNU GPL, version 3 or later (was MIT), to build the terminal interface on ctm (GPL-3.0-or-later). The code from newspaper4k keeps its MIT notice in NOTICE.
 - Minimum Rust is 1.95 (ctm's).
