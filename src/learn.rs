@@ -220,11 +220,9 @@ impl Learner {
         }
         metrics::incr("learn.examples");
         self.new.fetch_add(1, Ordering::Relaxed);
-        let _ = self
-            .count
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                Some((n + 1).min(MAX_EXAMPLES))
-            });
+        let n = self.count.load(Ordering::Relaxed);
+        self.count
+            .store((n + 1).min(MAX_EXAMPLES), Ordering::Relaxed);
         self.prune();
         true
     }
