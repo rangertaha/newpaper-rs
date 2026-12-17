@@ -790,6 +790,10 @@ fn stamp() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// Latest articles of a candidate entity its co-occurrence is counted
+/// over.
+const COOCCURRENCE_SAMPLE: usize = 200;
+
 /// Steps 2 to 4 of resolution: the stored entity a group of names means,
 /// or none for a new one.
 async fn resolve_group(
@@ -849,28 +853,31 @@ async fn resolve_group(
         let cooccurrence = if others.is_empty() {
             None
         } else {
-            let mine: Vec<i64> = article_entity::Entity::find()
-                .filter(article_entity::Column::EntityId.eq(e.id))
-                .all(db)
-                .await?
+            // Counted by SQLite over the entity's latest articles: a
+            // popular one has thousands, and reading them all back for
+            // every candidate made each article slower to enrich than
+            // the last.
+            let list = others
                 .iter()
-                .map(|l| l.article_id)
-                .collect();
-            let shared = if mine.is_empty() {
-                0
-            } else {
-                let mut with: Vec<i64> = article_entity::Entity::find()
-                    .filter(article_entity::Column::ArticleId.is_in(mine))
-                    .filter(article_entity::Column::EntityId.is_in(others.to_vec()))
-                    .all(db)
-                    .await?
-                    .iter()
-                    .map(|l| l.entity_id)
-                    .collect();
-                with.sort();
-                with.dedup();
-                with.len()
-            };
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            // Ids only (integers): nothing to escape.
+            let sql = format!(
+                "SELECT COUNT(DISTINCT b.entity) AS n FROM mentions b \
+                 WHERE b.entity IN ({list}) AND b.article IN \
+                 (SELECT article FROM mentions WHERE entity = {} \
+                  ORDER BY article DESC LIMIT {COOCCURRENCE_SAMPLE})",
+                e.id
+            );
+            let shared: i64 = db
+                .query_one_raw(sea_orm::Statement::from_string(
+                    db.get_database_backend(),
+                    sql,
+                ))
+                .await?
+                .and_then(|r| r.try_get::<i64>("", "n").ok())
+                .unwrap_or(0);
             Some((shared as f64 / (others.len().min(3)) as f64).min(1.0))
         };
         let topics = if article_topics.is_empty() {

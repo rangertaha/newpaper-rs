@@ -2,9 +2,10 @@
 //! so a crawl moves on to its next download as soon as the article's row
 //! is stored.
 //!
-//! One thread writes, in order. The queue is bounded: when it is full the
-//! crawl writes inline, which slows the crawl down to what the database
-//! can take instead of letting the queue grow without end.
+//! One thread writes, in order. The queue is bounded: when it is full a
+//! job is written inline by its sender ([`Full::Inline`]), or left for a
+//! later `rnews db enrich` ([`Full::Defer`], the server's choice: storing
+//! articles comes first, and an inline write held up the store node).
 
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
@@ -18,8 +19,19 @@ pub const QUEUE: usize = 4096;
 
 type Job = (i64, Enrichment, String);
 
+/// What a full queue does with a new job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Full {
+    /// Written now, by the sender.
+    Inline,
+    /// Left for later.
+    Defer,
+}
+
 /// The background writer of enrichments.
 pub struct Writer {
+    mode: Full,
+    deferred: std::sync::atomic::AtomicU64,
     store: Arc<SqliteStore>,
     tx: Mutex<Option<SyncSender<Job>>>,
     /// Jobs sent and not yet written.
@@ -34,8 +46,9 @@ fn write(store: &SqliteStore, (id, e, url): &Job) {
 }
 
 impl Writer {
-    /// A writer of `store` holding at most `queue` jobs.
-    pub fn new(store: Arc<SqliteStore>, queue: usize) -> Self {
+    /// A writer of `store` holding at most `queue` jobs; `mode` says what
+    /// happens to one sent when it is full.
+    pub fn new(store: Arc<SqliteStore>, queue: usize, mode: Full) -> Self {
         let (tx, rx) = sync_channel::<Job>(queue.max(1));
         let pending = Arc::new((Mutex::new(0usize), Condvar::new()));
         let (s, p) = (Arc::clone(&store), Arc::clone(&pending));
@@ -55,14 +68,18 @@ impl Writer {
             log::warn!("no background writer ({e}): enrichments are written inline");
         }
         Writer {
+            mode,
+            deferred: std::sync::atomic::AtomicU64::new(0),
             store,
             tx: Mutex::new(started.ok().map(|_| tx)),
             pending,
         }
     }
 
-    /// Writes the enrichment of stored article `id`: in the background
-    /// when there is room, else now.
+    /// Writes the enrichment of stored article `id` in the background.
+    /// When the queue is full the article stays unenriched for now
+    /// ([`Writer::deferred`] counts them; `rnews db enrich` adds them later):
+    /// storing articles comes first.
     pub fn send(&self, id: i64, e: Enrichment, url: &str) {
         let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let job = (id, e, url.to_string());
@@ -80,8 +97,22 @@ impl Writer {
             }
             None => job,
         };
-        metrics::incr("daemon.enrich_inline");
-        write(&self.store, &job);
+        match self.mode {
+            Full::Inline => {
+                metrics::incr("daemon.enrich_inline");
+                write(&self.store, &job);
+            }
+            Full::Defer => {
+                metrics::incr("daemon.enrich_deferred");
+                self.deferred
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Enrichments not written because the queue was full.
+    pub fn deferred(&self) -> u64 {
+        self.deferred.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Waits until every job sent so far is written.
@@ -103,7 +134,7 @@ mod tests {
     #[test]
     fn writes_in_the_background_and_inline_when_full() {
         let store = Arc::new(SqliteStore::memory().unwrap());
-        let w = Writer::new(Arc::clone(&store), 1);
+        let w = Writer::new(Arc::clone(&store), 1, Full::Inline);
         let mut ids = Vec::new();
         for i in 0..5 {
             let mut c = crate::Config::default();
@@ -131,5 +162,23 @@ mod tests {
                 "article {id} has no entities"
             );
         }
+    }
+
+    #[test]
+    fn a_full_queue_defers_instead_of_writing_inline() {
+        let store = Arc::new(SqliteStore::memory().unwrap());
+        // No room at all: a zero queue still holds one, so send many.
+        let w = Writer::new(Arc::clone(&store), 1, Full::Defer);
+        let e = crate::insight::Enrichment {
+            topics: vec![],
+            publisher: String::new(),
+            entities: vec![],
+        };
+        for id in 0..200 {
+            w.send(id, e.clone(), "https://news.example/x");
+        }
+        w.flush();
+        assert!(w.deferred() > 0, "some were left for later");
+        assert!(w.deferred() < 200, "some were written");
     }
 }

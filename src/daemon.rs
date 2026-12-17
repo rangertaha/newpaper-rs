@@ -763,7 +763,11 @@ impl Daemon {
             scores: Mutex::new((0, Arc::new(HashMap::new()))),
             watch,
             model,
-            writer: crate::writer::Writer::new(Arc::clone(&store), crate::writer::QUEUE),
+            writer: crate::writer::Writer::new(
+                Arc::clone(&store),
+                crate::writer::QUEUE,
+                crate::writer::Full::Defer,
+            ),
             store,
             state: Mutex::new(State {
                 sources,
