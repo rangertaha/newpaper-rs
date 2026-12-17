@@ -8,6 +8,14 @@ All notable changes to this project are kept here. The format follows
 
 ### Fixed
 
+- Authors: web addresses and social sites ("www.crosswalk.com",
+  "www.facebook.com") are not kept as names; a page whose author
+  elements hold more than four names (a sidebar of the site's writers)
+  keeps its structured-data authors, or its first byline; "Contributor",
+  "Correspondent", "Columnist" and "Staff Writer" after a name are
+  dropped. Found in a sample of iteration 19's articles: 4 of 15 had a
+  wrong author.
+
 - Entity resolution applies its rules (same Wikidata ID, same name and
   type, a lone surname's one person) before reading any candidate's
   topics or co-occurrence, which only scoring uses (the Go port's
