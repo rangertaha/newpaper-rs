@@ -665,6 +665,67 @@ pub mod name_form {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// Extraction and URL rules, stored once per scope (see
+/// [`crate::rules`]). The Go port's `rules` table.
+pub mod rule {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "rules")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        /// `global`, `cms:<family>` or `site:<domain>`.
+        #[sea_orm(indexed)]
+        pub scope: String,
+        /// title, authors, published, body or links.
+        pub field: String,
+        /// css, xpath, regex or url.
+        pub kind: String,
+        pub pattern: String,
+        pub version: i64,
+        /// Held-out F1.
+        pub score: f64,
+        pub pages: i64,
+        pub created: String,
+        pub updated: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// A site's writers: each byline seen on the site and the entity it is.
+/// The Go port's `rosters` table.
+pub mod roster {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "rosters")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub site: String,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub entity: i64,
+        /// The byline as the site writes it.
+        pub name: String,
+        /// "author".
+        pub role: String,
+        pub articles: i64,
+        pub first: String,
+        pub last: String,
+        /// The writer's page on the site, if it links one.
+        pub url: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 /// Which entities an article names, and how often.
 pub mod article_entity {
     use sea_orm::entity::prelude::*;
@@ -1760,6 +1821,14 @@ impl SqliteStore {
             table!(entity::Entity);
             table!(article_entity::Entity);
             table!(name_form::Entity);
+            table!(rule::Entity);
+            table!(roster::Entity);
+            // One copy of a rule per scope, as in the Go port.
+            db.execute_unprepared(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_rules_unique \
+                 ON rules(scope, field, kind, pattern)",
+            )
+            .await?;
             // UNIQUE(type, key), as in the Go port's schema.
             db.execute_unprepared(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_entities_type_key ON entities(type, key)",
@@ -1779,6 +1848,166 @@ impl SqliteStore {
             rt,
             links: crate::linkcache::LinkCache::new(),
         })
+    }
+
+    /// Stores a rule, or its new score if the scope has it already.
+    /// Returns its id.
+    pub fn put_rule(
+        &self,
+        scope: &str,
+        field: &str,
+        kind: &str,
+        pattern: &str,
+        score: f64,
+        pages: i64,
+    ) -> Result<i64> {
+        Ok(self.block(async {
+            let now = stamp();
+            let old = rule::Entity::find()
+                .filter(rule::Column::Scope.eq(scope))
+                .filter(rule::Column::Field.eq(field))
+                .filter(rule::Column::Kind.eq(kind))
+                .filter(rule::Column::Pattern.eq(pattern))
+                .one(&self.db)
+                .await?;
+            Ok::<_, sea_orm::DbErr>(match old {
+                Some(m) => {
+                    let id = m.id;
+                    let mut a = rule::ActiveModel::from(m.clone());
+                    a.score = Set(score);
+                    a.pages = Set(pages);
+                    a.version = Set(m.version + 1);
+                    a.updated = Set(now);
+                    a.update(&self.db).await?;
+                    id
+                }
+                None => {
+                    rule::ActiveModel {
+                        scope: Set(scope.into()),
+                        field: Set(field.into()),
+                        kind: Set(kind.into()),
+                        pattern: Set(pattern.into()),
+                        version: Set(1),
+                        score: Set(score),
+                        pages: Set(pages),
+                        created: Set(now.clone()),
+                        updated: Set(now),
+                        ..Default::default()
+                    }
+                    .insert(&self.db)
+                    .await?
+                    .id
+                }
+            })
+        })?)
+    }
+
+    /// The rules of the given scopes; all of them for none.
+    pub fn rules(&self, scopes: &[String]) -> Result<Vec<crate::rules::Rule>> {
+        let mut q = rule::Entity::find();
+        if !scopes.is_empty() {
+            q = q.filter(rule::Column::Scope.is_in(scopes.to_vec()));
+        }
+        Ok(self
+            .block(q.all(&self.db))?
+            .into_iter()
+            .map(|m| crate::rules::Rule {
+                id: m.id,
+                scope: m.scope,
+                field: m.field,
+                kind: m.kind,
+                pattern: m.pattern,
+                version: m.version,
+                score: m.score,
+                pages: m.pages,
+            })
+            .collect())
+    }
+
+    /// Makes the changes [`crate::rules::promotions`] calls for, in one
+    /// transaction.
+    pub fn apply_rule_changes(&self, changes: &[crate::rules::Change]) -> Result<()> {
+        use crate::rules::Change;
+        for c in changes {
+            if let Change::Promote {
+                scope,
+                field,
+                kind,
+                pattern,
+                score,
+                pages,
+            } = c
+            {
+                self.put_rule(scope, field, kind, pattern, *score, *pages)?;
+            }
+        }
+        let gone: Vec<i64> = changes
+            .iter()
+            .filter_map(|c| match c {
+                Change::Remove(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        if !gone.is_empty() {
+            self.block(
+                rule::Entity::delete_many()
+                    .filter(rule::Column::Id.is_in(gone))
+                    .exec(&self.db),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Adds an article to a writer of a site's roster.
+    pub fn roster_add(&self, site: &str, entity: i64, name: &str, url: &str) -> Result<()> {
+        self.block(async {
+            let now = stamp();
+            match roster::Entity::find_by_id((site.to_string(), entity))
+                .one(&self.db)
+                .await?
+            {
+                Some(m) => {
+                    let mut a = roster::ActiveModel::from(m.clone());
+                    a.articles = Set(m.articles + 1);
+                    a.last = Set(now);
+                    if m.url.is_empty() && !url.is_empty() {
+                        a.url = Set(url.into());
+                    }
+                    a.update(&self.db).await?;
+                }
+                None => {
+                    roster::ActiveModel {
+                        site: Set(site.into()),
+                        entity: Set(entity),
+                        name: Set(name.into()),
+                        role: Set("author".into()),
+                        articles: Set(1),
+                        first: Set(now.clone()),
+                        last: Set(now),
+                        url: Set(url.into()),
+                    }
+                    .insert(&self.db)
+                    .await?;
+                }
+            }
+            Ok::<_, sea_orm::DbErr>(())
+        })?;
+        Ok(())
+    }
+
+    /// A site's writers, the most published first: (entity, name,
+    /// articles, url).
+    pub fn roster(&self, site: &str) -> Result<Vec<(i64, String, i64, String)>> {
+        Ok(self
+            .block(
+                roster::Entity::find()
+                    .filter(roster::Column::Site.eq(site))
+                    .order_by_desc(roster::Column::Articles)
+                    .all(&self.db),
+            )?
+            .into_iter()
+            .map(|m| (m.entity, m.name, m.articles, m.url))
+            .collect())
     }
 
     /// Runs SQL statements, panicking on failure: for tests.
@@ -2730,6 +2959,8 @@ impl Store for SqliteStore {
                 .map(|t| crate::topics::top_level(&t.0))
                 .unwrap_or_default();
             let mut fresh: Vec<i64> = Vec::new();
+            // The article's writers, for its site's roster.
+            let mut writers: Vec<(i64, String)> = Vec::new();
             // Mentions per entity, its role the strongest given (author,
             // publisher, none).
             let mut links: std::collections::BTreeMap<i64, (String, i64)> = Default::default();
@@ -2788,6 +3019,9 @@ impl Store for SqliteStore {
                 {
                     fresh.push(f);
                     resolved.push(f);
+                    if role == "author" {
+                        writers.push((f, g.name.clone()));
+                    }
                     let l = links.entry(f).or_default();
                     for e in &members {
                         l.1 += Ord::max(e.mentions, 1);
@@ -2870,6 +3104,9 @@ impl Store for SqliteStore {
                     links_cache.put(&g.entity_type, &key, &scope, id, &forms);
                 }
                 resolved.push(id);
+                if role == "author" {
+                    writers.push((id, g.name.clone()));
+                }
                 let l = links.entry(id).or_default();
                 for e in &members {
                     l.1 += Ord::max(e.mentions, 1);
@@ -2899,6 +3136,35 @@ impl Store for SqliteStore {
                     ids.join(",")
                 ))
                 .await?;
+            }
+            if !site.is_empty() {
+                let now = stamp();
+                for (id, name) in &writers {
+                    roster::Entity::insert(roster::ActiveModel {
+                        site: Set(site.clone()),
+                        entity: Set(*id),
+                        name: Set(name.clone()),
+                        role: Set("author".into()),
+                        articles: Set(1),
+                        first: Set(now.clone()),
+                        last: Set(now.clone()),
+                        url: Set(String::new()),
+                    })
+                    .on_conflict(
+                        sea_orm::sea_query::OnConflict::columns([
+                            roster::Column::Site,
+                            roster::Column::Entity,
+                        ])
+                        .value(
+                            roster::Column::Articles,
+                            Expr::col(roster::Column::Articles).add(1),
+                        )
+                        .update_column(roster::Column::Last)
+                        .to_owned(),
+                    )
+                    .exec(db)
+                    .await?;
+                }
             }
             recount_entities(db, &touched).await?;
             txn.commit().await
@@ -3638,6 +3904,70 @@ mod tests {
         let who = entity_of(&s, f, "world health organization");
         let g = with_names(&s, 7, &[("ORG", "WHO", "")]);
         assert_eq!(entity_of(&s, g, "who"), who);
+    }
+
+    #[test]
+    fn rules_are_stored_once_and_promoted() {
+        let s = SqliteStore::memory().unwrap();
+        for d in ["a", "b", "c"] {
+            s.put_rule(
+                &format!("site:{d}.example"),
+                "body",
+                "css",
+                ".entry-content",
+                0.9,
+                10,
+            )
+            .unwrap();
+        }
+        // The same again: a new score, not a second copy.
+        let id = s
+            .put_rule("site:a.example", "body", "css", ".entry-content", 0.95, 12)
+            .unwrap();
+        let all = s.rules(&[]).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all.iter().find(|r| r.id == id).unwrap().version, 2);
+        let family = ["a", "b", "c"]
+            .iter()
+            .map(|d| (format!("{d}.example"), "wordpress".to_string()))
+            .collect();
+        s.apply_rule_changes(&crate::rules::promotions(&all, &family))
+            .unwrap();
+        let all = s.rules(&[]).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].scope, "cms:wordpress");
+        assert_eq!(all[0].pages, 32);
+    }
+
+    #[test]
+    fn a_sites_writers_are_its_roster() {
+        let s = SqliteStore::memory().unwrap();
+        s.roster_add("a.example", 7, "Jane Doe", "").unwrap();
+        s.roster_add(
+            "a.example",
+            7,
+            "Jane Doe",
+            "https://a.example/author/jane-doe/",
+        )
+        .unwrap();
+        s.roster_add("a.example", 8, "John Roe", "").unwrap();
+        // Saving an article's authors adds them to its site's roster.
+        with_names(&s, 1, &[("PERSON", "Mary Major", "author")]);
+        with_names(&s, 2, &[("PERSON", "Mary Major", "author")]);
+        let w = s.roster("example.com").unwrap();
+        assert_eq!((w[0].1.as_str(), w[0].2), ("Mary Major", 2));
+        let r = s.roster("a.example").unwrap();
+        assert_eq!(
+            r[0],
+            (
+                7,
+                "Jane Doe".into(),
+                2,
+                "https://a.example/author/jane-doe/".into()
+            )
+        );
+        assert_eq!(r.len(), 2);
+        assert!(s.roster("b.example").unwrap().is_empty());
     }
 
     #[test]

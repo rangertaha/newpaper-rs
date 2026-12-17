@@ -170,6 +170,18 @@ All notable changes to this project are kept here. The format follows
 
 ### Added
 
+- Rules shared by scope (`rules` table, the Go port's schema): an
+  extraction or URL rule (CSS, XPath, regex, URL pattern) is stored once
+  for `global`, a publishing platform (`cms:wordpress`, `cms:blox`,
+  `cms:arc`, ...) or one site (`site:<domain>`). A page uses its site's
+  rule, else its platform's, else the global one. The same rule winning on
+  three sites of a platform becomes the platform's, and on three
+  platforms global, and the copies go. Platforms are told from the
+  generator tag and asset paths.
+- Site rosters (`rosters` table): each author saved with an article is
+  added to its site's roster, with their article count and first and
+  last seen.
+
 - `flow`: a small streaming engine for the pipeline. Nodes are joined by
   bounded queues into chains or graphs (fan-out to branches, fan-in to one
   node, `Join` by key). A supervisor sets each node's worker replicas from
