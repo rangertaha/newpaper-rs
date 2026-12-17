@@ -8,6 +8,10 @@ All notable changes to this project are kept here. The format follows
 
 ### Fixed
 
+- Parsing and enriching always get at least half the cores between them,
+  past one replica each. On a busy machine the CPU share fell to its
+  floor and the crawl graph ran one parser with 256 pages waiting.
+
 - The frontier holds at most 8 downloaded pages for each crawl that is
   not taking them yet; its fetchers wait instead of downloading more. In
   iteration 18 parsing fell behind and the server grew to 3.4 GB of its
