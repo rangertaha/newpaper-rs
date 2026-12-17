@@ -8,6 +8,11 @@ All notable changes to this project are kept here. The format follows
 
 ### Fixed
 
+- The frontier holds at most 8 downloaded pages for each crawl that is
+  not taking them yet; its fetchers wait instead of downloading more. In
+  iteration 18 parsing fell behind and the server grew to 3.4 GB of its
+  4 GB cgroup in 15 minutes with pages nobody had read.
+
 - Resolving an entity counts its co-occurrence in one SQL query over its
   latest 200 articles, instead of reading back every article link of
   every candidate. In iteration 17 writing one article's entities took

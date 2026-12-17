@@ -32,6 +32,8 @@ pub const FEED_ITEM: i64 = 50_000;
 pub const REALTIME: i64 = 200_000;
 /// Hours over which `REALTIME` falls to nothing.
 const REALTIME_HOURS: f64 = 48.0;
+/// Pages one asker's fetchers may have waiting for it.
+const REPLY_BUFFER: usize = 8;
 
 /// The priority a link gets for having been published `age` ago.
 pub fn freshness(age: chrono::Duration) -> i64 {
@@ -50,7 +52,7 @@ struct Job {
     queued: std::time::SystemTime,
     config: Arc<Config>,
     index: usize,
-    reply: mpsc::Sender<(usize, Option<FetchResponse>)>,
+    reply: mpsc::SyncSender<(usize, Option<FetchResponse>)>,
 }
 
 impl PartialEq for Job {
@@ -229,7 +231,10 @@ impl Frontier {
         config: &Config,
         mut each: impl FnMut(usize, Option<FetchResponse>),
     ) {
-        let (tx, rx) = mpsc::channel();
+        // Bounded: a fetcher whose asker is not taking its pages (its
+        // parsing has fallen behind) waits with one page instead of
+        // downloading more into memory.
+        let (tx, rx) = mpsc::sync_channel(REPLY_BUFFER);
         let config = Arc::new(config.clone());
         {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -315,7 +320,7 @@ mod tests {
         let f = Frontier::new();
         let mut c = Config::default();
         c.max_per_site = 1;
-        let tx = mpsc::channel().0;
+        let tx = mpsc::sync_channel(64).0;
         let job = |url: &str, priority, seq| Job {
             url: url.into(),
             site: site_of(url),
@@ -351,7 +356,7 @@ mod tests {
     fn picks_stay_cheap_with_thousands_of_sites() {
         let f = Frontier::new();
         let c = Arc::new(Config::default());
-        let tx = mpsc::channel().0;
+        let tx = mpsc::sync_channel(64).0;
         {
             let mut q = f.queue.lock().unwrap();
             for i in 0..20_000u64 {
