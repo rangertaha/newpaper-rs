@@ -68,6 +68,8 @@ pub mod spans;
 pub mod text;
 pub mod urls;
 pub mod watch;
+#[cfg(feature = "daemon")]
+pub mod writer;
 
 #[cfg(feature = "db")]
 pub mod backfill;

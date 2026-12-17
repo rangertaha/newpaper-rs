@@ -101,6 +101,22 @@ pub struct Args {
 /// Runs the server from command-line arguments (the first is the program
 /// name), logging at info unless RUST_LOG says otherwise, and exits the
 /// process on error.
+/// Keeps glibc to two malloc arenas, unless `MALLOC_ARENA_MAX` says
+/// otherwise. glibc gives each busy thread its own (up to 8 per core),
+/// and with a hundred download threads their freed pages stay with the
+/// process: the server grew past 3 GB holding about 100 MB of data.
+fn limit_malloc_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        const M_ARENA_MAX: libc::c_int = -8;
+        // SAFETY: mallopt only changes a malloc setting; called before
+        // the server starts its threads.
+        unsafe {
+            libc::mallopt(M_ARENA_MAX, 2);
+        }
+    }
+}
+
 pub fn main_from<I, T>(args: I)
 where
     I: IntoIterator<Item = T>,
@@ -108,6 +124,7 @@ where
 {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .try_init();
+    limit_malloc_arenas();
     if let Err(e) = run(crate::help::parse::<Args, _, _>(args)) {
         log::error!("{e}");
         std::process::exit(1);

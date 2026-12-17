@@ -670,6 +670,9 @@ pub struct Daemon {
     base: (Settings, Config),
     profiles: Profiles,
     pub store: Arc<SqliteStore>,
+    /// Writes saved articles' topics, publishers and entities off the
+    /// crawl's path.
+    writer: crate::writer::Writer,
     state: Mutex<State>,
     /// Wakes the scheduler when the schedule changes.
     changed: Condvar,
@@ -727,6 +730,7 @@ impl Daemon {
             scores: Mutex::new((0, Arc::new(HashMap::new()))),
             watch,
             model,
+            writer: crate::writer::Writer::new(Arc::clone(&store), crate::writer::QUEUE),
             store,
             state: Mutex::new(State {
                 sources,
@@ -1463,6 +1467,12 @@ impl Daemon {
     }
 
     /// Stops scheduling; running crawls finish.
+    /// Waits until saved articles' topics, publishers and entities are
+    /// written.
+    pub fn flush_writes(&self) {
+        self.writer.flush();
+    }
+
     pub fn stop(&self) {
         let mut st = lock(&self.state);
         st.stop = true;
@@ -1979,6 +1989,8 @@ impl Daemon {
             if let Some(l) = &learner {
                 l.collect(a, &self.config());
             }
+            // Worked out here (CPU only); written by the background writer.
+            let prepared = crate::insight::prepare(a);
             enrich.end();
             // Every article checked trains the site's interest model.
             let matching = crate::spans::Timer::new(&a.url, "match");
@@ -1989,8 +2001,11 @@ impl Daemon {
                 profiles.learn_interest(site, &a.url, from, !rules.is_empty());
             }
             let saving = crate::spans::Timer::new(&a.url, "save");
-            let saved = self.store.save(a);
+            let saved = self.store.save_row(a);
             saving.end();
+            if let (Ok(id), Some(e)) = (&saved, prepared) {
+                self.writer.send(*id, e, &a.url);
+            }
             crate::spans::finish(
                 &a.url,
                 match &saved {

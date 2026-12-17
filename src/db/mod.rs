@@ -1010,26 +1010,18 @@ async fn recount_entities(
     db: &impl sea_orm::ConnectionTrait,
     ids: &[i64],
 ) -> std::result::Result<(), sea_orm::DbErr> {
+    // Counted by SQLite on the entity index: a publisher every article of
+    // its site names has thousands of links, and bringing them all back on
+    // each save made saving slower the more a crawl had saved.
     let ids: std::collections::BTreeSet<i64> = ids.iter().copied().collect();
     for id in ids {
-        let links = article_entity::Entity::find()
-            .filter(article_entity::Column::EntityId.eq(id))
-            .all(db)
-            .await?;
-        let articles: std::collections::BTreeSet<i64> =
-            links.iter().map(|l| l.article_id).collect();
-        entity::Entity::update_many()
-            .col_expr(
-                entity::Column::Articles,
-                sea_orm::sea_query::Expr::value(articles.len() as i64),
-            )
-            .col_expr(
-                entity::Column::Mentions,
-                sea_orm::sea_query::Expr::value(links.iter().map(|l| l.mentions).sum::<i64>()),
-            )
-            .filter(entity::Column::Id.eq(id))
-            .exec(db)
-            .await?;
+        // `id` is an integer: nothing to escape.
+        db.execute_unprepared(&format!(
+            "UPDATE entities SET articles = (SELECT COUNT(*) FROM mentions WHERE entity = {id}), \
+             mentions = (SELECT COALESCE(SUM(count), 0) FROM mentions WHERE entity = {id}) \
+             WHERE id = {id}"
+        ))
+        .await?;
     }
     Ok(())
 }
@@ -1278,7 +1270,20 @@ impl From<&StoredArticle> for StoredArticleView {
 pub trait Store: Send + Sync {
     /// Inserts or updates the article (by URL) and returns its id. A stored
     /// article that was reviewed keeps its reviewed fields.
-    fn save(&self, a: &Article) -> Result<i64>;
+    /// Stores the article and enriches it (topics, publisher, entities).
+    fn save(&self, a: &Article) -> Result<i64> {
+        let id = self.save_row(a)?;
+        // A failure there does not lose the article.
+        if let Err(e) = crate::insight::enrich(self.as_dyn(), id, a) {
+            log::warn!("cannot enrich {}: {e}", a.url);
+        }
+        Ok(id)
+    }
+    /// Stores only the article's row; [`crate::insight::Enrichment`]
+    /// writes the rest.
+    fn save_row(&self, a: &Article) -> Result<i64>;
+    /// The store as a trait object.
+    fn as_dyn(&self) -> &dyn Store;
     fn get(&self, id: i64) -> Result<Option<StoredArticle>>;
     fn get_by_url(&self, url: &str) -> Result<Option<StoredArticle>>;
     /// Which of `urls` are stored (as URL or canonical URL); reads only
@@ -1828,7 +1833,11 @@ impl SqliteStore {
 }
 
 impl Store for SqliteStore {
-    fn save(&self, a: &Article) -> Result<i64> {
+    fn as_dyn(&self) -> &dyn Store {
+        self
+    }
+
+    fn save_row(&self, a: &Article) -> Result<i64> {
         let data = a.to_value()?;
         let now = Utc::now();
         let kind = match a.article_score {
@@ -1895,11 +1904,6 @@ impl Store for SqliteStore {
                 }
             }
         })?;
-        // Every stored article gets its entities (authors and publisher
-        // included) and topics; a failure there does not lose the article.
-        if let Err(e) = crate::insight::enrich(self, id, a) {
-            log::warn!("cannot enrich {}: {e}", a.url);
-        }
         Ok(id)
     }
 
