@@ -2,8 +2,8 @@
 name = "newspaper"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
-license = "MIT"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
 description = "News article discovery and extraction: title, authors, publish date, text, images, videos, keywords and summary from news sites. A Rust port of newspaper4k."
 authors = ["Rangertaha"]
 readme = "README.md"
@@ -31,7 +31,7 @@ default = ["db", "daemon", "tui"]
 # SQLite storage of articles through sea-orm (`newspaper::db`, `newspaper db`).
 db = ["dep:sea-orm", "dep:tokio"]
 # `newspaper tui`: read and review the articles of newspaperd in the terminal.
-tui = ["client", "dep:ratatui"]
+tui = ["client", "dep:ratatui", "dep:ctm", "dep:ctm-widgets", "dep:ctm-app"]
 # Client of newspaperd (`newspaper::client`): gRPC to servers on this
 # machine, HTTP/JSON to remote ones.
 client = ["dep:tonic", "dep:tonic-prost", "dep:prost", "dep:protox", "dep:tonic-prost-build", "dep:tokio", "tokio/rt"]
@@ -79,6 +79,9 @@ prost = { version = "0.14", optional = true }
 tokio = { version = "1", optional = true, features = ["rt"] }
 tokio-stream = { version = "0.1", optional = true, features = ["net"] }
 url = "2"
+ctm = { package = "imux-ctm", version = "0.0.2", optional = true }
+ctm-widgets = { version = "0.0.2", optional = true }
+ctm-app = { version = "0.0.2", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
