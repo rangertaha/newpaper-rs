@@ -7,6 +7,7 @@ All notable changes to this project are kept here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- `rnews server` crawled two sites per share unit when its config set no `workers`, not the daemon's default of eight: after probes, Rust crawled 8 sites at once against gnews's 59.
 - Entity extraction, from an audit of 1,500 crawled articles and cases shared with the Go port:
   - names no longer pick up leading sentence words ("However Trump"), determiners and calls to action ("Get ST"), titles inside a phrase ("G20 Mr Trump"), possessives ("Donald Trump's G20"), a lone letter ("H Res"), trailing "LIVE", or a place after "of" ("Kevin Kiley of California");
   - boilerplate ("Getty Images", "Independent Membership"), lone cue words ("Department"), headlines in capitals or title case, and Greek articles inside a phrase are no longer names;

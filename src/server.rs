@@ -141,7 +141,11 @@ pub fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
     s.min_interval = minutes(a.min_interval.or(fd.min_interval).unwrap_or(10));
     s.max_interval =
         minutes(a.max_interval.or(fd.max_interval).unwrap_or(1440)).max(s.min_interval);
-    s.workers = a.workers.or(fd.workers).unwrap_or(2).max(1);
+    s.workers = a
+        .workers
+        .or(fd.workers)
+        .unwrap_or(crate::daemon::Settings::default().workers)
+        .max(1);
     s.fetchers = fd.fetchers.unwrap_or(16);
     // Three months by default; 0 keeps articles for ever.
     s.article_ttl = Some(fd.article_ttl_days.unwrap_or(90))
