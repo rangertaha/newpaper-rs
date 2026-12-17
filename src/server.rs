@@ -163,7 +163,9 @@ pub fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
         .or(fd.workers)
         .unwrap_or(crate::daemon::Settings::default().workers)
         .max(1);
-    s.fetchers = fd.fetchers.unwrap_or(16);
+    s.fetchers = fd
+        .fetchers
+        .unwrap_or(crate::daemon::Settings::default().fetchers);
     // Three months by default; 0 keeps articles for ever.
     s.article_ttl = Some(fd.article_ttl_days.unwrap_or(90))
         .filter(|&d| d > 0)

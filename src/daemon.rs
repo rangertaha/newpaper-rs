@@ -258,8 +258,10 @@ impl Default for Settings {
             interval: Duration::from_secs(3600),
             min_interval: Duration::from_secs(600),
             max_interval: Duration::from_secs(86400),
-            workers: 8,
-            fetchers: 16,
+            // Crawls mostly wait (on each site's politeness); enough of them
+            // to keep the fetchers busy at two requests per site.
+            workers: 64,
+            fetchers: 128,
             down_retry_max: Duration::from_secs(86400),
             article_ttl: None,
             limit: 50,
@@ -450,6 +452,10 @@ pub struct SourceState {
     pub last_hits: u64,
     #[serde(default)]
     pub last_error: String,
+    /// The site's last refusal (401, 403 or 429): up, but not letting us
+    /// in. Kept apart from `last_error`, which says it is down.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub blocked: String,
     /// Crawls in a row that failed or found nothing.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub failures: u32,
@@ -634,6 +640,14 @@ fn follow_up(new: u64, hits: u64, backlog: u64, backlog_watched: u64, watching: 
 /// doubling (capped by the source's normal wait).
 fn retry_wait(n: u32) -> Duration {
     Duration::from_secs(60u64 << n.saturating_sub(1).min(11))
+}
+
+/// Whether an error is the site refusing us (401, 403 or 429): it is up.
+fn refusal(err: &str) -> bool {
+    static CODE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(status|status code:?)\s*(401|403|429)\b").expect("regex")
+    });
+    CODE.is_match(err)
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -1604,11 +1618,19 @@ impl Daemon {
             s.probed = now().max(1);
             s.probe_score = score;
             if !err.is_empty() {
-                // Down: counted as a failed crawl, tried again later.
+                // Down, or up and refusing: counted as a failed crawl,
+                // tried again later.
                 s.probe_error = err.clone();
-                s.last_error = err;
+                if refusal(&err) {
+                    s.blocked = err;
+                    s.last_error.clear();
+                } else {
+                    s.last_error = err;
+                }
                 s.failures += 1;
                 s.next_crawl = now() + 6 * 3600;
+            } else {
+                s.blocked.clear();
             }
         }
         let n = PROBES.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1777,7 +1799,15 @@ impl Daemon {
             src.last_found = r.found;
             src.last_new = r.new;
             src.last_hits = r.hits.len() as u64;
-            src.last_error = err;
+            if refusal(&err) {
+                src.blocked = err;
+                src.last_error.clear();
+            } else {
+                if err.is_empty() {
+                    src.blocked.clear();
+                }
+                src.last_error = err;
+            }
             src.next_crawl = if std::mem::take(&mut src.again) {
                 now()
             } else {
@@ -3847,6 +3877,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_refusal_is_told_from_a_site_being_down() {
+        assert!(refusal("status 403"));
+        assert!(refusal("status 429"));
+        assert!(refusal(
+            "http error when downloading https://a.example/. Status code: 401"
+        ));
+        assert!(!refusal("status 404"));
+        assert!(!refusal("status 503"));
+        assert!(!refusal("dns error: no such host"));
+        assert!(!refusal(""));
+    }
 
     #[test]
     fn budgets_follow_the_site_yield() {
