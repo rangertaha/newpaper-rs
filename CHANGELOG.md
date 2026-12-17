@@ -28,6 +28,8 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 - The load governor no longer halves or pauses under load: each reading moves the share part of the way to what the free memory and load allow, so work shrinks with a busy machine and grows into a quiet one, never below one of each. Inside a memory-limited cgroup (systemd MemoryMax), the cgroup's limit is the memory it counts. New gauge `load.average`.
+- The governor reads the run queue now (smoothed over about 10 s) instead of the one-minute load, and moves a fifth of the way each reading, so it follows pressure without overshooting and recovers as soon as it ends (as the Go port does). `load.average` reports that smoothed run queue.
+- HTTP errors carry their causes ("error sending request: …: dns error: …").
 - `load.max_scale` defaults to 16 (was 4): on a quiet machine the share, not a fixed cap, decides how far work grows. In a memory-limited cgroup the default memory floor is a tenth of the limit.
 - Requests per site follow the site and the machine: `max_per_site` times the site's health (halved on a refusal, server error or timeout, back by a tenth a clean answer, down to a quarter) and the load share, never more than `max_per_site`, at least one. Gauge `newspaper_concurrency_limit{kind="requests|sites|feeds|per_host"}`, the same as the Go port's; gauges take Prometheus labels.
 - With thousands of sites, memory stays bounded: a site's follow-up pass keeps its 60 best links, expired ones are dropped, and the sources file is written compactly.
