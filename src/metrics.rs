@@ -170,33 +170,54 @@ fn prom_name(name: &str) -> String {
 
 /// The registry in the Prometheus text exposition format.
 pub fn prometheus() -> String {
+    // "name{label=\"x\"}": the labels go after the metric's full name.
+    fn split(k: &str) -> (&str, &str) {
+        k.split_at(k.find('{').unwrap_or(k.len()))
+    }
+    // The labels inside the braces, to join with another.
+    fn inner(labels: &str) -> &str {
+        labels.trim_start_matches('{').trim_end_matches('}')
+    }
     let s = snapshot();
     let mut out = String::new();
-    for (k, v) in &s.counters {
-        let n = prom_name(k);
-        out.push_str(&format!("# TYPE {n}_total counter\n{n}_total {v}\n"));
-    }
     let mut last = String::new();
-    for (k, v) in GAUGES.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        // "name{label=\"x\"}": the labels go after the name as they are.
-        let (name, labels) = k.split_at(k.find('{').unwrap_or(k.len()));
-        let n = prom_name(name);
+    let mut kind = |out: &mut String, n: &str, t: &str| {
         if n != last {
-            out.push_str(&format!("# TYPE {n} gauge\n"));
-            last = n.clone();
+            out.push_str(&format!("# TYPE {n} {t}\n"));
+            last = n.to_string();
         }
+    };
+    for (k, v) in &s.counters {
+        let (name, labels) = split(k);
+        let n = format!("{}_total", prom_name(name));
+        kind(&mut out, &n, "counter");
+        out.push_str(&format!("{n}{labels} {v}\n"));
+    }
+    for (k, v) in GAUGES.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        let (name, labels) = split(k);
+        let n = prom_name(name);
+        kind(&mut out, &n, "gauge");
         out.push_str(&format!("{n}{labels} {v}\n"));
     }
     for (k, t) in &s.timings {
-        let n = format!("{}_seconds", prom_name(k));
-        out.push_str(&format!("# TYPE {n} histogram\n"));
+        let (name, labels) = split(k);
+        let n = format!("{}_seconds", prom_name(name));
+        kind(&mut out, &n, "histogram");
+        let l = inner(labels);
+        let with = |le: &str| {
+            if l.is_empty() {
+                format!("{{le=\"{le}\"}}")
+            } else {
+                format!("{{{l},le=\"{le}\"}}")
+            }
+        };
         for (i, b) in BUCKETS.iter().enumerate() {
             let c = t.buckets.get(i).copied().unwrap_or(0);
-            out.push_str(&format!("{n}_bucket{{le=\"{b}\"}} {c}\n"));
+            out.push_str(&format!("{n}_bucket{} {c}\n", with(&b.to_string())));
         }
-        out.push_str(&format!("{n}_bucket{{le=\"+Inf\"}} {}\n", t.count));
+        out.push_str(&format!("{n}_bucket{} {}\n", with("+Inf"), t.count));
         out.push_str(&format!(
-            "{n}_sum {}\n{n}_count {}\n",
+            "{n}_sum{labels} {}\n{n}_count{labels} {}\n",
             t.sum_seconds, t.count
         ));
     }
@@ -254,6 +275,22 @@ mod tests {
         assert!(p.contains("newspaper_test_limit{kind=\"a\"} 2\n"), "{p}");
         assert_eq!(p.matches("# TYPE newspaper_test_limit gauge").count(), 1);
         assert!(p.contains("newspaper_test_metrics_timing_seconds_count 2"));
+        // Labels go after the full name, joined with the bucket's.
+        observe("test.wait{node=\"x\"}", Duration::from_millis(5));
+        incr("test.panics{node=\"x\"}");
+        let p = prometheus();
+        assert!(
+            p.contains("newspaper_test_wait_seconds_count{node=\"x\"} 1\n"),
+            "{p}"
+        );
+        assert!(
+            p.contains("newspaper_test_wait_seconds_bucket{node=\"x\",le=\"+Inf\"} 1\n"),
+            "{p}"
+        );
+        assert!(
+            p.contains("newspaper_test_panics_total{node=\"x\"} 1\n"),
+            "{p}"
+        );
         assert!(report(&s).contains("test.metrics.counter"));
         assert_eq!(s.ratio("test.metrics.counter", "nope"), 0.0);
     }

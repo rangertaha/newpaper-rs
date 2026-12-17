@@ -8,6 +8,14 @@ All notable changes to this project are kept here. The format follows
 
 ### Fixed
 
+- When the CPU share leaves fewer replicas than the nodes want, they go
+  to the node with the most work per replica, not to every node in
+  proportion: on a busy machine the store node had one replica and 170
+  articles waiting while parsing kept two.
+- Prometheus output puts labels after a metric's full name for counters
+  and timings too (`flow_wait_seconds_count{node="keep"}`, not
+  `flow_wait_node__keep___seconds_count`).
+
 - A crawl stores each article's row and moves on: the article's topics,
   publisher and entities are written by one background writer (at most
   4,096 waiting, inline past that). In the live run a save took 1.5 s at

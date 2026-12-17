@@ -328,6 +328,9 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
     pub fn supervise(&self, budget: usize) {
         let stages: Vec<_> = lock(&self.stages).clone();
         let mut want: Vec<usize> = Vec::with_capacity(stages.len());
+        // Each node's work waiting or arriving per second, in seconds of
+        // service: what a short budget is shared by.
+        let mut work: Vec<f64> = Vec::with_capacity(stages.len());
         for s in &stages {
             let now = Instant::now();
             let arrived = s.stats.arrived.load(Ordering::Relaxed);
@@ -354,6 +357,7 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
                 *r
             };
             let backlog = s.input.len();
+            work.push((backlog as f64 / DRAIN.as_secs_f64() + rate) * service);
             let cur = s.target.load(Ordering::SeqCst);
             let need = demand(rate, service, backlog);
             let need = need.clamp(s.bounds.min.max(1), s.bounds.max.max(1));
@@ -367,16 +371,24 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
             };
             want.push(step.max(s.bounds.min.max(1)));
         }
-        // Over the budget: scale everything above its minimum down evenly.
+        // Over the budget: every node keeps its minimum, and the rest go
+        // one at a time to the node with the most work per replica (the
+        // bottleneck), up to what it wants.
         let total: usize = want.iter().sum();
         if total > budget {
-            let floor: usize = stages.iter().map(|s| s.bounds.min.max(1)).sum();
-            let room = budget.saturating_sub(floor) as f64;
-            let extra = (total - floor) as f64;
-            for (w, s) in want.iter_mut().zip(&stages) {
-                let min = s.bounds.min.max(1);
-                *w = min + (((*w - min) as f64) * room / extra.max(1.0)).floor() as usize;
+            let mut got: Vec<usize> = stages.iter().map(|s| s.bounds.min.max(1)).collect();
+            let mut room = budget.saturating_sub(got.iter().sum());
+            while room > 0 {
+                let best = (0..stages.len())
+                    .filter(|&i| got[i] < want[i])
+                    .max_by(|&a, &b| {
+                        (work[a] / got[a] as f64).total_cmp(&(work[b] / got[b] as f64))
+                    });
+                let Some(i) = best else { break };
+                got[i] += 1;
+                room -= 1;
             }
+            want = got;
         }
         for (s, w) in stages.iter().zip(want) {
             s.target.store(w, Ordering::SeqCst);
@@ -738,6 +750,37 @@ mod tests {
             snap.iter().map(|s| s.target).sum::<usize>() <= 3,
             "{snap:?}"
         );
+        g.stop();
+    }
+
+    #[test]
+    fn a_short_budget_goes_to_the_bottleneck() {
+        let g: Graph<u64> = Graph::new();
+        let b = Bounds {
+            min: 1,
+            max: 8,
+            queue: 10_000,
+        };
+        // "fast" sees more items, each cheap; "slow" fewer, each costly.
+        g.node("fast", b, |_: u64, _: &mut dyn FnMut(u64)| {
+            std::thread::sleep(Duration::from_millis(1));
+        })
+        .node("slow", b, |_: u64, _: &mut dyn FnMut(u64)| {
+            std::thread::sleep(Duration::from_millis(30));
+        });
+        for n in 0..300 {
+            g.send("fast", n).unwrap();
+        }
+        for n in 0..100 {
+            g.send("slow", n).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        g.supervise(4);
+        g.supervise(4);
+        let snap = g.snapshot();
+        let (fast, slow) = (&snap[0], &snap[1]);
+        assert!(fast.target + slow.target <= 4, "{snap:?}");
+        assert!(slow.target >= 2 && slow.target > fast.target, "{snap:?}");
         g.stop();
     }
 
