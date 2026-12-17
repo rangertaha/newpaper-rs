@@ -219,6 +219,8 @@ struct Stage<T> {
     /// Its metric names, labelled with the node.
     m_service: String,
     m_wait: String,
+    /// Time handing items on to full queues downstream.
+    m_blocked: String,
     node: Arc<dyn Node<T>>,
     input: Arc<Queue<(Instant, T)>>,
     outs: Mutex<Vec<Arc<Stage<T>>>>,
@@ -277,6 +279,7 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
             name: name.to_string(),
             m_service: format!("flow.service{{node=\"{name}\"}}"),
             m_wait: format!("flow.wait{{node=\"{name}\"}}"),
+            m_blocked: format!("flow.blocked{{node=\"{name}\"}}"),
             node: Arc::new(node),
             input: Arc::new(Queue::new(bounds.queue)),
             outs: Mutex::new(Vec::new()),
@@ -550,10 +553,15 @@ fn worker<T: Clone + Traced>(s: &Stage<T>, stop: &AtomicBool) {
         let at = std::time::SystemTime::now();
         let outs = lock(&s.outs).clone();
         let mut emitted = 0u64;
+        // Time spent handing items on to full queues downstream: waiting,
+        // not work. Counted as service, it made a node blocked by a full
+        // `store` look slow and win replicas from the real bottleneck.
+        let mut blocked = Duration::ZERO;
         // A node that panics loses its items, not its replica.
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut emit = |t: T| {
                 emitted += 1;
+                let handed = Instant::now();
                 // Fan-out: a copy to every branch but the last.
                 if let Some((last, rest)) = outs.split_last() {
                     for o in rest {
@@ -561,6 +569,7 @@ fn worker<T: Clone + Traced>(s: &Stage<T>, stop: &AtomicBool) {
                     }
                     let _ = deliver(last, t);
                 }
+                blocked += handed.elapsed();
             };
             if items.len() == 1 {
                 s.node.run(items.pop().expect("one item"), &mut emit)
@@ -573,7 +582,10 @@ fn worker<T: Clone + Traced>(s: &Stage<T>, stop: &AtomicBool) {
             log::warn!("flow: node {} panicked on {n} item(s)", s.name);
         }
         s.stats.emitted.fetch_add(emitted, Ordering::Relaxed);
-        let took = started.elapsed();
+        let took = started.elapsed().saturating_sub(blocked);
+        if !blocked.is_zero() {
+            crate::metrics::observe(&s.m_blocked, blocked);
+        }
         // Service time per item: a batch's time shared among its items.
         let each = took / n as u32;
         s.stats

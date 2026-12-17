@@ -329,6 +329,13 @@ impl Article {
         self.doc.as_deref()
     }
 
+    /// Lets go of the parsed page: an article waiting to be stored needs
+    /// its fields and HTML, not the tree, which is several times the size
+    /// of the HTML.
+    pub fn release_doc(&mut self) {
+        self.doc = None;
+    }
+
     fn fail(&mut self, msg: String) {
         self.download_state = DownloadState::FailedResponse;
         self.download_exception_msg = Some(msg);
@@ -453,12 +460,31 @@ impl Article {
     /// Extracts everything from the downloaded HTML with the pipeline, and
     /// feeds the outcome back to the site profile.
     pub fn parse(&mut self) -> Result<&mut Self> {
-        self.ensure_downloaded()?;
         let _t = metrics::Timer::new("article.parse");
-        let doc = metrics::time("article.parse_html", || Document::parse(&self.html));
-        let mut state = ParseState::new(doc);
+        let mut state = self.begin_parse()?;
         let pipeline = self.pipeline.clone();
         pipeline.run(self, &mut state);
+        self.finish_parse(state);
+        Ok(self)
+    }
+
+    /// The first part of [`Article::parse`], for running its steps in
+    /// separate places (the nodes of a graph): the page parsed once.
+    pub fn begin_parse(&mut self) -> Result<ParseState> {
+        self.ensure_downloaded()?;
+        let doc = metrics::time("article.parse_html", || Document::parse(&self.html));
+        Ok(ParseState::new(doc))
+    }
+
+    /// Runs the steps of the article's pipeline in `range` (see
+    /// [`Pipeline::split_at`]).
+    pub fn run_steps(&mut self, state: &mut ParseState, range: std::ops::Range<usize>) {
+        let pipeline = self.pipeline.clone();
+        pipeline.run_steps(self, state, range);
+    }
+
+    /// The last part of [`Article::parse`], after every step ran.
+    pub fn finish_parse(&mut self, state: ParseState) {
         self.is_parsed = true;
         metrics::incr("article.parsed");
         let valid = self.is_valid_body().unwrap_or(false);
@@ -477,7 +503,6 @@ impl Article {
             meta_image_won,
         });
         self.doc = Some(Arc::new(state.doc));
-        Ok(self)
     }
 
     /// Download and parse, then [`Article::nlp`].

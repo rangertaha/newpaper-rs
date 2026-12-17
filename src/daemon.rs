@@ -2031,7 +2031,7 @@ impl Daemon {
                 downloaded += 1;
             }
             // Refused only when the graph stops; the item counts itself out.
-            let _ = g.send("parse", crawl_flow::Item::new(a, &ctx));
+            let _ = g.send("dom", crawl_flow::Item::new(a, &ctx));
         });
         if !ctx.wait(crawl_flow::CRAWL_WAIT) {
             log::warn!(

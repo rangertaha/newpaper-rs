@@ -1,9 +1,20 @@
 //! A crawl's articles on [`crate::flow`]: each page goes from the frontier
-//! to `parse` (extract, validate, drop duplicates), `enrich` (entities,
-//! topics, watch rules: CPU) and `store` (rows written in batches, one
-//! transaction each) as soon as it arrives, instead of every page
-//! of the crawl downloading before any is parsed, and every one parsing
-//! before any is stored. A crawl waits only for its own items.
+//! through
+//!
+//! - `dom`: the page parsed once;
+//! - `meta`: the pipeline's steps before `body` (site rules, title,
+//!   authors, metadata, publish date);
+//! - `gate`: pages that are not articles (section and listing pages) are
+//!   dropped here, before the costly body work;
+//! - `body`: the rest of the pipeline (body, media, text, block model,
+//!   field rules, cleanup, classify); the tree is let go after it;
+//! - `check`: validation and duplicates;
+//! - `enrich`: entities, topics, watch rules (CPU);
+//! - `store`: rows written in batches, one transaction each;
+//!
+//! as soon as it arrives, instead of every page of the crawl downloading
+//! before any is parsed, and every one parsing before any is stored. A
+//! crawl waits only for its own items.
 //!
 //! Each node's replicas are set by the supervisor from what it measures,
 //! within the CPU share of [`crate::load`]; every node reports its metrics
@@ -31,8 +42,9 @@ const STORE_REPLICAS: usize = 1;
 const STORE_BATCH: usize = 32;
 /// How often the supervisor looks.
 const SUPERVISE: Duration = Duration::from_secs(1);
-/// Nodes doing CPU work, one replica each at least: parse and enrich.
-const CPU_NODES: usize = 2;
+/// Nodes doing CPU work, one replica each at least: dom, meta, gate, body,
+/// check and enrich.
+const CPU_NODES: usize = 6;
 /// The longest a crawl waits for its articles.
 pub(crate) const CRAWL_WAIT: Duration = Duration::from_secs(900);
 
@@ -85,6 +97,8 @@ impl Ctx {
 /// One article on its way, and its crawl.
 pub(crate) struct Work {
     article: Mutex<Option<Article>>,
+    /// The parsed page between `dom` and `body`.
+    state: Mutex<Option<crate::pipeline::ParseState>>,
     /// What `enrich` worked out for `store`: the writes to make once the
     /// row is stored, and the watch rules matched.
     checked: Mutex<Option<(Option<crate::insight::Enrichment>, Vec<String>)>>,
@@ -114,6 +128,7 @@ impl Item {
         Item(Arc::new(Work {
             url: a.url.clone(),
             article: Mutex::new(Some(a)),
+            state: Mutex::new(None),
             checked: Mutex::new(None),
             ctx: Arc::clone(ctx),
         }))
@@ -131,14 +146,66 @@ pub(crate) fn build(d: Weak<Daemon>) -> Arc<Graph<Item>> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let g = Arc::new(Graph::new());
     g.node(
-        "parse",
+        "dom",
         Bounds {
             min: 1,
             max: (cores * 2).max(2),
             queue: PARSE_QUEUE,
         },
         |it: Item, emit: &mut dyn FnMut(Item)| {
-            if parse(&it) {
+            if dom(&it) {
+                emit(it);
+            }
+        },
+    )
+    .node(
+        "meta",
+        Bounds {
+            min: 1,
+            max: (cores * 2).max(2),
+            queue: PARSE_QUEUE,
+        },
+        |it: Item, emit: &mut dyn FnMut(Item)| {
+            if meta(&it) {
+                emit(it);
+            }
+        },
+    )
+    .node(
+        "gate",
+        Bounds {
+            min: 1,
+            max: (cores * 2).max(2),
+            queue: PARSE_QUEUE,
+        },
+        |it: Item, emit: &mut dyn FnMut(Item)| {
+            if gate(&it) {
+                emit(it);
+            }
+        },
+    )
+    .node(
+        "body",
+        Bounds {
+            min: 1,
+            max: (cores * 2).max(2),
+            queue: PARSE_QUEUE,
+        },
+        |it: Item, emit: &mut dyn FnMut(Item)| {
+            if body(&it) {
+                emit(it);
+            }
+        },
+    )
+    .node(
+        "check",
+        Bounds {
+            min: 1,
+            max: (cores * 2).max(2),
+            queue: PARSE_QUEUE,
+        },
+        |it: Item, emit: &mut dyn FnMut(Item)| {
+            if check(&it) {
                 emit(it);
             }
         },
@@ -175,7 +242,11 @@ pub(crate) fn build(d: Weak<Daemon>) -> Arc<Graph<Item>> {
             }
         }),
     )
-    .edge("parse", "enrich")
+    .edge("dom", "meta")
+    .edge("meta", "gate")
+    .edge("gate", "body")
+    .edge("body", "check")
+    .edge("check", "enrich")
     .edge("enrich", "store");
     let w = Arc::downgrade(&g);
     let started = std::thread::Builder::new()
@@ -201,19 +272,131 @@ pub(crate) fn build(d: Weak<Daemon>) -> Arc<Graph<Item>> {
     g
 }
 
-/// Extracts the article and checks it: true to keep it.
-fn parse(it: &Item) -> bool {
+/// Parses the page once.
+fn dom(it: &Item) -> bool {
     let w = &it.0;
     let mut slot = lock(&w.article);
     let Some(a) = slot.as_mut() else {
         return false;
     };
-    {
-        let _t = crate::spans::Timer::new(&a.url, "extract");
-        if let Err(e) = a.parse() {
+    let _t = crate::spans::Timer::new(&a.url, "dom");
+    match a.begin_parse() {
+        Ok(state) => {
+            *lock(&w.state) = Some(state);
+            true
+        }
+        Err(e) => {
             log::debug!("parse failed for {}: {e}", a.url);
+            crate::spans::finish(&a.url, "rejected");
+            false
         }
     }
+}
+
+/// Runs the pipeline's steps before `body`: what the gate decides on.
+fn meta(it: &Item) -> bool {
+    let w = &it.0;
+    let mut slot = lock(&w.article);
+    let Some(a) = slot.as_mut() else {
+        return false;
+    };
+    let mut st = lock(&w.state);
+    let Some(state) = st.as_mut() else {
+        return false;
+    };
+    let _t = crate::spans::Timer::new(&a.url, "meta");
+    let (before, _) = a.pipeline().split_at("body");
+    a.run_steps(state, before);
+    true
+}
+
+/// Drops pages that are not articles before the body work: true to go on.
+fn gate(it: &Item) -> bool {
+    let w = &it.0;
+    let slot = lock(&w.article);
+    let Some(a) = slot.as_ref() else {
+        return false;
+    };
+    let st = lock(&w.state);
+    let og = st
+        .as_ref()
+        .and_then(|s| s.metadata.as_ref())
+        .map(|m| m.og_type.as_str())
+        .unwrap_or("");
+    match listing_page(&a.url, og, a.publish_date.is_some()) {
+        Some(why) => {
+            metrics::incr(&format!("gate.rejected{{reason=\"{why}\"}}"));
+            crate::spans::finish(&a.url, "not_an_article");
+            if let Some(from) = a.discovered_from.as_deref() {
+                a.config
+                    .profiles
+                    .record_link(&w.ctx.site, from, &a.url, false);
+            }
+            false
+        }
+        None => {
+            metrics::incr("gate.passed");
+            true
+        }
+    }
+}
+
+/// Why a page is a section or listing page, not an article; `None` if it
+/// may be an article. Only clear cases: a dated page, or one the page
+/// calls an article, always goes on.
+pub(crate) fn listing_page(url: &str, og_type: &str, dated: bool) -> Option<&'static str> {
+    if dated || og_type.eq_ignore_ascii_case("article") {
+        return None;
+    }
+    let path = url::Url::parse(url).ok()?.path().to_ascii_lowercase();
+    let segs: Vec<&str> = path
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != "index.php" && *s != "index.html")
+        .collect();
+    // A slug: words joined by hyphens or underscores, three or more.
+    let slug = segs
+        .iter()
+        .any(|s| s.split(['-', '_']).filter(|w| !w.is_empty()).count() >= 3);
+    // A long number (an article id) also names one page.
+    let id = segs
+        .iter()
+        .any(|s| s.chars().filter(char::is_ascii_digit).count() >= 5);
+    if segs.is_empty() {
+        Some("home")
+    } else if !slug && !id && segs.len() <= 2 {
+        Some("section")
+    } else {
+        None
+    }
+}
+
+/// Runs the rest of the pipeline and lets the tree go.
+fn body(it: &Item) -> bool {
+    let w = &it.0;
+    let mut slot = lock(&w.article);
+    let Some(a) = slot.as_mut() else {
+        return false;
+    };
+    let Some(mut state) = lock(&w.state).take() else {
+        return false;
+    };
+    {
+        let _t = crate::spans::Timer::new(&a.url, "body");
+        let (_, after) = a.pipeline().split_at("body");
+        a.run_steps(&mut state, after);
+        a.finish_parse(state);
+    }
+    a.release_doc();
+    true
+}
+
+/// Validates the article and drops duplicates: true to keep it.
+fn check(it: &Item) -> bool {
+    let w = &it.0;
+    let mut slot = lock(&w.article);
+    let Some(a) = slot.as_mut() else {
+        return false;
+    };
     let valid = a.is_parsed && a.is_valid_body().unwrap_or(false);
     if let Some(from) = a.discovered_from.clone() {
         a.config
@@ -281,5 +464,38 @@ impl Daemon {
             all.titles.append(&mut r.titles);
             all.hits.append(&mut r.hits);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::listing_page;
+
+    #[test]
+    fn section_and_listing_pages_are_stopped_at_the_gate() {
+        // From the quality check: a section page saved as an article.
+        assert_eq!(
+            listing_page("https://ainsworthnews.com/index.php/news", "website", false),
+            Some("section")
+        );
+        assert_eq!(listing_page("https://a.example/", "", false), Some("home"));
+        assert_eq!(
+            listing_page("https://a.example/sports/local", "", false),
+            Some("section")
+        );
+        // Articles go on: a slug, an id, a date, or the page says so.
+        assert_eq!(
+            listing_page("https://a.example/news/council-votes-on-budget", "", false),
+            None
+        );
+        assert_eq!(
+            listing_page("https://a.example/story/1234567", "", false),
+            None
+        );
+        assert_eq!(listing_page("https://a.example/news", "", true), None);
+        assert_eq!(
+            listing_page("https://a.example/news", "article", false),
+            None
+        );
     }
 }

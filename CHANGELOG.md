@@ -101,6 +101,18 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- A crawl's pages go through more graph nodes: `dom` (the page parsed
+  once), `meta` (the pipeline's steps before `body`), `gate` (section and
+  listing pages are dropped before the body work: `gate_rejected`,
+  `gate_passed`), `body` (the rest of the pipeline; the parsed tree is let
+  go after it, which held most of the memory of waiting articles) and
+  `check` (validation, duplicates), each with its own queue, replicas,
+  metrics and spans. `Article::begin_parse`, `run_steps` and
+  `finish_parse` run `parse` in parts; `Pipeline::split_at` names them.
+- The supervisor counts time a node spends handing items on to a full
+  queue as blocked (`flow_blocked`), not as work: a node held up by a
+  full `store` looked slow and took replicas from the real bottleneck.
+
 - The server runs 128 fetchers and 64 crawl workers by default (was 16
   and 8). With 8 crawls at two requests per site, at most 16 pages were
   downloading for 14,344 sites, and each crawl held its worker while its
