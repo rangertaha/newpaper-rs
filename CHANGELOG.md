@@ -8,6 +8,22 @@ All notable changes to this project are kept here. The format follows
 
 ### Fixed
 
+- Entity resolution applies its rules (same Wikidata ID, same name and
+  type, a lone surname's one person) before reading any candidate's
+  topics or co-occurrence, which only scoring uses (the Go port's
+  finding). Counted as `resolve_by_rules` and `resolve_scored`.
+- The network share no longer shrinks by compounding while memory is
+  held but above the floor: memory a burst left does not come back when
+  fewer downloads run, and iteration 19 ran 2 of 128 downloads for its
+  last 40 minutes. Short of the floor it is the part of the floor still
+  free; otherwise the configured count, or more with room.
+
+- The co-occurrence count starts from the candidate entity's latest 200
+  articles, through a new `idx_mentions_recent (entity, article)` index
+  (the Go port's), and reads each article's mentions; SQLite had started
+  from the other names' mentions and scanned all of them (found by the Go
+  port). 1.8 ms a candidate on a live copy, from 4-8 ms.
+
 - The server hands malloc's free memory back to the system when it holds
   more than 128 MB of it, and reports `memory_malloc_used_bytes` and
   `memory_malloc_free_bytes`. In iteration 19 it held 2.8 GB in two

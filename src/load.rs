@@ -299,8 +299,22 @@ fn next(s: &mut State, r: Reading, waiting: bool) {
     }
     let target = target.clamp(MIN_SHARE, l.max_scale.max(1.0));
     s.share += GAIN * (target - s.share);
-    // The network share follows memory only.
-    let mut net = s.net * mem.unwrap_or(f64::INFINITY).min(4.0);
+    // The network share follows memory only, and not by compounding down:
+    // memory a burst left behind does not come back when fewer downloads
+    // run (downloaded pages already wait in bounded queues), so shrinking
+    // the share for it every reading drove downloads to 2 of 128 for the
+    // rest of an hour (iteration 19). With room it grows; short of the
+    // floor it is the share of the floor still free; in between, the
+    // configured count.
+    let room = mem.unwrap_or(f64::INFINITY);
+    let short = floor(&l, r.total, r.limited)
+        .filter(|&f| r.available < f)
+        .map(|f| r.available as f64 / f as f64);
+    let mut net = match short {
+        Some(part) => part,
+        None if room >= 1.0 => s.net * room.min(4.0),
+        None => 1.0,
+    };
     if !waiting {
         net = net.min(s.net.max(1.0));
     }
@@ -460,6 +474,45 @@ mod tests {
             next(&mut s, r, true);
         }
         assert!(s.net < 2.0, "{}", s.net);
+    }
+
+    #[test]
+    fn memory_held_but_not_short_keeps_the_configured_downloads() {
+        let mut s = State {
+            limits: Limits::default(),
+            share: 1.0,
+            net: 1.0,
+            paused: false,
+        };
+        // A 4 GB cgroup with 3.1 GB ours and 500 MB free: above the
+        // floor (a tenth), however long it lasts.
+        for _ in 0..300 {
+            let r = Reading {
+                available: 500 << 20,
+                total: 4 * GB,
+                limited: true,
+                load: 0.5,
+                own_cpu: 0.2,
+                own_memory: 3100 << 20,
+                ..at(0, 0.0)
+            };
+            next(&mut s, r, true);
+        }
+        assert!((s.net - 1.0).abs() < 0.01, "{}", s.net);
+        // Short of the floor: the part of it still free.
+        for _ in 0..60 {
+            let r = Reading {
+                available: 200 << 20,
+                total: 4 * GB,
+                limited: true,
+                load: 0.5,
+                own_cpu: 0.2,
+                own_memory: 3400 << 20,
+                ..at(0, 0.0)
+            };
+            next(&mut s, r, true);
+        }
+        assert!(s.net > 0.4 && s.net < 0.6, "{}", s.net);
     }
 
     #[test]

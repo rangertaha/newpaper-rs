@@ -332,14 +332,37 @@ pub fn score(group_type: &str, c: &Candidate) -> f64 {
 /// Step 4 (and 6): the candidate to link, or none for a new entity. A
 /// different Wikidata ID never links; the same one always does.
 pub fn decide(g: &Group, wikidata: Option<&str>, cands: &[Candidate]) -> Option<i64> {
-    let cands: Vec<&Candidate> = cands
+    if let Some(id) = by_rules(g, wikidata, cands) {
+        return Some(id);
+    }
+    let mut scored: Vec<(f64, i64)> = eligible(g, wikidata, cands)
+        .iter()
+        .map(|c| (score(&g.entity_type, c), c.id))
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let (best, id) = *scored.first()?;
+    let second = scored.get(1).map_or(0.0, |s| s.0);
+    (best >= LINK_SCORE && best - second >= LINK_MARGIN).then_some(id)
+}
+
+/// The candidates a group may link to: of a compatible type, and not of
+/// a different Wikidata ID.
+fn eligible<'a>(g: &Group, wikidata: Option<&str>, cands: &'a [Candidate]) -> Vec<&'a Candidate> {
+    cands
         .iter()
         .filter(|c| compatible(&g.entity_type, &c.entity_type))
         .filter(|c| match (wikidata, c.wikidata.as_deref()) {
             (Some(a), Some(b)) => a == b,
             _ => true,
         })
-        .collect();
+        .collect()
+}
+
+/// The candidate the rules link without scoring: the same Wikidata ID,
+/// the same name and type, or the one person a lone surname names. These
+/// never look at the context, so it need not be read for them.
+pub fn by_rules(g: &Group, wikidata: Option<&str>, cands: &[Candidate]) -> Option<i64> {
+    let cands = eligible(g, wikidata, cands);
     if let Some(q) = wikidata
         && let Some(c) = cands.iter().find(|c| c.wikidata.as_deref() == Some(q))
     {
@@ -368,14 +391,7 @@ pub fn decide(g: &Group, wikidata: Option<&str>, cands: &[Candidate]) -> Option<
             return Some(one.id);
         }
     }
-    let mut scored: Vec<(f64, i64)> = cands
-        .iter()
-        .map(|c| (score(&g.entity_type, c), c.id))
-        .collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let (best, id) = *scored.first()?;
-    let second = scored.get(1).map_or(0.0, |s| s.0);
-    (best >= LINK_SCORE && best - second >= LINK_MARGIN).then_some(id)
+    None
 }
 
 /// Cosine similarity of two vectors; 0 when either is empty.
