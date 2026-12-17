@@ -135,6 +135,11 @@ fn tools(with_db: bool, with_servers: bool) -> Vec<Value> {
                    "inputSchema": schema(json!({
                        "type": {"type": "string", "enum": ["PERSON", "ORG", "LOCATION", "MISC"]},
                        "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Most entities (default 30)."}}), &[])}),
+            json!({"name": "related_entities", "description": "Entities associated with one: named with it more often than chance in its recent articles (people, organizations, places), or with role author the writers covering it. Get ids from list_entities.",
+                   "inputSchema": schema(json!({
+                       "id": {"type": "integer", "description": "The entity's id."},
+                       "role": {"type": "string", "enum": ["author", "publisher"], "description": "Only entities linked in this role."},
+                       "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Most entities (default 20)."}}), &["id"])}),
             json!({"name": "list_stories", "description": "AI-written stories of groups of articles about the same thing, the newest first, with their metrics.",
                    "inputSchema": schema(json!({"limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Most stories (default 20)."}}), &[])}),
             json!({"name": "get_story", "description": "A story with its cited sources, IPTC topics and metrics over time.",
@@ -327,6 +332,27 @@ impl Server {
                     .clamp(1, 200);
                 let rows = s.top_entities(arg_str(a, "type"), n).map_err(e)?;
                 Ok(json!({"entities": rows.iter().map(crate::db::entity_json).collect::<Vec<_>>()}))
+            }
+            #[cfg(feature = "db")]
+            "related_entities" => {
+                let s = self.store.as_ref().ok_or("no database")?;
+                let id = a
+                    .get("id")
+                    .and_then(Value::as_i64)
+                    .ok_or("id is required")?;
+                let n = a
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20)
+                    .clamp(1, 100) as usize;
+                let rows = s.related_entities(id, arg_str(a, "role"), n).map_err(e)?;
+                Ok(
+                    json!({"entities": rows.iter().map(|(x, together, score)| json!({
+                    "id": x.id, "type": x.entity_type, "name": x.name, "title": x.title,
+                    "description": x.description, "articles": x.articles,
+                    "together": together, "score": score,
+                })).collect::<Vec<_>>()}),
+                )
             }
             #[cfg(feature = "db")]
             "list_stories" | "get_story" => {

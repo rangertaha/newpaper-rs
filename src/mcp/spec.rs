@@ -152,6 +152,20 @@ pub fn output_schema(tool: &str) -> Value {
             ),
             "Named entities, the most named first.",
         ),
+        "related_entities" => list(
+            "entities",
+            object(
+                json!({"id": {"type": "integer"},
+                       "type": {"type": "string", "enum": ["PERSON", "ORG", "LOCATION", "MISC"]},
+                       "name": {"type": "string"}, "title": {"type": "string"},
+                       "description": {"type": "string"},
+                       "articles": {"type": "integer", "description": "Stored articles naming it."},
+                       "together": {"type": "integer", "description": "Recent articles naming both."},
+                       "score": {"type": "number", "description": "Articles together times how much more than chance."}}),
+                "An entity associated with the given one.",
+            ),
+            "Associated entities, the strongest first.",
+        ),
         "get_story" => {
             let mut s = story();
             s["properties"]["sources"] = json!({"type": "array", "items": article(),

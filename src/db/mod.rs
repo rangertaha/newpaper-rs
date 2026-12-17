@@ -851,6 +851,10 @@ fn stamp() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// Latest articles of an entity its associations are counted over: older
+/// ones fade out as new ones come.
+pub const RELATED_WINDOW: usize = 500;
+
 /// Latest articles of a candidate entity its co-occurrence is counted
 /// over.
 const COOCCURRENCE_SAMPLE: usize = 200;
@@ -1486,6 +1490,18 @@ pub trait Store: Send + Sync {
     fn article_entities(&self, article_id: i64) -> Result<Vec<(Entity, i64)>>;
     /// Entities (of one type) named by the most articles.
     fn top_entities(&self, entity_type: Option<&str>, limit: u64) -> Result<Vec<Entity>>;
+
+    /// The entities most associated with `id`, and in how many recent
+    /// articles together, with their score; see
+    /// [`SqliteStore`]'s implementation.
+    fn related_entities(
+        &self,
+        _id: i64,
+        _role: Option<&str>,
+        _limit: usize,
+    ) -> Result<Vec<(Entity, i64, f64)>> {
+        Ok(Vec::new())
+    }
     /// Entities a query names: "John Thune" or "PERSON:John Thune", by key
     /// or alias, case ignored.
     fn find_entities(&self, query: &str) -> Result<Vec<Entity>>;
@@ -2008,6 +2024,83 @@ impl SqliteStore {
             .into_iter()
             .map(|m| (m.entity, m.name, m.articles, m.url))
             .collect())
+    }
+
+    /// The entities most associated with `id`: named with it in its latest
+    /// [`RELATED_WINDOW`] articles at least twice, scored by how often
+    /// times how much more than chance (pointwise mutual information over
+    /// the stored articles), so a publisher every article names does not
+    /// come first. `role` keeps only links of that role ("author" for the
+    /// writers covering it). As (entity, articles together, score).
+    fn related(
+        &self,
+        id: i64,
+        role: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(Entity, i64, f64)>> {
+        let role_filter = match role {
+            // A role is one of a few words: kept to letters, nothing to
+            // escape.
+            Some(r) if r.chars().all(|c| c.is_ascii_alphabetic()) => {
+                format!("AND b.role = '{r}'")
+            }
+            Some(_) => return Ok(Vec::new()),
+            None => String::new(),
+        };
+        let sql = format!(
+            "SELECT b.entity AS entity, COUNT(*) AS n FROM \
+                 (SELECT article FROM mentions WHERE entity = {id} \
+                  ORDER BY article DESC LIMIT {RELATED_WINDOW}) a \
+             CROSS JOIN mentions b ON b.article = a.article \
+             WHERE b.entity <> {id} {role_filter} \
+             GROUP BY b.entity HAVING n >= 2 ORDER BY n DESC LIMIT 500"
+        );
+        let rows = self.block(self.db.query_all_raw(sea_orm::Statement::from_string(
+            self.db.get_database_backend(),
+            sql,
+        )))?;
+        let pairs: Vec<(i64, i64)> = rows
+            .iter()
+            .filter_map(|r| {
+                Some((
+                    r.try_get::<i64>("", "entity").ok()?,
+                    r.try_get::<i64>("", "n").ok()?,
+                ))
+            })
+            .collect();
+        if pairs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let total = Ord::max(self.block(article::Entity::find().count(&self.db))?, 1) as f64;
+        let Some(me) = self.block(entity::Entity::find_by_id(id).one(&self.db))? else {
+            return Ok(Vec::new());
+        };
+        let ids: Vec<i64> = pairs.iter().map(|p| p.0).collect();
+        let others: std::collections::HashMap<i64, Entity> = self
+            .block(
+                entity::Entity::find()
+                    .filter(entity::Column::Id.is_in(ids))
+                    .all(&self.db),
+            )?
+            .into_iter()
+            .map(|e| (e.id, e))
+            .collect();
+        // Within the window: my articles there, not all of them.
+        let mine = Ord::max(Ord::min(me.articles, RELATED_WINDOW as i64), 1) as f64;
+        let mut out: Vec<(Entity, i64, f64)> = pairs
+            .into_iter()
+            .filter_map(|(o, n)| {
+                let e = others.get(&o)?.clone();
+                let p_joint = n as f64 / mine;
+                let p_other = (Ord::max(e.articles, 1) as f64 / total).min(1.0);
+                let pmi = (p_joint / p_other).ln();
+                (pmi > 0.0).then_some((e, n, n as f64 * pmi))
+            })
+            .collect();
+        out.sort_by(|a, b| b.2.total_cmp(&a.2));
+        out.truncate(limit);
+        crate::metrics::incr("associations.related");
+        Ok(out)
     }
 
     /// Runs SQL statements, panicking on failure: for tests.
@@ -3192,6 +3285,15 @@ impl Store for SqliteStore {
         })?)
     }
 
+    fn related_entities(
+        &self,
+        id: i64,
+        role: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(Entity, i64, f64)>> {
+        self.related(id, role, limit)
+    }
+
     fn top_entities(&self, entity_type: Option<&str>, limit: u64) -> Result<Vec<Entity>> {
         let mut q = entity::Entity::find().filter(entity::Column::Articles.gt(0));
         if let Some(t) = entity_type {
@@ -3984,6 +4086,39 @@ mod tests {
         );
         // Not a WordPress site: no rule.
         assert_eq!(p.selector("e.example", "body"), None);
+    }
+
+    #[test]
+    fn related_entities_are_scored_above_chance() {
+        let s = SqliteStore::memory().unwrap();
+        // A publisher named by every article, a pair named together, and a
+        // writer covering one of them.
+        for i in 0..6 {
+            let mut names = vec![("ORG", "Daily Example", "publisher")];
+            if i < 3 {
+                names.push(("PERSON", "Ada Lovelace", ""));
+                names.push(("ORG", "Analytical Engine Society", ""));
+                names.push(("PERSON", "Charles Babbage", "author"));
+            } else {
+                names.push(("LOCATION", "Somewhere", ""));
+            }
+            with_names(&s, 100 + i, &names);
+        }
+        let ada = s
+            .top_entities(Some("PERSON"), 10)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.name == "Ada Lovelace")
+            .unwrap()
+            .id;
+        let rel = s.related_entities(ada, None, 10).unwrap();
+        let names: Vec<&str> = rel.iter().map(|r| r.0.name.as_str()).collect();
+        assert!(names.contains(&"Analytical Engine Society"), "{names:?}");
+        // Named by every article: no more with Ada than without.
+        assert!(!names.contains(&"Daily Example"), "{names:?}");
+        let writers = s.related_entities(ada, Some("author"), 10).unwrap();
+        assert_eq!(writers.len(), 1);
+        assert_eq!(writers[0].0.name, "Charles Babbage");
     }
 
     #[test]

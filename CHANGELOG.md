@@ -186,6 +186,11 @@ All notable changes to this project are kept here. The format follows
   its element, skipping the general extractor, so a new site of a known
   platform is read that way from its first page (`rules_used`,
   `rules_stored`, `rules_promoted`).
+- Related entities: the entities named with one more often than chance
+  in its latest 500 articles, scored by articles together times their
+  pointwise mutual information (a publisher every article names is not
+  related to everything), or with a role the writers covering it. MCP
+  `related_entities`, `rnews db related <id> [--role author]`.
 - Site rosters (`rosters` table): each author saved with an article is
   added to its site's roster, with their article count and first and
   last seen.
