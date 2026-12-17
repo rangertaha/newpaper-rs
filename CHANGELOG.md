@@ -7,6 +7,10 @@ All notable changes to this project are kept here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- The URL frontier scanned every queued download on each pick, parsing its URL and taking two locks per job, under the queue's lock. It now keeps one heap per site and a heap of sites by their best job, so a pick looks only at the best sites.
+- All network work went through one blocking HTTP client, which does every handshake, read and decryption on one thread of its own; hosts are now spread over four clients. Connections time out after 3 s of connecting instead of the whole request timeout, idle ones close after 20 s (at most 2 per host), and a DNS cache miss no longer runs on a client's network thread.
+- Checking whether a crawl's links were already stored scanned the whole articles table, full rows and stored HTML included, once per link (`canonical` had no index): 155 GB of reads in half an hour on 14k sites, and every save waited behind them. `canonical` is indexed, and a crawl's or feed's links are checked in one query that reads only the URL columns (`Store::known_urls`). SQLite runs with `synchronous=NORMAL` (safe with WAL) and a 64 MB page cache, so a save no longer fsyncs every statement.
+- `rnews server` crawled two sites per share unit when its config set no `workers`, not the daemon's default of eight: after probes, Rust crawled 8 sites at once against gnews's 59.
 - Entity extraction, from an audit of 1,500 crawled articles and cases shared with the Go port:
   - names no longer pick up leading sentence words ("However Trump"), determiners and calls to action ("Get ST"), titles inside a phrase ("G20 Mr Trump"), possessives ("Donald Trump's G20"), a lone letter ("H Res"), trailing "LIVE", or a place after "of" ("Kevin Kiley of California");
   - boilerplate ("Getty Images", "Independent Membership"), lone cue words ("Department"), headlines in capitals or title case, and Greek articles inside a phrase are no longer names;
@@ -27,6 +31,7 @@ All notable changes to this project are kept here. The format follows
 - Two-word phrases that the text also writes in lower case ("Roll Call", "House Clerk") are no longer people; "U.S. House" and the like are organizations; capitalized datelines ("LONDON") are written as names.
 
 ### Changed
+- The load governor keeps two shares: downloads, probes, crawls in flight and per-host limits follow memory headroom only (another program's CPU load does not slow a download), and parsing threads follow the CPU share.
 - One resolver for every fetch (`dns` module): answers and missing names are kept five minutes, lookups in flight follow the resolver's health like a TCP window (halved on a timeout, grown by 1/limit per answer, 4 to 256), and a failing resolver is asked again after two seconds. The private-host guard and reqwest share it, so a host is looked up once instead of twice, and a name that does not resolve is reported as a DNS error instead of a non-public host. Probes try plain http when the https handshake fails. Metrics `dns.*` and the gauge `dns.window`.
 - The body model retrains when its labelled set has grown by a quarter (at least 12 pages), not every 12 pages, and trains on one thread: on 14k sites it retrained every minute or two, re-reading every page, and its CPU shrank the crawl.
 - The load governor leaves itself half a core on a busy machine (was a quarter), as gnews does.
@@ -50,6 +55,7 @@ All notable changes to this project are kept here. The format follows
 - Search providers: `rnews discover`, `rnews providers`, the MCP `discover` tool, `Client::add_leads` and `[[providers]]` (still read in older files, and ignored). Servers still take articles a client sends (`AddArticles`) and crawl their sites.
 
 ### Added
+- `make promote LEARNED=dir` folds a running service's learning into the models compiled into the binary: the learned body model replaces `resources/model/blocks.json` when its mean F1 on the ScrapingHub and NAEB sets is no worse than the shipped one's (within 0.005), and the article classifier goes into `resources/model/profiles.json.gz`, which a first run starts from. Per-site profiles are merged only with `--with-sites`, for builds never scored on those sites.
 - Probes: before its first crawl, every site gets one homepage fetch that decides whether it is up (a failed probe counts as a failed crawl and is tried again in six hours) and scores what it promises (the link model's value of its best twenty links, plus two for each anchor naming a watched term); first crawls go to the highest. `probed`, `probe_error` and `probe_score` are kept in the source state; counters `daemon.probes_up` / `daemon.probes_down`.
 - New RPCs for clients: ListEntities, ListTopics, ArticleInsight (an article's publisher, topics and entities), DeleteArticle and Stats (the store's counts and quality report); ListArticles takes a `topic`; a source's status has its failures, stored articles and score.
 - EVENT is an entity type of its own (summits, games, cups, elections, holidays), as in the Go port.

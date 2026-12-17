@@ -131,16 +131,27 @@ pub struct HttpFetcher;
 /// One client per proxy and TLS setting. The timeout is set per request:
 /// a client per timeout kept a thread and its sockets for every site's
 /// learned timeout (563 threads within 17 minutes of the live run).
-type ClientKey = (Option<String>, bool, Option<std::path::PathBuf>);
+/// Hosts are spread over [`CLIENT_SHARDS`] clients: a blocking client does
+/// all its network work (handshakes, reads, decryption) on one thread of
+/// its own, so one client for every site made that thread the ceiling.
+type ClientKey = (Option<String>, bool, Option<std::path::PathBuf>, usize);
+
+/// Clients per proxy and TLS setting, picked by host.
+const CLIENT_SHARDS: usize = 4;
 
 static CLIENTS: LazyLock<Mutex<HashMap<ClientKey, reqwest::blocking::Client>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn client(config: &Config) -> Result<reqwest::blocking::Client> {
+fn client(config: &Config, host: &str) -> Result<reqwest::blocking::Client> {
+    let shard = host.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    }) as usize
+        % CLIENT_SHARDS;
     let key = (
         config.proxy.clone(),
         config.verify_ssl,
         config.ca_certificate.clone(),
+        shard,
     );
     let mut cache = CLIENTS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(c) = cache.get(&key) {
@@ -148,6 +159,12 @@ fn client(config: &Config) -> Result<reqwest::blocking::Client> {
     }
     let mut b = reqwest::blocking::Client::builder()
         .timeout(None)
+        // A dead host fails fast instead of holding a thread for the
+        // whole request timeout; idle connections to 10k sites are few
+        // and short-lived.
+        .connect_timeout(Duration::from_secs(3))
+        .pool_idle_timeout(Duration::from_secs(20))
+        .pool_max_idle_per_host(2)
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(std::sync::Arc::new(crate::dns::Resolver))
         .danger_accept_invalid_certs(!config.verify_ssl);
@@ -292,7 +309,7 @@ impl Fetcher for HttpFetcher {
     fn fetch(&self, req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
         let start = Instant::now();
         let timeout = req.timeout.unwrap_or(config.request_timeout);
-        let client = client(config)?;
+        let client = client(config, &crate::urls::get_domain(&req.url))?;
         let mut url = req.url.clone();
         let mut history = Vec::new();
         loop {
@@ -601,7 +618,7 @@ pub mod hosts {
             return 0;
         }
         let health = with(host, |h| h.health);
-        let share = crate::load::share().min(1.0);
+        let share = crate::load::net_share().min(1.0);
         ((configured as f64 * health * share).round() as usize).max(1)
     }
 
@@ -888,12 +905,12 @@ pub mod hosts {
         #[test]
         fn one_client_whatever_the_timeouts() {
             let c = Config::default();
-            let a = client(&c).unwrap();
-            let _ = client(&c).unwrap();
+            let a = client(&c, "example.com").unwrap();
+            let _ = client(&c, "example.com").unwrap();
             let n = CLIENTS.lock().unwrap().len();
             let _ = a;
             assert!(n >= 1);
-            let _ = client(&c).unwrap();
+            let _ = client(&c, "example.com").unwrap();
             assert_eq!(
                 CLIENTS.lock().unwrap().len(),
                 n,

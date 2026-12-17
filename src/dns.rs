@@ -145,18 +145,74 @@ pub struct Resolver;
 
 impl reqwest::dns::Resolve for Resolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        // The guard has looked the host up just before, so this is
-        // nearly always a cache hit.
-        let a = lookup(name.as_str());
-        Box::pin(std::future::ready(match a {
-            Ok(ips) => {
-                let addrs: Vec<SocketAddr> = ips.iter().map(|ip| SocketAddr::new(*ip, 0)).collect();
-                Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        let host = name.as_str().to_string();
+        // Nearly always a cache hit (the guard looked the host up just
+        // before); a miss runs on a thread of its own, since this runs on
+        // the client's one network thread and a slow lookup would stall
+        // every request on it.
+        if let Some(a) = cached(&host) {
+            return Box::pin(std::future::ready(addrs(a)));
+        }
+        let slot = Arc::new(Mutex::new(Pending::default()));
+        let theirs = Arc::clone(&slot);
+        std::thread::spawn(move || {
+            let a = lookup(&host);
+            let mut p = theirs.lock().unwrap_or_else(|e| e.into_inner());
+            p.answer = Some(a);
+            if let Some(w) = p.waker.take() {
+                w.wake();
             }
-            Err(e) => Err(Box::new(std::io::Error::other(e.to_string()))
-                as Box<dyn std::error::Error + Send + Sync>),
-        }))
+        });
+        Box::pin(Lookup(slot))
     }
+}
+
+#[derive(Default)]
+struct Pending {
+    answer: Option<Answer>,
+    waker: Option<std::task::Waker>,
+}
+
+struct Lookup(Arc<Mutex<Pending>>);
+
+impl std::future::Future for Lookup {
+    type Output = Result<reqwest::dns::Addrs, Box<dyn std::error::Error + Send + Sync>>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let mut p = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match p.answer.take() {
+            Some(a) => std::task::Poll::Ready(addrs(a)),
+            None => {
+                p.waker = Some(cx.waker().clone());
+                std::task::Poll::Pending
+            }
+        }
+    }
+}
+
+fn addrs(a: Answer) -> Result<reqwest::dns::Addrs, Box<dyn std::error::Error + Send + Sync>> {
+    match a {
+        Ok(ips) => {
+            let addrs: Vec<SocketAddr> = ips.iter().map(|ip| SocketAddr::new(*ip, 0)).collect();
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        }
+        Err(e) => Err(Box::new(std::io::Error::other(e.to_string()))),
+    }
+}
+
+/// A fresh cached answer for `host`, if any.
+fn cached(host: &str) -> Option<Answer> {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Some(Ok(Arc::new(vec![ip])));
+    }
+    let c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    c.get(&host.to_ascii_lowercase())
+        .filter(|(at, _)| at.elapsed() < TTL)
+        .map(|(_, a)| a.clone())
 }
 
 #[cfg(test)]

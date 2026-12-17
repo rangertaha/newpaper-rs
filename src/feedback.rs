@@ -63,6 +63,7 @@ impl Yield {
 
 /// What has been learned about one site (registered domain).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SiteProfile {
     /// Fetches made.
     pub fetches: u64,
@@ -444,6 +445,21 @@ pub struct Profiles {
     disabled: bool,
 }
 
+/// The site profiles shipped in the binary (`make promote` folds a run's
+/// learning into them); empty if none.
+fn seed() -> Saved {
+    use std::io::Read;
+    static SEED: &[u8] = include_bytes!("../resources/model/profiles.json.gz");
+    let mut json = Vec::new();
+    if flate2::read::GzDecoder::new(SEED)
+        .read_to_end(&mut json)
+        .is_err()
+    {
+        return Saved::default();
+    }
+    serde_json::from_slice(&json).unwrap_or_default()
+}
+
 /// The file format of [`Profiles::save`].
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Saved {
@@ -473,7 +489,8 @@ impl Profiles {
         let path = path.as_ref().to_path_buf();
         let saved: Saved = match std::fs::read(&path) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
+            // A first run starts from what earlier runs learned.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => seed(),
             Err(e) => return Err(e),
         };
         Ok(Profiles {

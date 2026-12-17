@@ -917,7 +917,7 @@ impl Daemon {
                 .name(format!("crawl-{i}"))
                 .spawn(move || {
                     loop {
-                        crate::load::gate(i, workers);
+                        crate::load::net_gate(i, workers);
                         let job = lock(&rx).recv();
                         match job {
                             Ok(url) => d.run_crawl(&url),
@@ -936,7 +936,7 @@ impl Daemon {
                 .name(format!("probe-{i}"))
                 .spawn(move || {
                     loop {
-                        crate::load::gate(i, fetchers);
+                        crate::load::net_gate(i, fetchers);
                         if !d.probe_next() {
                             std::thread::sleep(Duration::from_secs(5));
                         }
@@ -1098,7 +1098,7 @@ impl Daemon {
             // Feeds of different sites are read at once, as many as the
             // workers; each site's own requests stay within its slots.
             // As many as the load share allows; none while paused.
-            let n = crate::load::slots(self.settings().workers.max(1));
+            let n = crate::load::net_slots(self.settings().workers.max(1));
             if n == 0 {
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
@@ -1404,17 +1404,25 @@ impl Daemon {
             .collect();
         let found = items.len() as u64;
         let mut seen = std::collections::BTreeSet::new();
-        let mut fresh = Vec::new();
+        let mut candidates = Vec::new();
         for i in items {
             let url = crate::urls::prepare_url(&i.url, Some(&f.url));
             if !seen.insert(url.clone()) || !crate::urls::valid_url(&url) {
                 continue;
             }
             // Videos, galleries and podcasts are not articles.
-            if crate::feedback::skip_link(&url) || self.store.get_by_url(&url)?.is_some() {
+            if !crate::feedback::skip_link(&url) {
+                candidates.push((url, i));
+            }
+        }
+        let urls: Vec<&str> = candidates.iter().map(|(u, _)| u.as_str()).collect();
+        let known = self.store.known_urls(&urls)?;
+        let mut fresh = Vec::new();
+        for (url, i) in &candidates {
+            if known.contains(url) {
                 continue;
             }
-            if let Some(a) = src.new_article(&url, &f.url, &i.title) {
+            if let Some(a) = src.new_article(url, &f.url, &i.title) {
                 fresh.push(a);
             }
         }
@@ -1850,12 +1858,16 @@ impl Daemon {
             }
         }
         let found = src.size() as u64;
-        let mut fresh = Vec::new();
-        for a in std::mem::take(&mut src.articles) {
-            if !crate::feedback::skip_link(&a.url) && self.store.get_by_url(&a.url)?.is_none() {
-                fresh.push(a);
-            }
-        }
+        let links: Vec<crate::Article> = std::mem::take(&mut src.articles)
+            .into_iter()
+            .filter(|a| !crate::feedback::skip_link(&a.url))
+            .collect();
+        let urls: Vec<&str> = links.iter().map(|a| a.url.as_str()).collect();
+        let known = self.store.known_urls(&urls)?;
+        let mut fresh: Vec<crate::Article> = links
+            .into_iter()
+            .filter(|a| !known.contains(&a.url))
+            .collect();
         metrics::add("daemon.articles_known", found - fresh.len() as u64);
         let limit = if spec.limit > 0 {
             spec.limit
