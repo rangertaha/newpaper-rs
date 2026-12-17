@@ -7,6 +7,7 @@ All notable changes to this project are kept here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- Checking whether a crawl's links were already stored scanned the whole articles table, full rows and stored HTML included, once per link (`canonical` had no index): 155 GB of reads in half an hour on 14k sites, and every save waited behind them. `canonical` is indexed, and a crawl's or feed's links are checked in one query that reads only the URL columns (`Store::known_urls`). SQLite runs with `synchronous=NORMAL` (safe with WAL) and a 64 MB page cache, so a save no longer fsyncs every statement.
 - `rnews server` crawled two sites per share unit when its config set no `workers`, not the daemon's default of eight: after probes, Rust crawled 8 sites at once against gnews's 59.
 - Entity extraction, from an audit of 1,500 crawled articles and cases shared with the Go port:
   - names no longer pick up leading sentence words ("However Trump"), determiners and calls to action ("Get ST"), titles inside a phrase ("G20 Mr Trump"), possessives ("Donald Trump's G20"), a lone letter ("H Res"), trailing "LIVE", or a place after "of" ("Kevin Kiley of California");

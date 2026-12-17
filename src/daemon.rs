@@ -1404,17 +1404,25 @@ impl Daemon {
             .collect();
         let found = items.len() as u64;
         let mut seen = std::collections::BTreeSet::new();
-        let mut fresh = Vec::new();
+        let mut candidates = Vec::new();
         for i in items {
             let url = crate::urls::prepare_url(&i.url, Some(&f.url));
             if !seen.insert(url.clone()) || !crate::urls::valid_url(&url) {
                 continue;
             }
             // Videos, galleries and podcasts are not articles.
-            if crate::feedback::skip_link(&url) || self.store.get_by_url(&url)?.is_some() {
+            if !crate::feedback::skip_link(&url) {
+                candidates.push((url, i));
+            }
+        }
+        let urls: Vec<&str> = candidates.iter().map(|(u, _)| u.as_str()).collect();
+        let known = self.store.known_urls(&urls)?;
+        let mut fresh = Vec::new();
+        for (url, i) in &candidates {
+            if known.contains(url) {
                 continue;
             }
-            if let Some(a) = src.new_article(&url, &f.url, &i.title) {
+            if let Some(a) = src.new_article(url, &f.url, &i.title) {
                 fresh.push(a);
             }
         }
@@ -1850,12 +1858,16 @@ impl Daemon {
             }
         }
         let found = src.size() as u64;
-        let mut fresh = Vec::new();
-        for a in std::mem::take(&mut src.articles) {
-            if !crate::feedback::skip_link(&a.url) && self.store.get_by_url(&a.url)?.is_none() {
-                fresh.push(a);
-            }
-        }
+        let links: Vec<crate::Article> = std::mem::take(&mut src.articles)
+            .into_iter()
+            .filter(|a| !crate::feedback::skip_link(&a.url))
+            .collect();
+        let urls: Vec<&str> = links.iter().map(|a| a.url.as_str()).collect();
+        let known = self.store.known_urls(&urls)?;
+        let mut fresh: Vec<crate::Article> = links
+            .into_iter()
+            .filter(|a| !known.contains(&a.url))
+            .collect();
         metrics::add("daemon.articles_known", found - fresh.len() as u64);
         let limit = if spec.limit > 0 {
             spec.limit

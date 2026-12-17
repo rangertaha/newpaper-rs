@@ -451,7 +451,10 @@ fn seed() -> Saved {
     use std::io::Read;
     static SEED: &[u8] = include_bytes!("../resources/model/profiles.json.gz");
     let mut json = Vec::new();
-    if flate2::read::GzDecoder::new(SEED).read_to_end(&mut json).is_err() {
+    if flate2::read::GzDecoder::new(SEED)
+        .read_to_end(&mut json)
+        .is_err()
+    {
         return Saved::default();
     }
     serde_json::from_slice(&json).unwrap_or_default()

@@ -49,7 +49,7 @@ pub mod article {
         pub id: i64,
         #[sea_orm(unique, indexed)]
         pub url: String,
-        #[sea_orm(column_name = "canonical")]
+        #[sea_orm(column_name = "canonical", indexed)]
         pub canonical_url: String,
         #[sea_orm(indexed)]
         pub site: String,
@@ -1281,6 +1281,17 @@ pub trait Store: Send + Sync {
     fn save(&self, a: &Article) -> Result<i64>;
     fn get(&self, id: i64) -> Result<Option<StoredArticle>>;
     fn get_by_url(&self, url: &str) -> Result<Option<StoredArticle>>;
+    /// Which of `urls` are stored (as URL or canonical URL); reads only
+    /// the two URL columns.
+    fn known_urls(&self, urls: &[&str]) -> Result<std::collections::HashSet<String>> {
+        let mut known = std::collections::HashSet::new();
+        for u in urls {
+            if self.get_by_url(u)?.is_some() {
+                known.insert(u.to_string());
+            }
+        }
+        Ok(known)
+    }
     fn search(&self, q: &Query) -> Result<Vec<StoredArticle>>;
     fn delete(&self, id: i64) -> Result<bool>;
     /// Pending articles the classifier is least sure about first.
@@ -1655,8 +1666,13 @@ impl SqliteStore {
             // SQLite serializes writes anyway.
             opts.max_connections(1).sqlx_logging(false);
             let db = Database::connect(opts).await?;
-            db.execute_unprepared("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
-                .await?;
+            // NORMAL is safe with WAL: a power cut can lose the last
+            // commit, never corrupt; FULL fsyncs every statement's commit.
+            db.execute_unprepared(
+                "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; \
+                 PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON;",
+            )
+            .await?;
             migrate::before(&db).await?;
             let schema = Schema::new(db.get_database_backend());
             macro_rules! table {
@@ -1901,6 +1917,36 @@ impl Store for SqliteStore {
                 )
                 .one(&self.db),
         )?)
+    }
+
+    fn known_urls(&self, urls: &[&str]) -> Result<std::collections::HashSet<String>> {
+        use sea_orm::QuerySelect;
+        let mut known = std::collections::HashSet::new();
+        for chunk in urls.chunks(400) {
+            let list: Vec<String> = chunk.iter().map(|u| u.to_string()).collect();
+            let rows: Vec<(String, String)> = self.block(
+                article::Entity::find()
+                    .select_only()
+                    .column(article::Column::Url)
+                    .column(article::Column::CanonicalUrl)
+                    .filter(
+                        article::Column::Url
+                            .is_in(list.clone())
+                            .or(article::Column::CanonicalUrl.is_in(list)),
+                    )
+                    .into_tuple()
+                    .all(&self.db),
+            )?;
+            let asked: std::collections::HashSet<&str> = chunk.iter().copied().collect();
+            for (u, c) in rows {
+                for v in [u, c] {
+                    if asked.contains(v.as_str()) {
+                        known.insert(v);
+                    }
+                }
+            }
+        }
+        Ok(known)
     }
 
     fn search(&self, q: &Query) -> Result<Vec<StoredArticle>> {
@@ -3483,6 +3529,29 @@ mod tests {
             assert!(r[part].is_object(), "{part}");
         }
         assert!(crate::quality::text(&r).contains("boilerplate"));
+    }
+
+    #[test]
+    fn known_urls_reads_only_what_is_stored() {
+        let s = SqliteStore::memory().unwrap();
+        let mut a = parsed("https://example.com/2024/01/02/storm.html", HTML);
+        a.canonical_link = "https://example.com/storm".into();
+        s.save(&a).unwrap();
+        let got = s
+            .known_urls(&[
+                "https://example.com/2024/01/02/storm.html",
+                "https://example.com/storm",
+                "https://example.com/other",
+            ])
+            .unwrap();
+        assert_eq!(got.len(), 2);
+        assert!(!got.contains("https://example.com/other"));
+        // Many at once, in chunks.
+        let many: Vec<String> = (0..1000)
+            .map(|i| format!("https://example.com/{i}"))
+            .collect();
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(s.known_urls(&refs).unwrap().is_empty());
     }
 
     #[test]
