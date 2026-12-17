@@ -216,6 +216,19 @@ impl Frontier {
     /// Queues `urls`, each with its priority (higher first), and waits for
     /// all of them; answers come back in the order asked.
     pub fn fetch_all(&self, urls: &[(String, i64)], config: &Config) -> Vec<Option<FetchResponse>> {
+        let mut out: Vec<Option<FetchResponse>> = (0..urls.len()).map(|_| None).collect();
+        self.fetch_each(urls, config, |i, r| out[i] = r);
+        out
+    }
+
+    /// [`Frontier::fetch_all`], handing each response to `each` (with its
+    /// index in `urls`) as soon as it comes, in the order they come.
+    pub fn fetch_each(
+        &self,
+        urls: &[(String, i64)],
+        config: &Config,
+        mut each: impl FnMut(usize, Option<FetchResponse>),
+    ) {
         let (tx, rx) = mpsc::channel();
         let config = Arc::new(config.clone());
         {
@@ -241,11 +254,9 @@ impl Frontier {
         }
         drop(tx);
         self.added.notify_all();
-        let mut out: Vec<Option<FetchResponse>> = (0..urls.len()).map(|_| None).collect();
         for (i, r) in rx {
-            out[i] = r;
+            each(i, r);
         }
-        out
     }
 
     /// The best job whose site has a free slot: highest priority, then

@@ -30,6 +30,9 @@ use std::time::Duration;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
+#[path = "crawl_flow.rs"]
+mod crawl_flow;
+
 use crate::blocks::BlockModel;
 use crate::client::SourceOptions;
 use crate::db::{NewCrawlRun, SqliteStore, Store};
@@ -637,6 +640,16 @@ fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
 
+/// What streaming a crawl's articles counted.
+#[derive(Debug, Default)]
+struct Streamed {
+    fetched: u64,
+    downloaded: u64,
+    kept: u64,
+    /// Feeds the kept pages link: (feed, page).
+    linked: Vec<(String, String)>,
+}
+
 /// What a crawl did.
 #[derive(Debug, Clone, Default)]
 pub struct CrawlResult {
@@ -673,6 +686,10 @@ pub struct Daemon {
     /// Writes saved articles' topics, publishers and entities off the
     /// crawl's path.
     writer: crate::writer::Writer,
+    /// The daemon itself, for the crawl graph's nodes.
+    me: std::sync::Weak<Daemon>,
+    /// The crawl's graph of nodes, built when first used.
+    flow: std::sync::OnceLock<Arc<crate::flow::Graph<crawl_flow::Item>>>,
     state: Mutex<State>,
     /// Wakes the scheduler when the schedule changes.
     changed: Condvar,
@@ -720,7 +737,9 @@ impl Daemon {
         let watch = RwLock::new(Arc::new(settings.watch.clone()));
         let settings = settings;
         let profiles = config.profiles.clone();
-        let d = Arc::new(Daemon {
+        let d = Arc::new_cyclic(|me| Daemon {
+            me: me.clone(),
+            flow: std::sync::OnceLock::new(),
             settings: RwLock::new(Arc::new(settings.clone())),
             config: RwLock::new(Arc::new(config.clone())),
             base: (settings, config),
@@ -1136,7 +1155,7 @@ impl Daemon {
         &self,
         feeds: &[crate::source::Feed],
         news_sitemaps: &[String],
-        articles: &[crate::Article],
+        linked_feeds: &[(String, String)],
         site: &str,
         from: &str,
     ) {
@@ -1188,14 +1207,10 @@ impl Daemon {
             .map(|f| f.url.as_str())
             .chain(news_sitemaps.iter().map(String::as_str))
             .collect();
-        let mut linked = Vec::new();
-        for a in articles.iter().filter(|a| !a.html.is_empty()) {
-            for u in crate::feeds::linked_feeds(&a.html, &a.url) {
-                // An article's own feed (of its comments) is not news.
-                let own = u.starts_with(a.url.trim_end_matches('/'));
-                if !own && !known.contains(u.as_str()) && !linked.iter().any(|(x, _)| x == &u) {
-                    linked.push((u, a.url.clone()));
-                }
+        let mut linked: Vec<(String, String)> = Vec::new();
+        for (u, page) in linked_feeds {
+            if !known.contains(u.as_str()) && !linked.iter().any(|(x, _)| x == u) {
+                linked.push((u.clone(), page.clone()));
             }
         }
         // Checked after the first wait: the site's own feeds and other
@@ -1457,22 +1472,20 @@ impl Daemon {
         }
         src.link_priority = link_priority(watch, &fresh, crate::frontier::FEED_ITEM, &published);
         src.articles = fresh;
-        src.download_articles();
-        src.parse_articles();
-        let mut r = self.keep_articles(&f.site, &mut src);
+        let (mut r, _) = self.stream_articles(&f.site, &mut src);
         r.found = found;
         r.backlog = backlog;
         r.backlog_watched = backlog_watched;
         Ok(r)
     }
 
-    /// Stops scheduling; running crawls finish.
     /// Waits until saved articles' topics, publishers and entities are
     /// written.
     pub fn flush_writes(&self) {
         self.writer.flush();
     }
 
+    /// Stops scheduling; running crawls finish.
     pub fn stop(&self) {
         let mut st = lock(&self.state);
         st.stop = true;
@@ -1951,10 +1964,8 @@ impl Daemon {
             .collect();
         src.link_priority = link_priority(watch, &fresh, base, &published);
         src.articles = fresh;
-        src.download_articles();
-        src.parse_articles();
-        let downloaded = src.articles.iter().filter(|a| !a.html.is_empty()).count();
-        let parsed = src.articles.iter().filter(|a| a.is_parsed).count();
+        let (mut r, s) = self.stream_articles(&site, &mut src);
+        let (downloaded, parsed) = (s.downloaded, s.kept);
         log::info!(
             "{}: {found} links{}, {new_links} new, {} fetched, {downloaded} downloaded, {parsed} parsed",
             spec.url,
@@ -1963,30 +1974,74 @@ impl Daemon {
             } else {
                 ""
             },
-            src.articles.len()
+            s.fetched
         );
         // Article pages link feeds too (a section's, say): kept to check.
-        self.keep_feeds(&[], &[], &src.articles, &site, &spec.url);
-        let mut r = self.keep_articles(&site, &mut src);
+        self.keep_feeds(&[], &[], &s.linked, &site, &spec.url);
         r.found = found;
         r.backlog = backlog;
         r.backlog_watched = backlog_watched;
         Ok(r)
     }
 
-    /// Stores the parsed articles of `src` and learns from them.
-    fn keep_articles(&self, site: &str, src: &mut Source) -> CrawlResult {
-        let learner = self.learner();
-        let watch = self.watch();
-        let watch = &*watch;
+    /// Downloads the articles of `src` and sends each through the crawl's
+    /// graph (parse → keep) as its page comes; returns when all are stored
+    /// or dropped.
+    fn stream_articles(&self, site: &str, src: &mut Source) -> (CrawlResult, Streamed) {
+        let ctx = crawl_flow::Ctx::new(site);
+        let g = self.flow();
+        let (mut fetched, mut downloaded) = (0, 0);
+        src.stream_articles(|a| {
+            fetched += 1;
+            if !a.html.is_empty() {
+                downloaded += 1;
+            }
+            // Refused only when the graph stops; the item counts itself out.
+            let _ = g.send("parse", crawl_flow::Item::new(a, &ctx));
+        });
+        if !ctx.wait(crawl_flow::CRAWL_WAIT) {
+            log::warn!(
+                "{site}: articles still on their way after {:?}",
+                crawl_flow::CRAWL_WAIT
+            );
+        }
+        let kept = ctx.kept.load(Ordering::Relaxed);
+        src.config.profiles.record_crawl(site, kept);
+        metrics::add("source.articles_kept", kept);
+        let r = std::mem::take(&mut *lock(&ctx.result));
+        metrics::add("daemon.articles_new", r.new);
+        if let Some(l) = self.learner() {
+            self.train_body_model(&l);
+        }
+        let linked = std::mem::take(&mut *lock(&ctx.linked));
+        (
+            r,
+            Streamed {
+                fetched,
+                downloaded,
+                kept,
+                linked,
+            },
+        )
+    }
+
+    /// Stores one parsed article of `site` and learns from it, adding to
+    /// `r`.
+    fn keep_one(
+        &self,
+        site: &str,
+        a: &mut crate::Article,
+        learner: Option<&Learner>,
+        watch: &crate::watch::Watch,
+        r: &mut CrawlResult,
+    ) {
         let profiles = &self.profiles;
-        let mut r = CrawlResult::default();
-        for a in src.articles.iter_mut().filter(|a| a.is_parsed) {
+        {
             let enrich = crate::spans::Timer::new(&a.url, "enrich");
             if let Err(e) = a.nlp() {
                 log::debug!("nlp of {} failed: {e}", a.url);
             }
-            if let Some(l) = &learner {
+            if let Some(l) = learner {
                 l.collect(a, &self.config());
             }
             // Worked out here (CPU only); written by the background writer.
@@ -2034,11 +2089,11 @@ impl Daemon {
                 }
             }
         }
-        metrics::add("daemon.articles_new", r.new);
-        if let Some(l) = &learner {
-            self.train_body_model(l);
-        }
-        r
+    }
+
+    /// The crawl's graph of nodes (parse → keep), built when first used.
+    fn flow(&self) -> Arc<crate::flow::Graph<crawl_flow::Item>> {
+        Arc::clone(self.flow.get_or_init(|| crawl_flow::build(self.me.clone())))
     }
 
     /// Adds a site to crawl, or changes the settings of one already there.

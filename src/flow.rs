@@ -484,16 +484,23 @@ fn worker<T: Clone + Traced>(s: &Stage<T>, stop: &AtomicBool) {
             .map(|k| (k, std::time::SystemTime::now()));
         let outs = lock(&s.outs).clone();
         let mut emitted = 0u64;
-        s.node.run(item, &mut |t: T| {
-            emitted += 1;
-            // Fan-out: a copy to every branch but the last.
-            if let Some((last, rest)) = outs.split_last() {
-                for o in rest {
-                    let _ = deliver(o, t.clone());
+        // A node that panics loses its item, not its replica.
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.node.run(item, &mut |t: T| {
+                emitted += 1;
+                // Fan-out: a copy to every branch but the last.
+                if let Some((last, rest)) = outs.split_last() {
+                    for o in rest {
+                        let _ = deliver(o, t.clone());
+                    }
+                    let _ = deliver(last, t);
                 }
-                let _ = deliver(last, t);
-            }
-        });
+            })
+        }));
+        if ran.is_err() {
+            crate::metrics::incr(&format!("flow.panics{{node=\"{}\"}}", s.name));
+            log::warn!("flow: node {} panicked on an item", s.name);
+        }
         s.stats.emitted.fetch_add(emitted, Ordering::Relaxed);
         let took = started.elapsed();
         s.stats
@@ -633,6 +640,32 @@ mod tests {
         let snap = g.snapshot();
         let split = snap.iter().find(|n| n.name == "split").unwrap();
         assert_eq!((split.done, split.emitted), (100, 300));
+        g.stop();
+    }
+
+    #[test]
+    fn a_panicking_node_keeps_its_replica() {
+        let g: Graph<u64> = Graph::new();
+        let ok = Arc::new(AtomicU64::new(0));
+        let o = Arc::clone(&ok);
+        g.node(
+            "flaky",
+            Bounds {
+                min: 1,
+                max: 1,
+                queue: 16,
+            },
+            move |n: u64, _: &mut dyn FnMut(u64)| {
+                assert!(n.is_multiple_of(2), "odd item");
+                o.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        for n in 0..10 {
+            g.send("flaky", n).unwrap();
+        }
+        assert!(g.drain(Duration::from_secs(5)));
+        assert_eq!(ok.load(Ordering::SeqCst), 5);
+        assert_eq!(g.snapshot()[0].replicas, 1);
         g.stop();
     }
 
