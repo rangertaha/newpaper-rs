@@ -7,6 +7,15 @@ All notable changes to this project are kept here. The format follows
 ## [Unreleased]
 
 ### Fixed
+
+- A crawl stores each article's row and moves on: the article's topics,
+  publisher and entities are written by one background writer (at most
+  4,096 waiting, inline past that). In the live run a save took 1.5 s at
+  the median and 12 s at p90, and the crawl queued no new downloads
+  meanwhile. Entity counts are summed by SQLite instead of reading every
+  link back.
+- The server keeps glibc to two malloc arenas (unless `MALLOC_ARENA_MAX`
+  is set): with about 180 threads it had grown to 3.5 GB.
 - The URL frontier scanned every queued download on each pick, parsing its URL and taking two locks per job, under the queue's lock. It now keeps one heap per site and a heap of sites by their best job, so a pick looks only at the best sites.
 - All network work went through one blocking HTTP client, which does every handshake, read and decryption on one thread of its own; hosts are now spread over four clients. Connections time out after 3 s of connecting instead of the whole request timeout, idle ones close after 20 s (at most 2 per host), and a DNS cache miss no longer runs on a client's network thread.
 - Checking whether a crawl's links were already stored scanned the whole articles table, full rows and stored HTML included, once per link (`canonical` had no index): 155 GB of reads in half an hour on 14k sites, and every save waited behind them. `canonical` is indexed, and a crawl's or feed's links are checked in one query that reads only the URL columns (`Store::known_urls`). SQLite runs with `synchronous=NORMAL` (safe with WAL) and a 64 MB page cache, so a save no longer fsyncs every statement.

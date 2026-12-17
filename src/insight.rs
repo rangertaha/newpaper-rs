@@ -174,14 +174,41 @@ pub const LEXICAL_TOPICS: usize = 5;
 /// vector tags them again later) and its named entities, the authors and
 /// the publisher among them.
 pub fn enrich(store: &dyn crate::db::Store, id: i64, a: &Article) -> Result<()> {
-    if a.title.trim().is_empty() && a.text.trim().is_empty() {
-        return Ok(());
+    match prepare(a) {
+        Some(e) => e.apply(store, id),
+        None => Ok(()),
     }
-    store.set_article_topics(id, &lexical_topics(a, LEXICAL_TOPICS), "lexical")?;
-    store.set_publisher(id, &publisher_of(a))?;
-    let found: Vec<NamedEntity> = entities(a).iter().map(Found::named).collect();
-    store.set_article_entities(id, &found)?;
-    Ok(())
+}
+
+/// What enriching an article writes, worked out from the page alone (no
+/// database), so the writes can happen later, away from the download.
+#[derive(Debug, Clone)]
+pub struct Enrichment {
+    pub topics: Vec<(String, f64)>,
+    pub publisher: String,
+    pub entities: Vec<NamedEntity>,
+}
+
+/// The enrichment of an article; none for one with no title or text.
+pub fn prepare(a: &Article) -> Option<Enrichment> {
+    if a.title.trim().is_empty() && a.text.trim().is_empty() {
+        return None;
+    }
+    Some(Enrichment {
+        topics: lexical_topics(a, LEXICAL_TOPICS),
+        publisher: publisher_of(a),
+        entities: entities(a).iter().map(Found::named).collect(),
+    })
+}
+
+impl Enrichment {
+    /// Writes the topics, publisher and entities of stored article `id`.
+    pub fn apply(&self, store: &dyn crate::db::Store, id: i64) -> Result<()> {
+        store.set_article_topics(id, &self.topics, "lexical")?;
+        store.set_publisher(id, &self.publisher)?;
+        store.set_article_entities(id, &self.entities)?;
+        Ok(())
+    }
 }
 
 /// An article as stored, enough to enrich it again: its fields and page.
