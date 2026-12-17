@@ -46,6 +46,7 @@ All notable changes to this project are kept here. The format follows
 - Search providers: `rnews discover`, `rnews providers`, the MCP `discover` tool, `Client::add_leads` and `[[providers]]` (still read in older files, and ignored). Servers still take articles a client sends (`AddArticles`) and crawl their sites.
 
 ### Added
+- Probes: before its first crawl, every site gets one homepage fetch that decides whether it is up (a failed probe counts as a failed crawl and is tried again in six hours) and scores what it promises (the link model's value of its best twenty links, plus two for each anchor naming a watched term); first crawls go to the highest. `probed`, `probe_error` and `probe_score` are kept in the source state; counters `daemon.probes_up` / `daemon.probes_down`.
 - EVENT is an entity type of its own (summits, games, cups, elections, holidays), as in the Go port.
 - `rnews sources` (list, add, import, reject, approve, remove, pause, resume, crawl), as in the Go port. `sources import FILE|-` adds thousands of sites in a few calls, from a CSV (`domain`/`url`, `title`, `country`, `enabled`) or a plain list, paused unless `--approve`. `sources reject URL --reason TEXT [--purge]` marks a site invalid: never crawled, and never added again by imports or articles sent, until `sources approve`. New RPCs: ImportSources, RejectSource, ApproveSource.
 - A per-site yield budget: each crawl fetches 0.25x to 3x the usual number of links, by the site's score against the mean, so productive sites get more and quiet ones fewer.
