@@ -27,6 +27,7 @@ All notable changes to this project are kept here. The format follows
 - Two-word phrases that the text also writes in lower case ("Roll Call", "House Clerk") are no longer people; "U.S. House" and the like are organizations; capitalized datelines ("LONDON") are written as names.
 
 ### Changed
+- The load governor leaves itself half a core on a busy machine (was a quarter), as gnews does.
 - Relicensed under the GNU GPL, version 3 or later (was MIT), to build the terminal interface on ctm (GPL-3.0-or-later). The code from newspaper4k keeps its MIT notice in NOTICE.
 - Minimum Rust is 1.95 (ctm's).
 - The load governor no longer halves or pauses under load: each reading moves the share part of the way to what the free memory and load allow, so work shrinks with a busy machine and grows into a quiet one, never below one of each. Inside a memory-limited cgroup (systemd MemoryMax), the cgroup's limit is the memory it counts. New gauge `load.average`.
