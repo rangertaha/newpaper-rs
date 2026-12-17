@@ -46,6 +46,16 @@ service Newspaperd {
   rpc SetSetting(SetSettingRequest) returns (Setting);
   rpc AddInterest(AddInterestRequest) returns (AddInterestReply);
   rpc RemoveInterest(RemoveInterestRequest) returns (RemoveInterestReply);
+  // Entities found in articles, by name or alias, or those named most.
+  rpc ListEntities(ListEntitiesRequest) returns (ListEntitiesReply);
+  // IPTC media topics with the number of articles tagged with each.
+  rpc ListTopics(ListTopicsRequest) returns (ListTopicsReply);
+  // An article's publisher, topics and entities.
+  rpc ArticleInsight(ArticleInsightRequest) returns (ArticleInsightReply);
+  // Removes an article from the store.
+  rpc DeleteArticle(DeleteArticleRequest) returns (DeleteArticleReply);
+  // Counts over the store and the quality report, as JSON.
+  rpc Stats(StatsRequest) returns (StatsReply);
 
   // Stored articles, newest first, without their text.
   rpc ListArticles(ListArticlesRequest) returns (ListArticlesReply);
@@ -82,6 +92,11 @@ message SourceInfo {
   string reason = 16;
   string title = 17;
   string country = 18;
+  // Crawls in a row that failed.
+  uint32 failures = 19;
+  // Articles stored from it, and its rank's score, from the site table.
+  uint64 articles = 20;
+  double score = 21;
 }
 
 message StatusReply {
@@ -266,6 +281,60 @@ message ListArticlesRequest {
   // Articles naming this person, organization, place or event: "Jane Doe",
   // or "PERSON:Jane Doe" for one kind.
   string entity = 7;
+  // Articles tagged with this IPTC media topic code ("medtop:20000763").
+  string topic = 8;
+}
+
+message EntityInfo {
+  int64 id = 1;
+  // PERSON, ORG, LOCATION, EVENT or MISC.
+  string type = 2;
+  string name = 3;
+  string title = 4;
+  string description = 5;
+  repeated string aliases = 6;
+  uint64 articles = 7;
+  uint64 mentions = 8;
+  // In ArticleInsight: how often the article names it.
+  uint64 count = 9;
+}
+message ListEntitiesRequest {
+  // A name or alias ("Jane Doe", "PERSON:Jane Doe"); empty for those named
+  // most.
+  string query = 1;
+  string type = 2;
+  // 0 for 100.
+  uint64 limit = 3;
+}
+message ListEntitiesReply { repeated EntityInfo entities = 1; }
+
+message TopicInfo {
+  string code = 1;
+  string label = 2;
+  uint64 articles = 3;
+  // In ArticleInsight: how well it fits the article.
+  double score = 4;
+}
+message ListTopicsRequest {
+  // 0 for every topic with articles.
+  uint64 limit = 1;
+}
+message ListTopicsReply { repeated TopicInfo topics = 1; }
+
+message ArticleInsightRequest { int64 id = 1; }
+message ArticleInsightReply {
+  string publisher = 1;
+  repeated TopicInfo topics = 2;
+  repeated EntityInfo entities = 3;
+}
+
+message DeleteArticleRequest { int64 id = 1; }
+message DeleteArticleReply { bool deleted = 1; }
+
+message StatsRequest {}
+message StatsReply {
+  // {"store": {...counts}, "quality": {...}}.
+  string json = 1;
 }
 
 message ReviewQueueRequest {

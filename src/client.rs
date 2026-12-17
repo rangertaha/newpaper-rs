@@ -140,6 +140,8 @@ pub struct ArticleQuery {
     pub review_status: Option<String>,
     /// Articles naming this entity ("Jane Doe", "PERSON:Jane Doe").
     pub entity: Option<String>,
+    /// Articles tagged with this IPTC media topic code.
+    pub topic: Option<String>,
     /// 0 for the server's default (50); at most 1000.
     pub limit: u64,
     pub offset: u64,
@@ -580,6 +582,57 @@ impl Client {
         Ok((i, r.added))
     }
 
+    /// Entities by name or alias (`query`), or those named most when it is
+    /// empty; `kind` one of PERSON, ORG, LOCATION, EVENT, MISC or "".
+    pub fn entities(&self, query: &str, kind: &str, limit: u64) -> Result<Vec<pb::EntityInfo>> {
+        let q = pb::ListEntitiesRequest {
+            query: query.to_string(),
+            r#type: kind.to_string(),
+            limit,
+        };
+        let r: pb::ListEntitiesReply = self.call("ListEntities", q, |mut c, q| async move {
+            c.list_entities(q).await
+        })?;
+        Ok(r.entities)
+    }
+
+    /// Topics with their article counts, the most first; `limit` 0 for all.
+    pub fn topics(&self, limit: u64) -> Result<Vec<pb::TopicInfo>> {
+        let q = pb::ListTopicsRequest { limit };
+        let r: pb::ListTopicsReply =
+            self.call(
+                "ListTopics",
+                q,
+                |mut c, q| async move { c.list_topics(q).await },
+            )?;
+        Ok(r.topics)
+    }
+
+    /// An article's publisher, topics and entities.
+    pub fn article_insight(&self, id: i64) -> Result<pb::ArticleInsightReply> {
+        let q = pb::ArticleInsightRequest { id };
+        self.call("ArticleInsight", q, |mut c, q| async move {
+            c.article_insight(q).await
+        })
+    }
+
+    /// Removes an article from the server's store; true if it had it.
+    pub fn delete_article(&self, id: i64) -> Result<bool> {
+        let q = pb::DeleteArticleRequest { id };
+        let r: pb::DeleteArticleReply = self.call("DeleteArticle", q, |mut c, q| async move {
+            c.delete_article(q).await
+        })?;
+        Ok(r.deleted)
+    }
+
+    /// The store's counts and quality report, as JSON.
+    pub fn stats(&self) -> Result<serde_json::Value> {
+        let r: pb::StatsReply = self.call("Stats", pb::StatsRequest {}, |mut c, q| async move {
+            c.stats(q).await
+        })?;
+        Ok(serde_json::from_str(&r.json).unwrap_or_default())
+    }
+
     /// Stops watching for an interest; true if the server had it.
     pub fn remove_interest(&self, id: i64) -> Result<bool> {
         let q = pb::RemoveInterestRequest { id };
@@ -646,6 +699,7 @@ impl Client {
             kind: q.kind.clone().unwrap_or_default(),
             review_status: q.review_status.clone().unwrap_or_default(),
             entity: q.entity.clone().unwrap_or_default(),
+            topic: q.topic.clone().unwrap_or_default(),
             limit: q.limit,
             offset: q.offset,
         };

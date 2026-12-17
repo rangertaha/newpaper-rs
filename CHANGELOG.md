@@ -29,6 +29,7 @@ All notable changes to this project are kept here. The format follows
 ### Changed
 - The body model retrains when its labelled set has grown by a quarter (at least 12 pages), not every 12 pages, and trains on one thread: on 14k sites it retrained every minute or two, re-reading every page, and its CPU shrank the crawl.
 - The load governor leaves itself half a core on a busy machine (was a quarter), as gnews does.
+- `rnews tui` is rebuilt on ctm: tabs of NEWS, ENTITIES, TOPICS, KEYWORDS, SOURCES and STATS, each a ctm table with row actions (read, archive, delete; edit and delete watches; pause, resume, crawl now, reject and approve sites) and a menu to hide, move and sort columns. NEWS loads more as it is scrolled, and Enter slides in a pane from the right with an article's text, topics and entities, or an entity's or topic's articles. Read and archived marks are kept on the reader's machine. Reviews are no longer sent from the TUI: use `rnews review` and `rnews feedback`.
 - Relicensed under the GNU GPL, version 3 or later (was MIT), to build the terminal interface on ctm (GPL-3.0-or-later). The code from newspaper4k keeps its MIT notice in NOTICE.
 - Minimum Rust is 1.95 (ctm's).
 - The load governor no longer halves or pauses under load: each reading moves the share part of the way to what the free memory and load allow, so work shrinks with a busy machine and grows into a quiet one, never below one of each. Inside a memory-limited cgroup (systemd MemoryMax), the cgroup's limit is the memory it counts. New gauge `load.average`.
@@ -49,6 +50,7 @@ All notable changes to this project are kept here. The format follows
 
 ### Added
 - Probes: before its first crawl, every site gets one homepage fetch that decides whether it is up (a failed probe counts as a failed crawl and is tried again in six hours) and scores what it promises (the link model's value of its best twenty links, plus two for each anchor naming a watched term); first crawls go to the highest. `probed`, `probe_error` and `probe_score` are kept in the source state; counters `daemon.probes_up` / `daemon.probes_down`.
+- New RPCs for clients: ListEntities, ListTopics, ArticleInsight (an article's publisher, topics and entities), DeleteArticle and Stats (the store's counts and quality report); ListArticles takes a `topic`; a source's status has its failures, stored articles and score.
 - EVENT is an entity type of its own (summits, games, cups, elections, holidays), as in the Go port.
 - `rnews sources` (list, add, import, reject, approve, remove, pause, resume, crawl), as in the Go port. `sources import FILE|-` adds thousands of sites in a few calls, from a CSV (`domain`/`url`, `title`, `country`, `enabled`) or a plain list, paused unless `--approve`. `sources reject URL --reason TEXT [--purge]` marks a site invalid: never crawled, and never added again by imports or articles sent, until `sources approve`. New RPCs: ImportSources, RejectSource, ApproveSource.
 - A per-site yield budget: each crawl fetches 0.25x to 3x the usual number of links, by the site's score against the mean, so productive sites get more and quiet ones fewer.

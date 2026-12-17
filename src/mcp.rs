@@ -608,6 +608,7 @@ mod remote {
             kind: s("kind"),
             review_status: s("review_status"),
             entity: s("entity"),
+            topic: s("topic"),
             limit: 0,
             offset: 0,
         }
