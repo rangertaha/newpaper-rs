@@ -49,6 +49,14 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- The server runs 128 fetchers and 64 crawl workers by default (was 16
+  and 8). With 8 crawls at two requests per site, at most 16 pages were
+  downloading for 14,344 sites, and each crawl held its worker while its
+  site's politeness delays passed. The load governor still runs fewer
+  while memory is short.
+- A site that answers 401, 403 or 429 is up but refusing: kept as
+  `blocked`, apart from `last_error`, which now means it is down.
+
 - A crawl's graph is parse → enrich → store. Enriching (entities, topics,
   watch rules) is CPU work with its own replicas; one store node writes
   what is waiting in batches of up to 32 rows, one transaction each

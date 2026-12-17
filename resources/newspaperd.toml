@@ -20,13 +20,15 @@
 # min_interval = 10
 # max_interval = 1440
 # Crawls running at once: each finds and ranks a site's links.
-# workers = 8
+# Most of a crawl's time is waiting on its site, so many run at once.
+# workers = 64
 # Downloads running at once across all sites: one queue of every crawl's
 # and feed read's links, each fetcher taking the highest-priority link of
 # any site with a free slot ([http] max_per_site). Links whose titles name
 # a [watch] term go first, then pages that find links, then the links of
 # sites whose last crawl found matches. 0: each crawl downloads its own.
-# fetchers = 16
+# The load governor runs fewer while memory is short.
+# fetchers = 128
 # Newer links go first among the rest: one published just now (by its
 # feed, news sitemap or the date in its URL) before one a day old.
 #
