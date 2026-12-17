@@ -3,7 +3,10 @@
 use std::{env, fs, path::Path};
 
 fn main() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/stopwords");
+    // Read when the script runs: a build script compiled in another checkout
+    // sharing the target folder would otherwise read that checkout.
+    let root = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+    let dir = Path::new(&root).join("resources/stopwords");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut langs: Vec<String> = fs::read_dir(&dir)
         .expect("resources/stopwords")
