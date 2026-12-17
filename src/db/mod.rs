@@ -3940,6 +3940,53 @@ mod tests {
     }
 
     #[test]
+    fn a_platforms_rule_is_learned_from_its_sites_and_used_on_a_new_one() {
+        use crate::feedback::{ArticleOutcome, Profiles};
+        let s = SqliteStore::memory().unwrap();
+        let p = Profiles::default();
+        let outcome = |site: &str, i: usize| ArticleOutcome {
+            url: format!("https://{site}/2026/12/17/story-{i}/"),
+            valid: true,
+            text_len: 2000,
+            body_signature: Some("div.entry-content".into()),
+            meta_image_won: None,
+            family: Some("wordpress"),
+        };
+        for site in ["a.example", "b.example", "c.example"] {
+            for i in 0..12 {
+                p.record_article(&outcome(site, i));
+            }
+        }
+        // A new WordPress site: one page seen, nothing learned of its own.
+        p.record_article(&outcome("d.example", 0));
+        assert_eq!(p.selector("d.example", "body"), None);
+        for (site, field, pattern, score, pages) in p.learned_rules() {
+            s.put_rule(
+                &crate::rules::site_scope(&site),
+                &field,
+                "css",
+                &pattern,
+                score,
+                pages,
+            )
+            .unwrap();
+        }
+        let all = s.rules(&[]).unwrap();
+        assert_eq!(all.len(), 3);
+        s.apply_rule_changes(&crate::rules::promotions(&all, &p.families()))
+            .unwrap();
+        let all = s.rules(&[]).unwrap();
+        assert_eq!(all.len(), 1);
+        p.set_rules(all);
+        assert_eq!(
+            p.selector("d.example", "body").as_deref(),
+            Some("div.entry-content")
+        );
+        // Not a WordPress site: no rule.
+        assert_eq!(p.selector("e.example", "body"), None);
+    }
+
+    #[test]
     fn a_sites_writers_are_its_roster() {
         let s = SqliteStore::memory().unwrap();
         s.roster_add("a.example", 7, "Jane Doe", "").unwrap();

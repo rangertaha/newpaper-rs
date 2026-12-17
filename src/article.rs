@@ -501,6 +501,7 @@ impl Article {
             text_len: self.text.chars().count(),
             body_signature: state.body_signature.clone(),
             meta_image_won,
+            family: crate::rules::family_of(&self.html),
         });
         self.doc = Some(Arc::new(state.doc));
     }

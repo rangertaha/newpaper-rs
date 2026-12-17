@@ -178,6 +178,14 @@ All notable changes to this project are kept here. The format follows
   three sites of a platform becomes the platform's, and on three
   platforms global, and the copies go. Platforms are told from the
   generator tag and asset paths.
+- Rules are learned as the server runs (`rules` thread, every 10
+  minutes): a site whose valid articles' text was in one element at least
+  80% of the time after 10 of them gets that element as its body rule;
+  rules shared by a platform's sites are promoted, and extraction uses
+  them. A rule scoring 0.9 or more over 10 pages or more goes straight to
+  its element, skipping the general extractor, so a new site of a known
+  platform is read that way from its first page (`rules_used`,
+  `rules_stored`, `rules_promoted`).
 - Site rosters (`rosters` table): each author saved with an article is
   added to its site's roster, with their article count and first and
   last seen.

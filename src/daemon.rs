@@ -997,6 +997,11 @@ impl Daemon {
             .expect("expiry thread");
         let d = Arc::clone(self);
         std::thread::Builder::new()
+            .name("rules".into())
+            .spawn(move || d.rules_loop())
+            .expect("rules thread");
+        let d = Arc::clone(self);
+        std::thread::Builder::new()
             .name("feeds".into())
             .spawn(move || d.feed_loop())
             .expect("feed thread");
@@ -1007,6 +1012,55 @@ impl Daemon {
                 .spawn(move || d.stories_loop())
                 .expect("stories thread");
         }
+    }
+
+    /// Learns rules from the site profiles every 10 minutes: stores each
+    /// site's, promotes those shared by a platform's sites, and gives the
+    /// result back to extraction.
+    fn rules_loop(&self) {
+        loop {
+            if let Err(e) = self.learn_rules() {
+                log::warn!("cannot learn rules: {e}");
+            }
+            let st = lock(&self.state);
+            if st.stop {
+                return;
+            }
+            let _ = self.changed.wait_timeout(st, Duration::from_secs(600));
+            if lock(&self.state).stop {
+                return;
+            }
+        }
+    }
+
+    /// One round of [`Daemon::rules_loop`].
+    pub(crate) fn learn_rules(&self) -> crate::error::Result<usize> {
+        let _t = metrics::Timer::new("rules.learn");
+        let profiles = self.profiles();
+        let learned = profiles.learned_rules();
+        for (site, field, pattern, score, pages) in &learned {
+            self.store.put_rule(
+                &crate::rules::site_scope(site),
+                field,
+                "css",
+                pattern,
+                *score,
+                *pages,
+            )?;
+        }
+        let all = self.store.rules(&[])?;
+        let changes = crate::rules::promotions(&all, &profiles.families());
+        let promoted = changes
+            .iter()
+            .filter(|c| matches!(c, crate::rules::Change::Promote { .. }))
+            .count();
+        self.store.apply_rule_changes(&changes)?;
+        let all = self.store.rules(&[])?;
+        metrics::set_gauge("rules.stored", all.len() as f64);
+        metrics::add("rules.promoted", promoted as u64);
+        let n = all.len();
+        profiles.set_rules(all);
+        Ok(n)
     }
 
     /// Deletes articles older than their time to live, every 10 minutes, a

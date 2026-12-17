@@ -28,6 +28,12 @@ pub const PROMOTE_SITES: usize = 3;
 pub const PROMOTE_FAMILIES: usize = 3;
 /// The held-out score a rule needs to be used at all.
 pub const MIN_SCORE: f64 = 0.8;
+/// The score and pages a rule needs for extraction to go straight to its
+/// element, skipping the general extractor.
+pub const FAST_SCORE: f64 = 0.9;
+pub const FAST_PAGES: i64 = 10;
+/// Valid articles of a site before its rules are learned.
+pub const LEARN_PAGES: u64 = 10;
 
 /// A stored rule.
 #[derive(Clone, Debug, PartialEq)]
