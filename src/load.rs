@@ -105,9 +105,38 @@ pub fn start() {
             if let Some(r) = read() {
                 step(r);
             }
+            release_free_memory();
             std::thread::sleep(EVERY);
         }
     });
+}
+
+/// Free malloc memory past which it is handed back to the system.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const TRIM_ABOVE: usize = 128 << 20;
+
+/// Reports what malloc holds (`memory.malloc_used_bytes`,
+/// `memory.malloc_free_bytes`) and hands free memory back to the system
+/// when there is much of it: glibc keeps what a burst of pages freed in
+/// its arenas, and the server's memory share, which counts it, stayed
+/// low for the rest of the hour.
+fn release_free_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: mallinfo2 and malloc_trim only read and release
+        // malloc's own free memory; both are thread-safe in glibc.
+        let m = unsafe { libc::mallinfo2() };
+        crate::metrics::set_gauge("memory.malloc_used_bytes", (m.uordblks + m.hblkhd) as f64);
+        crate::metrics::set_gauge("memory.malloc_free_bytes", m.fordblks as f64);
+        if m.fordblks > TRIM_ABOVE {
+            let t = std::time::Instant::now();
+            unsafe {
+                libc::malloc_trim(0);
+            }
+            crate::metrics::incr("memory.malloc_trims");
+            crate::metrics::observe("memory.malloc_trim", t.elapsed());
+        }
+    }
 }
 
 /// The machine now, from /proc; `None` elsewhere.

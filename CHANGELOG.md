@@ -8,6 +8,11 @@ All notable changes to this project are kept here. The format follows
 
 ### Fixed
 
+- The server hands malloc's free memory back to the system when it holds
+  more than 128 MB of it, and reports `memory_malloc_used_bytes` and
+  `memory_malloc_free_bytes`. In iteration 19 it held 2.8 GB in two
+  malloc arenas, and its network share stayed at 6 of 128 downloads.
+
 - Parsing and enriching always get at least half the cores between them,
   past one replica each. On a busy machine the CPU share fell to its
   floor and the crawl graph ran one parser with 256 pages waiting.
