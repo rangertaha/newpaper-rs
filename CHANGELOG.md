@@ -27,6 +27,8 @@ All notable changes to this project are kept here. The format follows
 - Two-word phrases that the text also writes in lower case ("Roll Call", "House Clerk") are no longer people; "U.S. House" and the like are organizations; capitalized datelines ("LONDON") are written as names.
 
 ### Changed
+- Relicensed under the GNU GPL, version 3 or later (was MIT), to build the terminal interface on ctm (GPL-3.0-or-later). The code from newspaper4k keeps its MIT notice in NOTICE.
+- Minimum Rust is 1.95 (ctm's).
 - The load governor no longer halves or pauses under load: each reading moves the share part of the way to what the free memory and load allow, so work shrinks with a busy machine and grows into a quiet one, never below one of each. Inside a memory-limited cgroup (systemd MemoryMax), the cgroup's limit is the memory it counts. New gauge `load.average`.
 - The governor reads the run queue now (smoothed over about 10 s) instead of the one-minute load, and moves a fifth of the way each reading, so it follows pressure without overshooting and recovers as soon as it ends (as the Go port does). `load.average` reports that smoothed run queue.
 - HTTP errors carry their causes ("error sending request: …: dns error: …").

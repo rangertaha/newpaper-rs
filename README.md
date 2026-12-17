@@ -5,8 +5,8 @@
 [![crates.io](https://img.shields.io/crates/v/newspaper.svg)](https://crates.io/crates/newspaper)
 [![docs.rs](https://img.shields.io/docsrs/newspaper)](https://docs.rs/newspaper)
 [![Docs](https://img.shields.io/badge/docs-site-blue.svg)](https://rangertaha.github.io/rnews/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Rust 1.94+](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](https://www.rust-lang.org)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-orange.svg)](https://www.rust-lang.org)
 
 News article discovery and extraction in Rust: the title, authors, publish
 date, body text, top image, images, videos, meta data, keywords and a
@@ -42,7 +42,7 @@ command line and its JSON output, and adds:
 ## Requirements
 
 * Linux (other Unix systems should work but are not tested)
-* [Rust](https://www.rust-lang.org/tools/install) 1.94 or newer (edition
+* [Rust](https://www.rust-lang.org/tools/install) 1.95 or newer (edition
   2024) to build it; the repository pins 1.100 in `rust-toolchain.toml`
 
 ## Installation
@@ -320,6 +320,16 @@ make train     # retrains resources/model/blocks.json
 
 ## License
 
-MIT, see [LICENSE](LICENSE). newspaper is a port of newspaper4k (MIT,
+Copyright (C) 2026 Rangertaha
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option)
+any later version. This program is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General
+Public License in [LICENSE](LICENSE) for more details.
+
+newspaper is a port of newspaper4k (MIT,
 Lucas Ou-Yang and Andrei Paraschiv); its body scoring descends from Goose
 (Apache 2.0). See [NOTICE](NOTICE) and [GOOSE-LICENSE.txt](GOOSE-LICENSE.txt).
