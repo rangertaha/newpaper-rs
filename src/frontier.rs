@@ -268,7 +268,7 @@ impl Frontier {
 
     fn run(&self, index: usize, fetchers: usize) {
         loop {
-            crate::load::gate(index, fetchers);
+            crate::load::net_gate(index, fetchers);
             let job = self.take();
             if self.queue.lock().unwrap_or_else(|e| e.into_inner()).len > fetchers {
                 crate::load::waiting();

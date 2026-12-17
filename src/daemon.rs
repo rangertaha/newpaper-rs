@@ -917,7 +917,7 @@ impl Daemon {
                 .name(format!("crawl-{i}"))
                 .spawn(move || {
                     loop {
-                        crate::load::gate(i, workers);
+                        crate::load::net_gate(i, workers);
                         let job = lock(&rx).recv();
                         match job {
                             Ok(url) => d.run_crawl(&url),
@@ -936,7 +936,7 @@ impl Daemon {
                 .name(format!("probe-{i}"))
                 .spawn(move || {
                     loop {
-                        crate::load::gate(i, fetchers);
+                        crate::load::net_gate(i, fetchers);
                         if !d.probe_next() {
                             std::thread::sleep(Duration::from_secs(5));
                         }
@@ -1098,7 +1098,7 @@ impl Daemon {
             // Feeds of different sites are read at once, as many as the
             // workers; each site's own requests stay within its slots.
             // As many as the load share allows; none while paused.
-            let n = crate::load::slots(self.settings().workers.max(1));
+            let n = crate::load::net_slots(self.settings().workers.max(1));
             if n == 0 {
                 std::thread::sleep(Duration::from_secs(2));
                 continue;

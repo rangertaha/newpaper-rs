@@ -618,7 +618,7 @@ pub mod hosts {
             return 0;
         }
         let health = with(host, |h| h.health);
-        let share = crate::load::share().min(1.0);
+        let share = crate::load::net_share().min(1.0);
         ((configured as f64 * health * share).round() as usize).max(1)
     }
 

@@ -984,8 +984,15 @@ impl Source {
     /// URL shapes gave valid articles.
     pub fn parse_articles(&mut self) {
         let _t = metrics::Timer::new("source.parse_articles");
+        // Parsing is CPU work: as many threads as the CPU share allows.
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
         let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(self.config.number_threads.max(1))
+            .num_threads(
+                self.config
+                    .number_threads
+                    .min(crate::load::slots(cores))
+                    .max(1),
+            )
             .build();
         let work = |articles: &mut Vec<Article>| {
             articles.par_iter_mut().for_each(|a| {

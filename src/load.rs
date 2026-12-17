@@ -54,7 +54,12 @@ pub struct Reading {
 #[derive(Debug)]
 struct State {
     limits: Limits,
+    /// For work that uses the CPU (parsing): memory and CPU room.
     share: f64,
+    /// For work that waits on the network (downloads, probes, crawls in
+    /// flight): memory room only. Another program's CPU load does not
+    /// slow a download, so it does not shrink them.
+    net: f64,
     paused: bool,
 }
 
@@ -62,6 +67,7 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
     Mutex::new(State {
         limits: Limits::default(),
         share: 1.0,
+        net: 1.0,
         paused: false,
     })
 });
@@ -264,7 +270,42 @@ fn next(s: &mut State, r: Reading, waiting: bool) {
     }
     let target = target.clamp(MIN_SHARE, l.max_scale.max(1.0));
     s.share += GAIN * (target - s.share);
+    // The network share follows memory only.
+    let mut net = s.net * mem.unwrap_or(f64::INFINITY).min(4.0);
+    if !waiting {
+        net = net.min(s.net.max(1.0));
+    }
+    let net = net.clamp(MIN_SHARE, l.max_scale.max(1.0));
+    s.net += GAIN * (net - s.net);
     s.paused = false;
+}
+
+/// The network share now: 1 is the configured counts.
+pub fn net_share() -> f64 {
+    state().net
+}
+
+/// How many of `configured` network workers may take new work now.
+pub fn net_slots(configured: usize) -> usize {
+    let s = state();
+    if s.paused {
+        0
+    } else {
+        ((configured.max(1) as f64 * s.net).ceil() as usize).max(1)
+    }
+}
+
+/// [`gate`] for network workers, by the network share.
+pub fn net_gate(index: usize, configured: usize) {
+    loop {
+        if index < net_slots(configured) {
+            return;
+        }
+        if index < most(configured) && net_slots(configured) > 0 {
+            WAITING.store(true, Ordering::SeqCst);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }
 
 /// The share now: 1 is the configured counts.
@@ -286,10 +327,13 @@ pub fn report(kind: &'static str, configured: usize) {
 
 fn set_limits_gauges(s: &State) {
     for (kind, n) in KINDS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        // Every reported kind waits on the network.
         let v = if *kind == "per_host" {
-            ((*n as f64 * s.share.min(1.0)).round() as usize).max(1)
+            ((*n as f64 * s.net.min(1.0)).round() as usize).max(1)
+        } else if s.paused {
+            0
         } else {
-            slots_of(s, *n)
+            ((*n as f64 * s.net).ceil() as usize).max(1)
         };
         crate::metrics::set_gauge(&format!("concurrency.limit{{kind=\"{kind}\"}}"), v as f64);
     }
@@ -354,10 +398,47 @@ mod tests {
     }
 
     #[test]
+    fn others_cpu_load_does_not_shrink_downloads() {
+        let mut s = State {
+            limits: Limits::default(),
+            share: 1.0,
+            net: 1.0,
+            paused: false,
+        };
+        // Our CPU follows the CPU share (a tenth of a core per unit).
+        for _ in 0..60 {
+            let own_cpu = s.share * 0.1;
+            let r = Reading {
+                available: 12 * GB,
+                load: 9.0 + own_cpu,
+                own_cpu,
+                own_memory: 300 << 20,
+                ..at(0, 0.0)
+            };
+            next(&mut s, r, true);
+        }
+        assert!(s.net > 15.0, "{}", s.net);
+        assert!(s.share < 5.5, "half a core: {}", s.share);
+        // Memory short: the network share comes down too.
+        for _ in 0..60 {
+            let r = Reading {
+                available: 1 << 30,
+                load: 0.5,
+                own_cpu: 0.2,
+                own_memory: 3 << 30,
+                ..at(0, 0.0)
+            };
+            next(&mut s, r, true);
+        }
+        assert!(s.net < 2.0, "{}", s.net);
+    }
+
+    #[test]
     fn the_share_follows_the_machine() {
         let mut s = State {
             limits: Limits::default(),
             share: 1.0,
+            net: 1.0,
             paused: false,
         };
         // Each unit of share uses a tenth of a core and 200 MB; `free` is
@@ -406,6 +487,7 @@ mod tests {
                 max_scale: 4.0,
             },
             share: 1.0,
+            net: 1.0,
             paused: false,
         };
         next(&mut s, at(GB / 10, 50.0), false);

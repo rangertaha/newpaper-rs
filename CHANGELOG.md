@@ -31,6 +31,7 @@ All notable changes to this project are kept here. The format follows
 - Two-word phrases that the text also writes in lower case ("Roll Call", "House Clerk") are no longer people; "U.S. House" and the like are organizations; capitalized datelines ("LONDON") are written as names.
 
 ### Changed
+- The load governor keeps two shares: downloads, probes, crawls in flight and per-host limits follow memory headroom only (another program's CPU load does not slow a download), and parsing threads follow the CPU share.
 - One resolver for every fetch (`dns` module): answers and missing names are kept five minutes, lookups in flight follow the resolver's health like a TCP window (halved on a timeout, grown by 1/limit per answer, 4 to 256), and a failing resolver is asked again after two seconds. The private-host guard and reqwest share it, so a host is looked up once instead of twice, and a name that does not resolve is reported as a DNS error instead of a non-public host. Probes try plain http when the https handshake fails. Metrics `dns.*` and the gauge `dns.window`.
 - The body model retrains when its labelled set has grown by a quarter (at least 12 pages), not every 12 pages, and trains on one thread: on 14k sites it retrained every minute or two, re-reading every page, and its CPU shrank the crawl.
 - The load governor leaves itself half a core on a busy machine (was a quarter), as gnews does.
