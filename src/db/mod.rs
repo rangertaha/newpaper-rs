@@ -1282,6 +1282,11 @@ pub trait Store: Send + Sync {
     /// Stores only the article's row; [`crate::insight::Enrichment`]
     /// writes the rest.
     fn save_row(&self, a: &Article) -> Result<i64>;
+    /// Stores the rows of several articles in one transaction; one result
+    /// each, in order.
+    fn save_rows(&self, articles: &[&Article]) -> Vec<Result<i64>> {
+        articles.iter().map(|a| self.save_row(a)).collect()
+    }
     /// The store as a trait object.
     fn as_dyn(&self) -> &dyn Store;
     fn get(&self, id: i64) -> Result<Option<StoredArticle>>;
@@ -1832,79 +1837,124 @@ impl SqliteStore {
     }
 }
 
+/// The parts of an article's row that are worked out before storing.
+fn row_parts(a: &Article) -> Result<(Value, String)> {
+    let kind = match a.article_score {
+        Some(s) if s < 0.5 => "unknown".to_string(),
+        _ => kind_name(PageKind::Article),
+    };
+    Ok((a.to_value()?, kind))
+}
+
+/// Inserts or updates the article's row on `db` (the connection or an
+/// open transaction).
+async fn put_article(
+    db: &impl sea_orm::ConnectionTrait,
+    a: &Article,
+    data: Value,
+    kind: String,
+    now: chrono::DateTime<Utc>,
+) -> std::result::Result<i64, sea_orm::DbErr> {
+    let existing = article::Entity::find()
+        .filter(article::Column::Url.eq(a.url.as_str()))
+        .one(db)
+        .await?;
+    let mut m = article::ActiveModel {
+        url: Set(a.url.clone()),
+        canonical_url: Set(a.canonical_link.clone()),
+        site: Set(site_of(&a.url)),
+        summary: Set(a.summary.clone()),
+        keywords: Set(json_list(a.keywords.iter().cloned())),
+        tags: Set(json_list(a.tags.iter().cloned())),
+        images: Set(json_list(a.images.iter().cloned())),
+        article_score: Set(a.article_score),
+        data: Set(data),
+        html_gz: Set(gzip(&a.html)),
+        publisher: Set(crate::insight::publisher_of(a)),
+        updated_at: Set(now),
+        ..Default::default()
+    };
+    let reviewed = existing
+        .as_ref()
+        .is_some_and(|e| e.review_status != status::PENDING);
+    if !reviewed {
+        m.title = Set(a.title.clone());
+        m.description = Set(a.meta_description.clone());
+        m.authors = Set(json_list(a.authors.iter().cloned()));
+        m.text = Set(a.text.clone());
+        m.top_image = Set(a.top_image.clone());
+        m.language = Set(a.config.language().to_string());
+        m.publish_date = Set(a.publish_date.map(|d| d.to_iso()));
+        m.kind = Set(kind);
+    }
+    match existing {
+        Some(e) => {
+            m.id = Set(e.id);
+            // A new title or lead makes the article's vector (and
+            // the topics from it) stale: it is embedded again.
+            if !reviewed && (e.title != a.title || e.description != a.meta_description) {
+                vector::Entity::delete_many()
+                    .filter(vector::Column::Kind.eq(kind::ARTICLE))
+                    .filter(vector::Column::Owner.eq(e.id))
+                    .exec(db)
+                    .await?;
+                tag::Entity::delete_many()
+                    .filter(tag::Column::Kind.eq(kind::ARTICLE))
+                    .filter(tag::Column::Owner.eq(e.id))
+                    .filter(tag::Column::Model.ne("lexical"))
+                    .exec(db)
+                    .await?;
+            }
+            m.update(db).await.map(|r| r.id)
+        }
+        None => {
+            m.review_status = Set(status::PENDING.to_string());
+            m.fetched_at = Set(now);
+            m.insert(db).await.map(|r| r.id)
+        }
+    }
+}
+
 impl Store for SqliteStore {
     fn as_dyn(&self) -> &dyn Store {
         self
     }
 
     fn save_row(&self, a: &Article) -> Result<i64> {
-        let data = a.to_value()?;
+        let (data, kind) = row_parts(a)?;
+        Ok(self.block(put_article(&self.db, a, data, kind, Utc::now()))?)
+    }
+
+    fn save_rows(&self, articles: &[&Article]) -> Vec<Result<i64>> {
+        let parts: Vec<Result<(Value, String)>> = articles.iter().map(|a| row_parts(a)).collect();
         let now = Utc::now();
-        let kind = match a.article_score {
-            Some(s) if s < 0.5 => "unknown".to_string(),
-            _ => kind_name(PageKind::Article),
-        };
-        let id = self.block(async {
-            let existing = article::Entity::find()
-                .filter(article::Column::Url.eq(a.url.as_str()))
-                .one(&self.db)
-                .await?;
-            let mut m = article::ActiveModel {
-                url: Set(a.url.clone()),
-                canonical_url: Set(a.canonical_link.clone()),
-                site: Set(site_of(&a.url)),
-                summary: Set(a.summary.clone()),
-                keywords: Set(json_list(a.keywords.iter().cloned())),
-                tags: Set(json_list(a.tags.iter().cloned())),
-                images: Set(json_list(a.images.iter().cloned())),
-                article_score: Set(a.article_score),
-                data: Set(data),
-                html_gz: Set(gzip(&a.html)),
-                publisher: Set(crate::insight::publisher_of(a)),
-                updated_at: Set(now),
-                ..Default::default()
-            };
-            let reviewed = existing
-                .as_ref()
-                .is_some_and(|e| e.review_status != status::PENDING);
-            if !reviewed {
-                m.title = Set(a.title.clone());
-                m.description = Set(a.meta_description.clone());
-                m.authors = Set(json_list(a.authors.iter().cloned()));
-                m.text = Set(a.text.clone());
-                m.top_image = Set(a.top_image.clone());
-                m.language = Set(a.config.language().to_string());
-                m.publish_date = Set(a.publish_date.map(|d| d.to_iso()));
-                m.kind = Set(kind);
+        let out: std::result::Result<Vec<Result<i64>>, sea_orm::DbErr> = self.block(async {
+            use sea_orm::TransactionTrait;
+            // One transaction, one commit, for the whole batch.
+            let txn = self.db.begin().await?;
+            let mut out = Vec::with_capacity(articles.len());
+            for (a, p) in articles.iter().zip(parts) {
+                out.push(match p {
+                    Ok((data, kind)) => put_article(&txn, a, data, kind, now)
+                        .await
+                        .map_err(Into::into),
+                    Err(e) => Err(e),
+                });
             }
-            match existing {
-                Some(e) => {
-                    m.id = Set(e.id);
-                    // A new title or lead makes the article's vector (and
-                    // the topics from it) stale: it is embedded again.
-                    if !reviewed && (e.title != a.title || e.description != a.meta_description) {
-                        vector::Entity::delete_many()
-                            .filter(vector::Column::Kind.eq(kind::ARTICLE))
-                            .filter(vector::Column::Owner.eq(e.id))
-                            .exec(&self.db)
-                            .await?;
-                        tag::Entity::delete_many()
-                            .filter(tag::Column::Kind.eq(kind::ARTICLE))
-                            .filter(tag::Column::Owner.eq(e.id))
-                            .filter(tag::Column::Model.ne("lexical"))
-                            .exec(&self.db)
-                            .await?;
-                    }
-                    m.update(&self.db).await.map(|r| r.id)
-                }
-                None => {
-                    m.review_status = Set(status::PENDING.to_string());
-                    m.fetched_at = Set(now);
-                    m.insert(&self.db).await.map(|r| r.id)
-                }
+            txn.commit().await?;
+            Ok(out)
+        });
+        match out {
+            Ok(v) => v,
+            // The batch failed as a whole: each one alone.
+            Err(e) => {
+                log::warn!(
+                    "a batch of {} articles failed ({e}): stored one by one",
+                    articles.len()
+                );
+                articles.iter().map(|a| self.save_row(a)).collect()
             }
-        })?;
-        Ok(id)
+        }
     }
 
     fn get(&self, id: i64) -> Result<Option<StoredArticle>> {
@@ -3317,6 +3367,28 @@ mod tests {
             s.get(a).unwrap().unwrap().title,
             s.get(b).unwrap().unwrap().title
         );
+    }
+
+    #[test]
+    fn a_batch_of_rows_is_stored_in_one_go() {
+        let s = SqliteStore::memory().unwrap();
+        let old = parsed("https://example.com/a/1.html", HTML);
+        let old_id = s.save_row(&old).unwrap();
+        let new = parsed("https://example.com/a/2.html", HTML);
+        let ids = s.save_rows(&[&old, &new]);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(
+            *ids[0].as_ref().unwrap(),
+            old_id,
+            "the stored one is updated"
+        );
+        let new_id = *ids[1].as_ref().unwrap();
+        assert_ne!(new_id, old_id);
+        assert_eq!(
+            s.get(new_id).unwrap().unwrap().url,
+            "https://example.com/a/2.html"
+        );
+        assert!(s.save_rows(&[]).is_empty());
     }
 
     #[test]

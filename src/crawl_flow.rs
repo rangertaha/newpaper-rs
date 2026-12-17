@@ -1,6 +1,7 @@
 //! A crawl's articles on [`crate::flow`]: each page goes from the frontier
-//! to `parse` (extract, validate, drop duplicates) and on to `keep`
-//! (enrich, match, store) as soon as it arrives, instead of every page
+//! to `parse` (extract, validate, drop duplicates), `enrich` (entities,
+//! topics, watch rules: CPU) and `store` (rows written in batches, one
+//! transaction each) as soon as it arrives, instead of every page
 //! of the crawl downloading before any is parsed, and every one parsing
 //! before any is stored. A crawl waits only for its own items.
 //!
@@ -15,15 +16,19 @@ use std::time::{Duration, Instant};
 
 use super::{CrawlResult, Daemon, lock};
 use crate::Article;
-use crate::flow::{Bounds, Graph, Traced};
+use crate::db::Store;
+use crate::flow::{Batched, Bounds, Graph, Traced};
 use crate::metrics;
 
 /// Articles waiting to be parsed, at most: each holds its page.
 const PARSE_QUEUE: usize = 256;
-/// Articles waiting to be stored, at most.
+/// Articles waiting to be enriched or stored, at most.
 const KEEP_QUEUE: usize = 256;
-/// Replicas storing at most: they share one database connection.
-const KEEP_REPLICAS: usize = 3;
+/// Storing replicas: one, since they share one database connection;
+/// it stores what is waiting in batches instead.
+const STORE_REPLICAS: usize = 1;
+/// Articles stored in one transaction, at most.
+const STORE_BATCH: usize = 32;
 /// How often the supervisor looks.
 const SUPERVISE: Duration = Duration::from_secs(1);
 /// The longest a crawl waits for its articles.
@@ -78,6 +83,9 @@ impl Ctx {
 /// One article on its way, and its crawl.
 pub(crate) struct Work {
     article: Mutex<Option<Article>>,
+    /// What `enrich` worked out for `store`: the writes to make once the
+    /// row is stored, and the watch rules matched.
+    checked: Mutex<Option<(Option<crate::insight::Enrichment>, Vec<String>)>>,
     url: String,
     ctx: Arc<Ctx>,
 }
@@ -104,6 +112,7 @@ impl Item {
         Item(Arc::new(Work {
             url: a.url.clone(),
             article: Mutex::new(Some(a)),
+            checked: Mutex::new(None),
             ctx: Arc::clone(ctx),
         }))
     }
@@ -115,7 +124,7 @@ impl Traced for Item {
     }
 }
 
-/// The crawl's graph, parse → keep, with its supervisor.
+/// The crawl's graph, parse → enrich → store, with its supervisor.
 pub(crate) fn build(d: Weak<Daemon>) -> Arc<Graph<Item>> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let g = Arc::new(Graph::new());
@@ -133,19 +142,39 @@ pub(crate) fn build(d: Weak<Daemon>) -> Arc<Graph<Item>> {
         },
     )
     .node(
-        "keep",
+        "enrich",
         Bounds {
             min: 1,
-            max: KEEP_REPLICAS,
+            max: (cores * 2).max(2),
             queue: KEEP_QUEUE,
         },
-        move |it: Item, _: &mut dyn FnMut(Item)| {
-            if let Some(d) = d.upgrade() {
-                d.keep_item(&it);
+        {
+            let d = d.clone();
+            move |it: Item, emit: &mut dyn FnMut(Item)| {
+                if let Some(d) = d.upgrade()
+                    && d.enrich_item(&it)
+                {
+                    emit(it);
+                }
             }
         },
     )
-    .edge("parse", "keep");
+    .batch_node(
+        "store",
+        Bounds {
+            min: STORE_REPLICAS,
+            max: STORE_REPLICAS,
+            queue: KEEP_QUEUE,
+        },
+        STORE_BATCH,
+        Batched(move |items: Vec<Item>, _: &mut dyn FnMut(Item)| {
+            if let Some(d) = d.upgrade() {
+                d.store_items(&items);
+            }
+        }),
+    )
+    .edge("parse", "enrich")
+    .edge("enrich", "store");
     let w = Arc::downgrade(&g);
     let started = std::thread::Builder::new()
         .name("flow-supervisor".into())
@@ -153,9 +182,10 @@ pub(crate) fn build(d: Weak<Daemon>) -> Arc<Graph<Item>> {
             loop {
                 std::thread::sleep(SUPERVISE);
                 let Some(g) = w.upgrade() else { break };
-                // Parsing is CPU work: replicas past the machine's CPU
-                // share would only wait; storing gets its few on top.
-                g.supervise(crate::load::slots(cores).max(1) + KEEP_REPLICAS);
+                // Parsing and enriching are CPU work: replicas past the
+                // machine's CPU share would only wait; storing gets its
+                // own on top.
+                g.supervise(crate::load::slots(cores).max(2) + STORE_REPLICAS);
             }
         });
     if let Err(e) = started {
@@ -197,12 +227,13 @@ fn parse(it: &Item) -> bool {
 }
 
 impl Daemon {
-    /// Stores a parsed article of a crawl and adds what came of it to the
-    /// crawl's result.
-    fn keep_item(&self, it: &Item) {
+    /// Enriches a parsed article of a crawl and checks it against the
+    /// watch rules; true to store it.
+    fn enrich_item(&self, it: &Item) -> bool {
         let w = &it.0;
-        let Some(mut a) = lock(&w.article).take() else {
-            return;
+        let mut slot = lock(&w.article);
+        let Some(a) = slot.as_mut() else {
+            return false;
         };
         {
             let mut linked = lock(&w.ctx.linked);
@@ -215,12 +246,33 @@ impl Daemon {
         }
         let learner = self.learner();
         let watch = self.watch();
-        let mut r = CrawlResult::default();
-        self.keep_one(&w.ctx.site, &mut a, learner.as_deref(), &watch, &mut r);
-        let mut all = lock(&w.ctx.result);
-        all.new += r.new;
-        all.errors += r.errors;
-        all.titles.append(&mut r.titles);
-        all.hits.append(&mut r.hits);
+        let checked = self.check_one(&w.ctx.site, a, learner.as_deref(), &watch);
+        *lock(&w.checked) = Some(checked);
+        true
+    }
+
+    /// Stores a batch of enriched articles in one transaction and adds
+    /// each to its crawl's result.
+    fn store_items(&self, items: &[Item]) {
+        let mut slots: Vec<_> = items.iter().map(|it| lock(&it.0.article)).collect();
+        let present: Vec<usize> = (0..slots.len()).filter(|&i| slots[i].is_some()).collect();
+        let saved = {
+            let refs: Vec<&Article> = present.iter().filter_map(|&i| slots[i].as_ref()).collect();
+            let _t = metrics::Timer::new("daemon.store_batch");
+            metrics::add("daemon.store_batched", refs.len() as u64);
+            self.store.save_rows(&refs)
+        };
+        for (i, saved) in present.into_iter().zip(saved) {
+            let w = &items[i].0;
+            let Some(a) = slots[i].take() else { continue };
+            let (prepared, rules) = lock(&w.checked).take().unwrap_or_default();
+            let mut r = CrawlResult::default();
+            self.record_saved(&a, saved, prepared, rules, &mut r);
+            let mut all = lock(&w.ctx.result);
+            all.new += r.new;
+            all.errors += r.errors;
+            all.titles.append(&mut r.titles);
+            all.hits.append(&mut r.hits);
+        }
     }
 }
