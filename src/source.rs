@@ -907,68 +907,140 @@ impl Source {
     }
 
     /// Downloads every article.
-    pub fn download_articles(&mut self) -> &mut Vec<Article> {
-        let urls = self.article_urls();
-        let priority: Vec<i64> = if self.link_priority.len() == urls.len() {
+    /// The articles' download priorities: the ranking set by the caller,
+    /// else their order.
+    fn article_priority(&self) -> Vec<i64> {
+        if self.link_priority.len() == self.articles.len() {
             self.link_priority.clone()
         } else {
-            (0..urls.len()).map(|i| -(i as i64)).collect()
-        };
-        if crate::spans::enabled() {
-            let site = self.site();
-            let now = std::time::SystemTime::now();
-            for a in &self.articles {
-                crate::spans::begin(&a.url, &site);
-                let from = a.discovered_from.as_deref().unwrap_or_default();
-                let kind = if from.contains("sitemap") {
-                    "sitemap"
-                } else if ["rss", "feed", "atom"].iter().any(|k| from.contains(k)) {
-                    "feed"
-                } else if from.is_empty() {
-                    "other"
-                } else {
-                    "section"
-                };
-                crate::spans::span(&a.url, "discover", now, now, &[("page_type", kind)]);
+            (0..self.articles.len()).map(|i| -(i as i64)).collect()
+        }
+    }
+
+    /// Opens each article's trace with where its link was found.
+    fn begin_spans(&self) {
+        if !crate::spans::enabled() {
+            return;
+        }
+        let site = self.site();
+        let now = std::time::SystemTime::now();
+        for a in &self.articles {
+            crate::spans::begin(&a.url, &site);
+            let from = a.discovered_from.as_deref().unwrap_or_default();
+            let kind = if from.contains("sitemap") {
+                "sitemap"
+            } else if ["rss", "feed", "atom"].iter().any(|k| from.contains(k)) {
+                "feed"
+            } else if from.is_empty() {
+                "other"
+            } else {
+                "section"
+            };
+            crate::spans::span(&a.url, "discover", now, now, &[("page_type", kind)]);
+        }
+    }
+
+    /// Gives the article its page from `resp`; false when there is none.
+    fn take_response(a: &mut Article, resp: Option<FetchResponse>) -> bool {
+        if let Some(r) = &resp
+            && r.status >= 400
+        {
+            metrics::incr(&format!("source.http_{}", r.status));
+            log::warn!("status {} for {}", r.status, a.url);
+            crate::spans::finish(&a.url, &format!("http_{}", r.status));
+        }
+        match resp.and_then(|r| network::response_html(&r, &a.config).map(|h| (h, r.history))) {
+            Some((html, history)) => {
+                a.history = history;
+                a.download_html(&html);
+                metrics::incr("source.articles_downloaded");
+                true
+            }
+            None => {
+                a.download_html("");
+                crate::spans::finish(&a.url, "fetch_error");
+                metrics::incr("source.article_download_failed");
+                false
             }
         }
+    }
+
+    pub fn download_articles(&mut self) -> &mut Vec<Article> {
+        let urls = self.article_urls();
+        let priority = self.article_priority();
+        self.begin_spans();
         let responses = self.fetch_all_ranked(&urls, &priority);
         let mut failed = 0;
-        for (resp, u) in responses.iter().zip(&urls) {
-            if let Some(r) = resp
-                && r.status >= 400
-            {
-                metrics::incr(&format!("source.http_{}", r.status));
-                log::warn!("status {} for {u}", r.status);
-                crate::spans::finish(u, &format!("http_{}", r.status));
-            }
-        }
         for (resp, a) in responses.into_iter().zip(self.articles.iter_mut()) {
-            match resp.and_then(|r| network::response_html(&r, &a.config).map(|h| (h, r.history))) {
-                Some((html, history)) => {
-                    a.history = history;
-                    a.download_html(&html);
-                }
-                None => {
-                    failed += 1;
-                    a.download_html("");
-                    crate::spans::finish(&a.url, "fetch_error");
-                }
+            if !Self::take_response(a, resp) {
+                failed += 1;
             }
         }
         if failed > 0 {
             log::warn!("{failed} articles failed to download");
-            metrics::add("source.article_download_failed", failed);
         }
-        metrics::add(
-            "source.articles_downloaded",
-            (self.articles.len() as u64).saturating_sub(failed),
-        );
         self.is_downloaded = true;
         &mut self.articles
     }
 
-    fn fingerprint(a: &Article) -> String {
+    /// [`Source::download_articles`], handing each article to `each` as
+    /// soon as its page comes (or fails), not when all have: the caller
+    /// parses and stores one while the others download. Takes the articles
+    /// out of `self.articles`.
+    pub fn stream_articles(&mut self, mut each: impl FnMut(Article)) {
+        let urls = self.article_urls();
+        let priority = self.article_priority();
+        self.begin_spans();
+        let config = self.config.clone();
+        let mut slots: Vec<Option<Article>> = std::mem::take(&mut self.articles)
+            .into_iter()
+            .map(Some)
+            .collect();
+        let mut give = |i: usize, resp: Option<FetchResponse>| {
+            if let Some(mut a) = slots.get_mut(i).and_then(Option::take) {
+                Self::take_response(&mut a, resp);
+                each(a);
+            }
+        };
+        match crate::frontier::global().filter(|_| config.fetcher.is_none()) {
+            Some(f) => {
+                let mut to_get = Vec::new();
+                let mut index = Vec::new();
+                for (i, u) in urls.iter().enumerate() {
+                    if self.allowed(u) {
+                        to_get.push((u.clone(), priority[i]));
+                        index.push(i);
+                    } else {
+                        give(i, None);
+                    }
+                }
+                let mut retries = 0;
+                f.fetch_each(&to_get, &config, |j, mut r| {
+                    // Refused as too many (429): asked once more, slowly.
+                    if retries < MAX_RETRIES && r.as_ref().is_some_and(|x| x.status == 429) {
+                        retries += 1;
+                        std::thread::sleep(RETRY_WAIT);
+                        metrics::incr("source.retry_429");
+                        if let Ok(again) =
+                            network::fetch(&network::FetchRequest::get(&to_get[j].0), &config)
+                        {
+                            r = Some(again);
+                        }
+                    }
+                    give(index[j], r);
+                });
+            }
+            None => {
+                let got = self.fetch_with(&urls, Some(&priority), &config);
+                for (i, r) in got.into_iter().enumerate() {
+                    give(i, r);
+                }
+            }
+        }
+        self.is_downloaded = true;
+    }
+
+    pub(crate) fn fingerprint(a: &Article) -> String {
         static NONWORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\w\s]").unwrap());
         static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(" +").unwrap());
         let c = format!("{}{}", a.title, a.text).replace(['\t', '\u{a0}'], " ");
