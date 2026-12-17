@@ -49,6 +49,14 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- A crawl's graph is parse → enrich → store. Enriching (entities, topics,
+  watch rules) is CPU work with its own replicas; one store node writes
+  what is waiting in batches of up to 32 rows, one transaction each
+  (`Store::save_rows`), instead of one connection hold and commit per
+  article. In iteration 16 a lone row took 190 ms at the median, nearly
+  all of it waiting for the connection. `flow` gained batch nodes for
+  this (`Graph::batch_node`, `Batched`).
+
 - A crawl's articles stream through a graph of nodes ([`flow`]): each
   page is parsed (extract, validate, drop duplicates) and stored as soon
   as it arrives, not after the whole crawl has downloaded, and each node's

@@ -2025,73 +2025,81 @@ impl Daemon {
         )
     }
 
-    /// Stores one parsed article of `site` and learns from it, adding to
-    /// `r`.
-    fn keep_one(
+    /// Enriches one parsed article of `site` and checks it against the
+    /// watch rules (CPU only): what storing it then needs.
+    fn check_one(
         &self,
         site: &str,
         a: &mut crate::Article,
         learner: Option<&Learner>,
         watch: &crate::watch::Watch,
+    ) -> (Option<crate::insight::Enrichment>, Vec<String>) {
+        let enrich = crate::spans::Timer::new(&a.url, "enrich");
+        if let Err(e) = a.nlp() {
+            log::debug!("nlp of {} failed: {e}", a.url);
+        }
+        if let Some(l) = learner {
+            l.collect(a, &self.config());
+        }
+        // Worked out here; written by the background writer.
+        let prepared = crate::insight::prepare(a);
+        enrich.end();
+        // Every article checked trains the site's interest model.
+        let matching = crate::spans::Timer::new(&a.url, "match");
+        let rules = watch.matches(a);
+        matching.end();
+        if !watch.is_empty() {
+            let from = a.discovered_from.as_deref().unwrap_or_default();
+            self.profiles
+                .learn_interest(site, &a.url, from, !rules.is_empty());
+        }
+        (prepared, rules)
+    }
+
+    /// Hands a stored article's enrichment to the writer and adds it to
+    /// `r`.
+    fn record_saved(
+        &self,
+        a: &crate::Article,
+        saved: Result<i64>,
+        prepared: Option<crate::insight::Enrichment>,
+        rules: Vec<String>,
         r: &mut CrawlResult,
     ) {
-        let profiles = &self.profiles;
-        {
-            let enrich = crate::spans::Timer::new(&a.url, "enrich");
-            if let Err(e) = a.nlp() {
-                log::debug!("nlp of {} failed: {e}", a.url);
-            }
-            if let Some(l) = learner {
-                l.collect(a, &self.config());
-            }
-            // Worked out here (CPU only); written by the background writer.
-            let prepared = crate::insight::prepare(a);
-            enrich.end();
-            // Every article checked trains the site's interest model.
-            let matching = crate::spans::Timer::new(&a.url, "match");
-            let rules = watch.matches(a);
-            matching.end();
-            if !watch.is_empty() {
-                let from = a.discovered_from.as_deref().unwrap_or_default();
-                profiles.learn_interest(site, &a.url, from, !rules.is_empty());
-            }
-            let saving = crate::spans::Timer::new(&a.url, "save");
-            let saved = self.store.save_row(a);
-            saving.end();
-            if let (Ok(id), Some(e)) = (&saved, prepared) {
-                self.writer.send(*id, e, &a.url);
-            }
-            crate::spans::finish(
-                &a.url,
-                match &saved {
-                    Ok(_) if !rules.is_empty() => "saved_watched",
-                    Ok(_) => "saved",
-                    Err(_) => "error_store",
-                },
-            );
-            match saved {
-                Ok(_) => {
-                    r.new += 1;
-                    r.titles.push(a.title.clone());
-                    if !rules.is_empty() {
-                        metrics::incr("daemon.watch_matches");
-                        r.hits.push(crate::notify::Hit {
-                            title: a.title.clone(),
-                            url: a.url.clone(),
-                            rules,
-                        });
-                    }
+        if let (Ok(id), Some(e)) = (&saved, prepared) {
+            self.writer.send(*id, e, &a.url);
+        }
+        crate::spans::finish(
+            &a.url,
+            match &saved {
+                Ok(_) if !rules.is_empty() => "saved_watched",
+                Ok(_) => "saved",
+                Err(_) => "error_store",
+            },
+        );
+        match saved {
+            Ok(_) => {
+                r.new += 1;
+                r.titles.push(a.title.clone());
+                if !rules.is_empty() {
+                    metrics::incr("daemon.watch_matches");
+                    r.hits.push(crate::notify::Hit {
+                        title: a.title.clone(),
+                        url: a.url.clone(),
+                        rules,
+                    });
                 }
-                Err(e) => {
-                    r.errors += 1;
-                    metrics::incr("daemon.store_errors");
-                    log::warn!("cannot store {}: {e}", a.url);
-                }
+            }
+            Err(e) => {
+                r.errors += 1;
+                metrics::incr("daemon.store_errors");
+                log::warn!("cannot store {}: {e}", a.url);
             }
         }
     }
 
-    /// The crawl's graph of nodes (parse → keep), built when first used.
+    /// The crawl's graph of nodes (parse → enrich → store), built when
+    /// first used.
     fn flow(&self) -> Arc<crate::flow::Graph<crawl_flow::Item>> {
         Arc::clone(self.flow.get_or_init(|| crawl_flow::build(self.me.clone())))
     }

@@ -120,6 +120,30 @@ impl Traced for u64 {}
 /// What a node does with one item; `emit` sends an item on.
 pub trait Node<T>: Send + Sync {
     fn run(&self, item: T, emit: &mut dyn FnMut(T));
+
+    /// Several items at once (a batch node's work); by default, one by one.
+    fn run_batch(&self, items: Vec<T>, emit: &mut dyn FnMut(T)) {
+        for item in items {
+            self.run(item, emit);
+        }
+    }
+}
+
+/// A node that handles its items in batches, for work that costs less
+/// done together: storing many rows in one transaction, say.
+pub struct Batched<F>(pub F);
+
+impl<T, F> Node<T> for Batched<F>
+where
+    F: Fn(Vec<T>, &mut dyn FnMut(T)) + Send + Sync,
+{
+    fn run(&self, item: T, emit: &mut dyn FnMut(T)) {
+        (self.0)(vec![item], emit)
+    }
+
+    fn run_batch(&self, items: Vec<T>, emit: &mut dyn FnMut(T)) {
+        (self.0)(items, emit)
+    }
 }
 
 impl<T, F> Node<T> for F
@@ -199,6 +223,8 @@ struct Stage<T> {
     input: Arc<Queue<(Instant, T)>>,
     outs: Mutex<Vec<Arc<Stage<T>>>>,
     bounds: Bounds,
+    /// Items a worker takes at once, at most.
+    batch: usize,
     /// Replicas wanted, and replicas running.
     target: AtomicUsize,
     live: AtomicUsize,
@@ -235,6 +261,18 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
 
     /// Adds a node; it starts with `bounds.min` replicas.
     pub fn node(&self, name: &str, bounds: Bounds, node: impl Node<T> + 'static) -> &Self {
+        self.batch_node(name, bounds, 1, node)
+    }
+
+    /// Adds a node whose workers take up to `batch` queued items at once
+    /// (see [`Batched`]): as many as are waiting, never waiting for more.
+    pub fn batch_node(
+        &self,
+        name: &str,
+        bounds: Bounds,
+        batch: usize,
+        node: impl Node<T> + 'static,
+    ) -> &Self {
         let s = Arc::new(Stage {
             name: name.to_string(),
             m_service: format!("flow.service{{node=\"{name}\"}}"),
@@ -243,6 +281,7 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
             input: Arc::new(Queue::new(bounds.queue)),
             outs: Mutex::new(Vec::new()),
             bounds,
+            batch: batch.max(1),
             target: AtomicUsize::new(bounds.min.max(1)),
             live: AtomicUsize::new(0),
             stats: Stats::default(),
@@ -476,29 +515,44 @@ fn worker<T: Clone + Traced>(s: &Stage<T>, stop: &AtomicBool) {
         {
             return;
         }
-        let Some((queued, item)) = s.input.pop(Duration::from_millis(200)) else {
+        let Some(first) = s.input.pop(Duration::from_millis(200)) else {
             if stop.load(Ordering::SeqCst) && s.input.is_empty() {
                 s.live.fetch_sub(1, Ordering::SeqCst);
                 return;
             }
             continue;
         };
+        // A batch: what is waiting already, up to the batch size.
+        let mut taken = vec![first];
+        while taken.len() < s.batch {
+            match s.input.pop(Duration::ZERO) {
+                Some(x) => taken.push(x),
+                None => break,
+            }
+        }
         let started = Instant::now();
-        let waited = started.duration_since(queued);
-        s.stats
-            .wait_us
-            .fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
-        crate::metrics::observe(&s.m_wait, waited);
-        // Wall-clock times for the spans.
-        let traced = crate::spans::enabled()
-            .then(|| item.trace_key().map(str::to_string))
-            .flatten()
-            .map(|k| (k, std::time::SystemTime::now()));
+        let n = taken.len() as u64;
+        let mut items = Vec::with_capacity(taken.len());
+        // Wall-clock times for the spans: (key, waited).
+        let mut traced = Vec::new();
+        let tracing = crate::spans::enabled();
+        for (queued, item) in taken {
+            let waited = started.duration_since(queued);
+            s.stats
+                .wait_us
+                .fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
+            crate::metrics::observe(&s.m_wait, waited);
+            if tracing && let Some(k) = item.trace_key() {
+                traced.push((k.to_string(), waited));
+            }
+            items.push(item);
+        }
+        let at = std::time::SystemTime::now();
         let outs = lock(&s.outs).clone();
         let mut emitted = 0u64;
-        // A node that panics loses its item, not its replica.
+        // A node that panics loses its items, not its replica.
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            s.node.run(item, &mut |t: T| {
+            let mut emit = |t: T| {
                 emitted += 1;
                 // Fan-out: a copy to every branch but the last.
                 if let Some((last, rest)) = outs.split_last() {
@@ -507,24 +561,33 @@ fn worker<T: Clone + Traced>(s: &Stage<T>, stop: &AtomicBool) {
                     }
                     let _ = deliver(last, t);
                 }
-            })
+            };
+            if items.len() == 1 {
+                s.node.run(items.pop().expect("one item"), &mut emit)
+            } else {
+                s.node.run_batch(items, &mut emit)
+            }
         }));
         if ran.is_err() {
             crate::metrics::incr(&format!("flow.panics{{node=\"{}\"}}", s.name));
-            log::warn!("flow: node {} panicked on an item", s.name);
+            log::warn!("flow: node {} panicked on {n} item(s)", s.name);
         }
         s.stats.emitted.fetch_add(emitted, Ordering::Relaxed);
         let took = started.elapsed();
+        // Service time per item: a batch's time shared among its items.
+        let each = took / n as u32;
         s.stats
             .busy_us
             .fetch_add(took.as_micros() as u64, Ordering::Relaxed);
-        crate::metrics::observe(&s.m_service, took);
-        if let Some((key, at)) = traced {
-            let n = emitted.to_string();
-            crate::spans::span(&key, "queue_wait", at - waited, at, &[("node", &s.name)]);
-            crate::spans::span(&key, &s.name, at, at + took, &[("emitted", &n)]);
+        for _ in 0..n {
+            crate::metrics::observe(&s.m_service, each);
         }
-        s.stats.done.fetch_add(1, Ordering::SeqCst);
+        let size = n.to_string();
+        for (key, waited) in traced {
+            crate::spans::span(&key, "queue_wait", at - waited, at, &[("node", &s.name)]);
+            crate::spans::span(&key, &s.name, at, at + took, &[("batch", &size)]);
+        }
+        s.stats.done.fetch_add(n, Ordering::SeqCst);
     }
 }
 
@@ -678,6 +741,36 @@ mod tests {
         assert!(g.drain(Duration::from_secs(5)));
         assert_eq!(ok.load(Ordering::SeqCst), 5);
         assert_eq!(g.snapshot()[0].replicas, 1);
+        g.stop();
+    }
+
+    #[test]
+    fn a_batch_node_takes_what_is_waiting() {
+        let g: Graph<u64> = Graph::new();
+        let sizes = Arc::new(Mutex::new(Vec::new()));
+        let z = Arc::clone(&sizes);
+        g.batch_node(
+            "store",
+            Bounds {
+                min: 1,
+                max: 1,
+                queue: 1000,
+            },
+            32,
+            Batched(move |items: Vec<u64>, _: &mut dyn FnMut(u64)| {
+                lock(&z).push(items.len());
+                std::thread::sleep(Duration::from_millis(5));
+            }),
+        );
+        for n in 0..200 {
+            g.send("store", n).unwrap();
+        }
+        assert!(g.drain(Duration::from_secs(10)));
+        let sizes = lock(&sizes).clone();
+        assert_eq!(sizes.iter().sum::<usize>(), 200);
+        assert!(sizes.iter().all(|&n| n <= 32), "{sizes:?}");
+        assert!(sizes.len() < 50, "batched: {sizes:?}");
+        assert_eq!(g.snapshot()[0].done, 200);
         g.stop();
     }
 
