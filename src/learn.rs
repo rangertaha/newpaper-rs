@@ -34,8 +34,11 @@ fn now() -> i64 {
 
 /// Labelled pages needed before the first training run.
 pub const MIN_EXAMPLES: usize = 24;
-/// New labelled pages that start another training run.
+/// New labelled pages that start another training run, at least.
 pub const RETRAIN_AFTER: usize = 12;
+/// Growth of the labelled set that starts another run: runs get rarer as
+/// it grows, since each one re-reads every page.
+pub const RETRAIN_GROWTH: f64 = 0.25;
 /// Labelled pages kept; the oldest go first.
 pub const MAX_EXAMPLES: usize = 2000;
 /// A label's text must be this long, and this much of it must be on the
@@ -104,6 +107,8 @@ pub struct Learner {
     dir: PathBuf,
     busy: AtomicBool,
     new: AtomicUsize,
+    /// Labelled pages kept, about.
+    count: AtomicUsize,
 }
 
 impl Learner {
@@ -111,10 +116,14 @@ impl Learner {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         let dir = dir.into();
         let new = Self::count_new(&dir);
+        let count = std::fs::read_dir(dir.join("examples"))
+            .map(|rd| rd.count())
+            .unwrap_or(0);
         Learner {
             dir,
             busy: AtomicBool::new(false),
             new: AtomicUsize::new(new),
+            count: AtomicUsize::new(count),
         }
     }
 
@@ -211,6 +220,11 @@ impl Learner {
         }
         metrics::incr("learn.examples");
         self.new.fetch_add(1, Ordering::Relaxed);
+        let _ = self
+            .count
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                Some((n + 1).min(MAX_EXAMPLES))
+            });
         self.prune();
         true
     }
@@ -244,7 +258,8 @@ impl Learner {
         }
         let have_run = last_run(&self.dir).is_some();
         if have_run {
-            new >= RETRAIN_AFTER
+            let have = self.count.load(Ordering::Relaxed);
+            new >= RETRAIN_AFTER.max((have as f64 * RETRAIN_GROWTH) as usize)
         } else {
             self.examples().len() >= MIN_EXAMPLES
         }
@@ -306,13 +321,11 @@ impl Learner {
         sites.dedup();
         run.test_sites = sites;
 
-        let pages: Vec<PageData> = {
-            use rayon::prelude::*;
-            train
-                .par_iter()
-                .filter_map(|e| Some(page_blocks(&e.url, &e.html, config)?.training_data(&e.text)))
-                .collect()
-        };
+        // One thread: training runs beside the crawl, which needs the cores.
+        let pages: Vec<PageData> = train
+            .iter()
+            .filter_map(|e| Some(page_blocks(&e.url, &e.html, config)?.training_data(&e.text)))
+            .collect();
         let opts = TrainOptions {
             epochs: 12,
             learning_rate: 0.001,
@@ -691,6 +704,13 @@ mod tests {
         assert!(run.f1_after > 0.5, "{run:?}");
         assert!(!l.due());
         assert_eq!(l.history().len(), 1);
+        // A large set waits for a quarter more pages, not a dozen.
+        l.count.store(1000, Ordering::Relaxed);
+        l.new.store(200, Ordering::Relaxed);
+        assert!(!l.due());
+        l.new.store(250, Ordering::Relaxed);
+        assert!(l.due());
+        l.new.store(0, Ordering::Relaxed);
         let st = l.status();
         assert_eq!((st.examples, st.sites), (28, 4));
         l.reset().unwrap();
