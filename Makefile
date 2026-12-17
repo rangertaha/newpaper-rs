@@ -84,6 +84,10 @@ train: datasets ## Retrain the shipped block model on both data sets
 		$(DATASETS)/sh/ground-truth.json $(DATASETS)/sh/html \
 		$(DATASETS)/naeb/articles.json $(DATASETS)/naeb/html
 
+promote: datasets ## Fold a run's learning (LEARNED=data folder copy) into the shipped models
+	$(CARGO) build --release --locked --no-default-features --example bench
+	python3 -I scripts/promote-learned.py $(LEARNED) --bench $(TARGET_DIR)/release/examples/bench --datasets $(DATASETS)
+
 deb: assets ## Build a .deb (honours TARGET)
 	$(CARGO) deb --no-build --locked $(TARGET_FLAG)
 
