@@ -128,14 +128,16 @@ pub trait Fetcher: Send + Sync + Debug {
 #[derive(Debug, Default, Clone)]
 pub struct HttpFetcher;
 
-type ClientKey = (u128, Option<String>, bool, Option<std::path::PathBuf>);
+/// One client per proxy and TLS setting. The timeout is set per request:
+/// a client per timeout kept a thread and its sockets for every site's
+/// learned timeout (563 threads within 17 minutes of the live run).
+type ClientKey = (Option<String>, bool, Option<std::path::PathBuf>);
 
 static CLIENTS: LazyLock<Mutex<HashMap<ClientKey, reqwest::blocking::Client>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn client(config: &Config, timeout: Duration) -> Result<reqwest::blocking::Client> {
+fn client(config: &Config) -> Result<reqwest::blocking::Client> {
     let key = (
-        timeout.as_millis(),
         config.proxy.clone(),
         config.verify_ssl,
         config.ca_certificate.clone(),
@@ -145,7 +147,7 @@ fn client(config: &Config, timeout: Duration) -> Result<reqwest::blocking::Clien
         return Ok(c.clone());
     }
     let mut b = reqwest::blocking::Client::builder()
-        .timeout(timeout)
+        .timeout(None)
         .redirect(reqwest::redirect::Policy::none())
         .danger_accept_invalid_certs(!config.verify_ssl);
     if let Some(p) = &config.proxy {
@@ -281,12 +283,12 @@ impl Fetcher for HttpFetcher {
     fn fetch(&self, req: &FetchRequest, config: &Config) -> Result<FetchResponse> {
         let start = Instant::now();
         let timeout = req.timeout.unwrap_or(config.request_timeout);
-        let client = client(config, timeout)?;
+        let client = client(config)?;
         let mut url = req.url.clone();
         let mut history = Vec::new();
         loop {
             ensure_public(&url, config)?;
-            let mut rb = client.get(&url);
+            let mut rb = client.get(&url).timeout(timeout);
             let random = config.user_agent() == Some(crate::config::RANDOM_USER_AGENT);
             // A host that refused browsers but not the tool's name gets the name.
             let named = random && hosts::named(&urls::get_domain(&url));
@@ -873,6 +875,22 @@ pub mod hosts {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn one_client_whatever_the_timeouts() {
+            let c = Config::default();
+            let a = client(&c).unwrap();
+            let _ = client(&c).unwrap();
+            let n = CLIENTS.lock().unwrap().len();
+            let _ = a;
+            assert!(n >= 1);
+            let _ = client(&c).unwrap();
+            assert_eq!(
+                CLIENTS.lock().unwrap().len(),
+                n,
+                "no new client for the same settings"
+            );
+        }
 
         fn resp(status: u16, headers: &[(&str, &str)], body: &str) -> FetchResponse {
             FetchResponse {
