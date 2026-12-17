@@ -45,6 +45,10 @@ pub struct Reading {
     pub cores: usize,
     /// The memory is a cgroup's limit, not the machine's.
     pub limited: bool,
+    /// The cores this process used since the last reading.
+    pub own_cpu: f64,
+    /// The memory this process (or its cgroup) holds, bytes.
+    pub own_memory: u64,
 }
 
 #[derive(Debug)]
@@ -138,13 +142,58 @@ fn read() -> Option<Reading> {
         total = total.min(max);
         available = available.min(max.saturating_sub(current));
     }
+    let own_memory = cgroup_memory()
+        .map(|(_, current)| current)
+        .or_else(|| {
+            let st = std::fs::read_to_string("/proc/self/status").ok()?;
+            st.lines()
+                .find(|l| l.starts_with("VmRSS:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse::<u64>().ok())
+                .map(|v| v * 1024)
+        })
+        .unwrap_or(0);
     Some(Reading {
         available,
         total,
         load,
         cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
         limited,
+        own_cpu: own_cpu(),
+        own_memory,
     })
+}
+
+/// CPU seconds used by this process, read last, and when.
+static CPU: Mutex<Option<(f64, std::time::Instant)>> = Mutex::new(None);
+
+/// The cores this process used since the last call, from /proc/self/stat
+/// (utime + stime, in clock ticks of 1/100 s).
+fn own_cpu() -> f64 {
+    let Some(secs) = std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|s| {
+            // Fields after the command name in parentheses.
+            let rest = &s[s.rfind(')')? + 2..];
+            let f: Vec<&str> = rest.split_whitespace().collect();
+            let ticks = f.get(11)?.parse::<f64>().ok()? + f.get(12)?.parse::<f64>().ok()?;
+            Some(ticks / 100.0)
+        })
+    else {
+        return 0.0;
+    };
+    let now = std::time::Instant::now();
+    let mut last = CPU.lock().unwrap_or_else(|e| e.into_inner());
+    let used = last.map_or(0.0, |(s0, t0)| {
+        let dt = now.duration_since(t0).as_secs_f64();
+        if dt > 0.0 {
+            ((secs - s0) / dt).max(0.0)
+        } else {
+            0.0
+        }
+    });
+    *last = Some((secs, now));
+    used
 }
 
 /// The limit and use of this process's cgroup (v2), when it has a limit.
@@ -187,10 +236,21 @@ pub fn step(r: Reading) {
 /// allows.
 fn next(s: &mut State, r: Reading, waiting: bool) {
     let l = s.limits;
-    // How much more (above 1) or less (below 1) the machine can take.
-    let mem = floor(&l, r.total, r.limited).map(|f| r.available as f64 / (2 * f).max(1) as f64);
-    let load = (l.max_load_per_core >= 0.0)
-        .then(|| 0.75 * l.max_load_per_core * r.cores as f64 / r.load.max(0.05));
+    // How much more (above 1) or less (below 1) work the machine has room
+    // for, from this process's own use: what the others use is not ours
+    // to shrink, so a busy machine leaves us what it leaves, never none
+    // (a quarter of a core, a quarter of what we hold).
+    const MB64: f64 = (64u64 << 20) as f64;
+    let mem = floor(&l, r.total, r.limited).map(|f| {
+        let own = r.own_memory as f64;
+        let budget = r.available as f64 - 2.0 * f as f64 + own;
+        budget.max(own / 4.0) / own.max(MB64)
+    });
+    let load = (l.max_load_per_core >= 0.0).then(|| {
+        let others = (r.load - r.own_cpu).max(0.0);
+        let budget = (0.75 * l.max_load_per_core * r.cores as f64 - others).max(0.25);
+        budget / r.own_cpu.max(0.05)
+    });
     let room = match (mem, load) {
         (Some(m), Some(c)) => m.min(c),
         (Some(m), None) => m,
@@ -288,6 +348,8 @@ mod tests {
             load,
             cores: 4,
             limited: false,
+            own_cpu: 0.0,
+            own_memory: 0,
         }
     }
 
@@ -298,32 +360,44 @@ mod tests {
             share: 1.0,
             paused: false,
         };
-        let mut step = |r: Reading, waiting: bool| {
+        // Each unit of share uses a tenth of a core and 200 MB; `free` is
+        // what the others leave, `others` their run queue.
+        let mut step = |free: u64, others: f64, waiting: bool| {
+            let own_memory = (s.share * (200u64 << 20) as f64) as u64;
+            let own_cpu = s.share * 0.1;
+            let r = Reading {
+                available: free.saturating_sub(own_memory),
+                load: others + own_cpu,
+                own_cpu,
+                own_memory,
+                ..at(0, 0.0)
+            };
             next(&mut s, r, waiting);
             slots_of(&s, 16)
         };
-        // Floor 1.6 GB (a tenth of 16 GB), load limit 6: at 3.2 GB free and
-        // a load of 4.5 the machine is just right.
-        assert_eq!(step(at(8 * GB, 1.0), false), 16);
-        // A busy machine: the share shrinks in step, it doesn't stop.
-        let mut n = 16;
-        for _ in 0..10 {
-            n = step(at(8 * GB, 9.0), false);
-        }
-        assert!((1..16).contains(&n), "{n}");
-        // Low memory: down toward one of each, never none.
-        for _ in 0..30 {
-            n = step(at(GB / 2, 9.0), false);
-        }
-        assert!((1..=2).contains(&n), "{n}");
-        // Quiet again, work waiting: grows past the configured count.
-        for _ in 0..40 {
-            n = step(at(12 * GB, 0.5), true);
+        // A quiet machine with work waiting: up to max_scale.
+        let mut n = 0;
+        for _ in 0..60 {
+            n = step(12 * GB, 0.5, true);
         }
         assert_eq!(n, 256);
-        // At the limit's three quarters with nothing waiting: it holds.
-        let held = step(at(12 * GB, 4.5), false);
-        assert!((128..=256).contains(&held), "{held}");
+        // The others take every core: we keep a quarter of one, not none
+        // (2.5 shares at a tenth of a core each), and don't sink further.
+        for _ in 0..60 {
+            n = step(12 * GB, 9.0, true);
+        }
+        assert!((32..=48).contains(&n), "{n}");
+        // The pressure ends: back up.
+        for _ in 0..60 {
+            n = step(12 * GB, 0.5, true);
+        }
+        assert_eq!(n, 256);
+        // Memory short (under twice the 1.6 GB floor): down toward one
+        // of each, never none.
+        for _ in 0..60 {
+            n = step(GB, 0.5, true);
+        }
+        assert!((1..=2).contains(&n), "{n}");
         // No floor, no load limit: never held back.
         let mut s = State {
             limits: Limits {

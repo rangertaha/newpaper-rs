@@ -255,7 +255,7 @@ impl Default for Settings {
             interval: Duration::from_secs(3600),
             min_interval: Duration::from_secs(600),
             max_interval: Duration::from_secs(86400),
-            workers: 2,
+            workers: 8,
             fetchers: 16,
             down_retry_max: Duration::from_secs(86400),
             article_ttl: None,
