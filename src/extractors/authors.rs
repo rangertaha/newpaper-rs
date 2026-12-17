@@ -37,7 +37,24 @@ const AUTHOR_STOP_WORDS: &[&str] = &[
     "Reporter",
     "Writer",
     "Opinion Writer",
+    "Staff Writer",
+    "Contributor",
+    "Correspondent",
+    "Columnist",
 ];
+/// Byline names past which the page's author elements are a list of the
+/// site's writers (a sidebar, a team page), not this article's: only the
+/// first byline counts then.
+const MAX_BYLINE_NAMES: usize = 4;
+
+/// A web address or a social site, not a person: bylines such as "Jane
+/// Doe, www.example.com" or "Share on Facebook".
+static NOT_A_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(https?:|www\.|@|\.(com|org|net|co|io|news|info|uk|de|fr|es|it|pl)\b|^(facebook|twitter|instagram|linkedin|youtube|tiktok|x|email|share|follow)\b)",
+    )
+    .unwrap()
+});
 
 static STOPWORDS_RE: LazyLock<Regex> = LazyLock::new(|| {
     let alts: Vec<String> = AUTHOR_STOP_WORDS.iter().map(|w| regex::escape(w)).collect();
@@ -163,7 +180,9 @@ pub fn extract(doc: &Document) -> Vec<String> {
             reduced.push(m);
         }
     }
-    reduced.sort_by(|a, b| a.1.cmp(&b.1));
+    // In page order: the first byline is the article's.
+    reduced.sort_by_key(|r| r.0);
+    let mut bylines: Vec<Vec<String>> = Vec::new();
     for (node, _) in reduced {
         let content = if doc.tag(node) == "meta" {
             doc.attr(node, "content").unwrap_or("").to_string()
@@ -171,9 +190,23 @@ pub fn extract(doc: &Document) -> Vec<String> {
             element_text(doc, node)
         };
         if !content.is_empty() {
-            authors.extend(parse_byline(&content));
+            let names = parse_byline(&content);
+            if !names.is_empty() {
+                bylines.push(names);
+            }
         }
     }
+    let total: usize = bylines.iter().map(Vec::len).sum();
+    if total > MAX_BYLINE_NAMES {
+        // A list of writers: the structured data, when there is any, or
+        // the first byline.
+        if authors.is_empty() {
+            authors.extend(bylines.into_iter().next().unwrap_or_default());
+        }
+    } else {
+        authors.extend(bylines.into_iter().flatten());
+    }
+    authors.retain(|a| !NOT_A_NAME_RE.is_match(a.trim()));
 
     let mut unique: IndexMap<String, String> = IndexMap::new();
     for a in authors {
@@ -236,5 +269,41 @@ mod tests {
             r#"<script type="application/ld+json">{"@graph":[null,{"@type":"Person","name":"Eve Moe"}]}</script>"#,
         );
         assert_eq!(extract(&doc), vec!["Eve Moe"]);
+    }
+
+    #[test]
+    fn web_addresses_and_social_sites_are_not_authors() {
+        let doc =
+            Document::parse(r#"<span class="author">By Carrie Lowrance, www.crosswalk.com</span>"#);
+        assert_eq!(extract(&doc), vec!["Carrie Lowrance"]);
+        let doc = Document::parse(
+            r#"<script type="application/ld+json">{"author":[{"name":"Chris Graham"},{"name":"www.facebook.com"}]}</script>"#,
+        );
+        assert_eq!(extract(&doc), vec!["Chris Graham"]);
+    }
+
+    #[test]
+    fn a_list_of_the_sites_writers_is_not_the_byline() {
+        // blueridgecountry.com: the byline, then a sidebar of writers.
+        let doc = Document::parse(
+            r#"<p class="byline">By Cathryn McCue</p>
+            <ul class="authors"><li>Ginny Neil</li>, <li>Pam Windsor</li>,
+            <li>Christina Nifong</li>, <li>Leonard Adkins</li></ul>"#,
+        );
+        assert_eq!(extract(&doc), vec!["Cathryn McCue"]);
+        // With structured data, that is the article's.
+        let doc = Document::parse(
+            r#"<script type="application/ld+json">{"author":{"name":"Arin Waichulis"}}</script>
+            <div class="author">Fernando Silva, Zac Hall, Ryan Christoffel, Chance Miller, Jo Doe</div>"#,
+        );
+        assert_eq!(extract(&doc), vec!["Arin Waichulis"]);
+    }
+
+    #[test]
+    fn a_role_after_the_name_is_dropped() {
+        let doc = Document::parse(
+            r#"<meta name="author" content="Mark Glesinger, Contributor"><p class="byline">By Mark Glesinger</p>"#,
+        );
+        assert_eq!(extract(&doc), vec!["Mark Glesinger"]);
     }
 }
