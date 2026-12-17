@@ -239,7 +239,7 @@ fn next(s: &mut State, r: Reading, waiting: bool) {
     // How much more (above 1) or less (below 1) work the machine has room
     // for, from this process's own use: what the others use is not ours
     // to shrink, so a busy machine leaves us what it leaves, never none
-    // (a quarter of a core, a quarter of what we hold).
+    // (half a core, a quarter of what we hold).
     const MB64: f64 = (64u64 << 20) as f64;
     let mem = floor(&l, r.total, r.limited).map(|f| {
         let own = r.own_memory as f64;
@@ -248,7 +248,7 @@ fn next(s: &mut State, r: Reading, waiting: bool) {
     });
     let load = (l.max_load_per_core >= 0.0).then(|| {
         let others = (r.load - r.own_cpu).max(0.0);
-        let budget = (0.75 * l.max_load_per_core * r.cores as f64 - others).max(0.25);
+        let budget = (0.75 * l.max_load_per_core * r.cores as f64 - others).max(0.5);
         budget / r.own_cpu.max(0.05)
     });
     let room = match (mem, load) {
@@ -381,12 +381,12 @@ mod tests {
             n = step(12 * GB, 0.5, true);
         }
         assert_eq!(n, 256);
-        // The others take every core: we keep a quarter of one, not none
-        // (2.5 shares at a tenth of a core each), and don't sink further.
+        // The others take every core: we keep half of one, not none
+        // (5 shares at a tenth of a core each), and don't sink further.
         for _ in 0..60 {
             n = step(12 * GB, 9.0, true);
         }
-        assert!((32..=48).contains(&n), "{n}");
+        assert!((64..=96).contains(&n), "{n}");
         // The pressure ends: back up.
         for _ in 0..60 {
             n = step(12 * GB, 0.5, true);
