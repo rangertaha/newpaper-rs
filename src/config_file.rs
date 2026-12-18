@@ -140,6 +140,9 @@ section!(
         down_retry_max_hours: u64,
         /// Days extracted articles are kept (default 90); 0: for ever.
         article_ttl_days: u64,
+        /// Entities looked up on Wikidata an hour for their profiles
+        /// (default 120); 0: none.
+        profile_lookups_per_hour: u64,
         /// Most articles downloaded per crawl.
         limit: u32,
         /// Minutes before a feed found while crawling is read again, and

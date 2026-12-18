@@ -58,6 +58,8 @@ pub mod parsers;
 pub mod paths;
 pub mod pipeline;
 #[cfg(feature = "db")]
+pub mod profiles;
+#[cfg(feature = "db")]
 pub mod quality;
 #[cfg(feature = "db")]
 pub mod resolve;

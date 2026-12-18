@@ -2103,6 +2103,82 @@ impl SqliteStore {
         Ok(out)
     }
 
+    /// Entities named by at least `min_articles` articles that have no
+    /// profile and were not looked up in the last week, the most named
+    /// first.
+    pub fn entities_without_profile(&self, min_articles: i64, limit: u64) -> Result<Vec<Entity>> {
+        let week_ago = (Utc::now() - chrono::Duration::days(7))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        Ok(self.block(
+            entity::Entity::find()
+                .filter(entity::Column::Articles.gte(min_articles))
+                .filter(entity::Column::EntityType.is_in([
+                    entity_type::PERSON,
+                    entity_type::ORG,
+                    entity_type::LOCATION,
+                ]))
+                .filter(Expr::cust("json_extract(meta, '$.profile') IS NULL"))
+                .filter(Expr::cust_with_values(
+                    "COALESCE(json_extract(meta, '$.profile_tried'), '') < ?",
+                    [week_ago],
+                ))
+                .order_by_desc(entity::Column::Articles)
+                .limit(limit)
+                .all(&self.db),
+        )?)
+    }
+
+    /// Stores what a lookup found for entity `id`: its Wikidata item,
+    /// description (if it had none), aliases and image; or, for nothing,
+    /// when it was looked up. An item another entity has already is not
+    /// given twice. Returns true if the profile was stored.
+    pub fn set_profile(&self, id: i64, found: Option<&crate::profiles::Profile>) -> Result<bool> {
+        Ok(self.block(async {
+            let Some(m) = entity::Entity::find_by_id(id).one(&self.db).await? else {
+                return Ok::<_, sea_orm::DbErr>(false);
+            };
+            let now = stamp();
+            let mut meta: Value = serde_json::from_str(&m.meta).unwrap_or(json!({}));
+            let taken = match found {
+                Some(p) => entity::Entity::find()
+                    .filter(entity::Column::Id.ne(id))
+                    .filter(Expr::cust_with_values(
+                        "json_extract(meta, '$.wikidata') = ?",
+                        [p.wikidata.clone()],
+                    ))
+                    .one(&self.db)
+                    .await?
+                    .is_some(),
+                None => false,
+            };
+            let mut a = entity::ActiveModel::from(m.clone());
+            let stored = match found {
+                Some(p) if !taken => {
+                    meta["wikidata"] = json!(p.wikidata);
+                    meta["profile"] = json!({"source": "wikidata", "asof": now, "image": p.image});
+                    if m.description.trim().is_empty() && !p.description.is_empty() {
+                        a.description = Set(p.description.clone());
+                    }
+                    let mut aliases: Vec<String> =
+                        serde_json::from_str(&m.aliases).unwrap_or_default();
+                    let mut new = p.aliases.clone();
+                    new.push(p.label.clone());
+                    merge_aliases(&mut aliases, &m.name, &new);
+                    a.aliases = Set(json!(aliases).to_string());
+                    true
+                }
+                _ => {
+                    meta["profile_tried"] = json!(now);
+                    false
+                }
+            };
+            a.meta = Set(meta.to_string());
+            a.update(&self.db).await?;
+            Ok(stored)
+        })?)
+    }
+
     /// Runs SQL statements, panicking on failure: for tests.
     #[cfg(test)]
     pub(crate) fn raw(&self, sql: &str) {
@@ -4119,6 +4195,50 @@ mod tests {
         let writers = s.related_entities(ada, Some("author"), 10).unwrap();
         assert_eq!(writers.len(), 1);
         assert_eq!(writers[0].0.name, "Charles Babbage");
+    }
+
+    #[test]
+    fn profiles_fill_entities_once() {
+        let s = SqliteStore::memory().unwrap();
+        for i in 0..3 {
+            with_names(&s, 200 + i, &[("PERSON", "Ada Lovelace", "")]);
+        }
+        with_names(&s, 210, &[("PERSON", "Ada King", "")]);
+        let todo = s.entities_without_profile(2, 10).unwrap();
+        assert_eq!(todo.len(), 1);
+        let ada = todo[0].id;
+        let p = crate::profiles::Profile {
+            wikidata: "Q7259".into(),
+            label: "Ada Lovelace".into(),
+            description: "English mathematician".into(),
+            aliases: vec!["Augusta Ada King".into()],
+            image: "https://commons.wikimedia.org/wiki/Special:FilePath/Ada.jpg".into(),
+        };
+        assert!(s.set_profile(ada, Some(&p)).unwrap());
+        let e = s
+            .top_entities(Some("PERSON"), 10)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == ada)
+            .unwrap();
+        assert_eq!(e.description, "English mathematician");
+        assert!(e.aliases.contains("Augusta Ada King"));
+        let meta: Value = serde_json::from_str(&e.meta).unwrap();
+        assert_eq!(meta["wikidata"], "Q7259");
+        assert_eq!(meta["profile"]["image"], p.image);
+        assert!(s.entities_without_profile(2, 10).unwrap().is_empty());
+        // The same item for another entity: not given twice.
+        let other = s
+            .top_entities(Some("PERSON"), 10)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.name == "Ada King")
+            .unwrap()
+            .id;
+        assert!(!s.set_profile(other, Some(&p)).unwrap());
+        // Nothing found: not looked up again for a week.
+        assert!(!s.set_profile(other, None).unwrap());
+        assert!(s.entities_without_profile(1, 10).unwrap().is_empty());
     }
 
     #[test]

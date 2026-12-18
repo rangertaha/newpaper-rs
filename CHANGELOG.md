@@ -191,6 +191,16 @@ All notable changes to this project are kept here. The format follows
   pointwise mutual information (a publisher every article names is not
   related to everything), or with a role the writers covering it. MCP
   `related_entities`, `rnews db related <id> [--role author]`.
+- Entity profiles from Wikidata (`profiles` thread): entities named by 3
+  articles or more are looked up, the most named first, and get their
+  Wikidata item (`meta.wikidata`, which linking trusts), description,
+  aliases and an image URL (a photo, or an organization's logo; never
+  downloaded) in `meta.profile = {source, asof, image}`. Only an
+  unambiguous match is kept: the name is the item's label or an alias,
+  its kind agrees (a human for a person, coordinates for a place, neither
+  for an organization) and exactly one result passes; an item another
+  entity has is not given twice. `daemon.profile_lookups_per_hour`
+  (default 120, live; 0: none). Requests name a generic client.
 - Site rosters (`rosters` table): each author saved with an article is
   added to its site's roster, with their article count and first and
   last seen.

@@ -170,6 +170,7 @@ pub fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
     s.article_ttl = Some(fd.article_ttl_days.unwrap_or(90))
         .filter(|&d| d > 0)
         .map(|d| Duration::from_secs(d * 86400));
+    s.profile_lookups = fd.profile_lookups_per_hour.unwrap_or(120).min(3600) as u32;
     s.down_retry_max = Duration::from_secs(fd.down_retry_max_hours.unwrap_or(24).max(1) * 3600);
     s.limit = a.limit.or(fd.limit).unwrap_or(50);
     s.feeds.min = minutes(fd.feed_min_interval.unwrap_or(5).max(1));

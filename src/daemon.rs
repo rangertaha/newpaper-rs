@@ -91,6 +91,10 @@ pub mod live {
             "days articles are kept; 0 for ever",
         ),
         (
+            "daemon.profile_lookups_per_hour",
+            "entities looked up on Wikidata an hour; 0 for none",
+        ),
+        (
             "http.max_per_site",
             "most requests open at once to one site; 0 for no limit",
         ),
@@ -138,6 +142,7 @@ pub mod live {
             "daemon.article_ttl_days" => {
                 s.article_ttl.map_or(0, |t| t.as_secs() / 86400).to_string()
             }
+            "daemon.profile_lookups_per_hour" => s.profile_lookups.to_string(),
             "http.max_per_site" => c.max_per_site.to_string(),
             "http.host_delay_ms" => c.host_delay.as_millis().to_string(),
             "http.host_delay_jitter" => c.host_delay_jitter.to_string(),
@@ -167,6 +172,7 @@ pub mod live {
             "daemon.down_retry_max_hours" => {
                 s.down_retry_max = Duration::from_secs(positive()? * 3600)
             }
+            "daemon.profile_lookups_per_hour" => s.profile_lookups = n()?.min(3600) as u32,
             "daemon.article_ttl_days" => {
                 s.article_ttl = Some(n()?)
                     .filter(|&d| d > 0)
@@ -228,6 +234,8 @@ pub struct Settings {
     /// How long extracted articles are kept; `None` for ever. Reviewed
     /// articles are always kept.
     pub article_ttl: Option<Duration>,
+    /// Entities looked up on Wikidata an hour for their profiles; 0: none.
+    pub profile_lookups: u32,
     /// Longest wait between tries of a site or feed that is down: one
     /// down for days or weeks is tried less and less often, up to this,
     /// and never dropped.
@@ -264,6 +272,7 @@ impl Default for Settings {
             fetchers: 128,
             down_retry_max: Duration::from_secs(86400),
             article_ttl: None,
+            profile_lookups: 0,
             limit: 50,
             notify: crate::notify::Notifier::default(),
             watch: crate::watch::Watch::default(),
@@ -997,6 +1006,11 @@ impl Daemon {
             .expect("expiry thread");
         let d = Arc::clone(self);
         std::thread::Builder::new()
+            .name("profiles".into())
+            .spawn(move || d.profiles_loop())
+            .expect("profiles thread");
+        let d = Arc::clone(self);
+        std::thread::Builder::new()
             .name("rules".into())
             .spawn(move || d.rules_loop())
             .expect("rules thread");
@@ -1021,6 +1035,58 @@ impl Daemon {
         loop {
             if let Err(e) = self.learn_rules() {
                 log::warn!("cannot learn rules: {e}");
+            }
+            let st = lock(&self.state);
+            if st.stop {
+                return;
+            }
+            let _ = self.changed.wait_timeout(st, Duration::from_secs(600));
+            if lock(&self.state).stop {
+                return;
+            }
+        }
+    }
+
+    /// Looks entities up on Wikidata for their profiles, every 10 minutes
+    /// a sixth of the hourly number, a second apart: the most named
+    /// first, from 3 articles on.
+    fn profiles_loop(&self) {
+        let mut wikidata: Option<crate::profiles::Wikidata> = None;
+        loop {
+            let per_hour = self.settings().profile_lookups;
+            if per_hour > 0 {
+                if wikidata.is_none() {
+                    match crate::profiles::Wikidata::new(crate::profiles::API) {
+                        Ok(w) => wikidata = Some(w),
+                        Err(e) => log::warn!("no Wikidata client: {e}"),
+                    }
+                }
+                if let Some(w) = &wikidata {
+                    let todo = self
+                        .store
+                        .entities_without_profile(3, per_hour.div_ceil(6) as u64)
+                        .unwrap_or_default();
+                    for e in todo {
+                        if lock(&self.state).stop {
+                            return;
+                        }
+                        let found = match w.lookup(&e.entity_type, &e.name) {
+                            Ok(f) => f,
+                            Err(err) => {
+                                // Down or refusing: try again next round.
+                                log::debug!("Wikidata lookup of {}: {err}", e.name);
+                                metrics::incr("profiles.errors");
+                                break;
+                            }
+                        };
+                        match self.store.set_profile(e.id, found.as_ref()) {
+                            Ok(true) => metrics::incr("profiles.stored"),
+                            Ok(false) => {}
+                            Err(err) => log::warn!("cannot store the profile of {}: {err}", e.name),
+                        }
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                }
             }
             let st = lock(&self.state);
             if st.stop {

@@ -41,6 +41,10 @@
 # ones are deleted with their topics, entity links and vectors (checked
 # every 10 minutes). Articles you reviewed are always kept. 0: for ever.
 # article_ttl_days = 90
+# Entities named by 3 articles or more are looked up on Wikidata, the most
+# named first, for their description, aliases and an image URL (never
+# downloaded); only an unambiguous match is kept. Lookups an hour; 0: none.
+# profile_lookups_per_hour = 120
 # Most articles downloaded per crawl.
 # limit = 50
 # Feeds (RSS, Atom, JSON Feed, news sitemaps) found while crawling are kept
