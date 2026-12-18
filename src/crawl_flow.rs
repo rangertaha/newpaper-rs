@@ -42,9 +42,9 @@ const STORE_REPLICAS: usize = 1;
 const STORE_BATCH: usize = 32;
 /// How often the supervisor looks.
 const SUPERVISE: Duration = Duration::from_secs(1);
-/// Nodes doing CPU work, one replica each at least: dom, meta, gate, body,
-/// check and enrich.
-const CPU_NODES: usize = 6;
+/// Nodes doing CPU work, one replica each at least: parse, the extract
+/// steps with the listing filter and finish, validate and enrich.
+const CPU_NODES: usize = EXTRACT_STEPS.len() + 5;
 /// The longest a crawl waits for its articles.
 pub(crate) const CRAWL_WAIT: Duration = Duration::from_secs(900);
 
@@ -111,6 +111,8 @@ pub(crate) struct Work {
     /// whether an edge held it back (then nothing is learned from it).
     path: Mutex<Vec<crate::flow::Hit>>,
     outcome: Mutex<Option<f32>>,
+    /// The pipeline step to run next.
+    next_step: Mutex<usize>,
     held: std::sync::atomic::AtomicBool,
 }
 
@@ -154,6 +156,7 @@ impl Item {
             ctx: Arc::clone(ctx),
             path: Mutex::new(Vec::new()),
             outcome: Mutex::new(None),
+            next_step: Mutex::new(0),
             held: std::sync::atomic::AtomicBool::new(false),
         }))
     }
@@ -238,77 +241,42 @@ pub(crate) fn url_features(url: &str) -> [f32; 4] {
 pub(crate) fn build(d: Weak<Daemon>) -> Arc<Graph<Item>> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let g = Arc::new(Graph::new());
+    let cpu = Bounds {
+        min: 1,
+        max: (cores * 2).max(2),
+        queue: PARSE_QUEUE,
+    };
+    let filter = |f: fn(&Item) -> bool| {
+        move |it: Item, emit: &mut dyn FnMut(Item)| {
+            if f(&it) {
+                emit(it);
+            }
+        }
+    };
+    // collect: the page's tree.
+    g.node("collect/parse", cpu, filter(dom));
+    // extract: one node per step of the pipeline, a filter before the body.
+    let mut path = vec!["collect/parse".to_string()];
+    for name in EXTRACT_STEPS {
+        if *name == "body" {
+            g.node("extract/listing", cpu, filter(gate));
+            path.push("extract/listing".into());
+        }
+        let node = format!("extract/{name}");
+        g.node(&node, cpu, step(name));
+        path.push(node);
+    }
+    g.node("extract/finish", cpu, filter(finish));
+    path.push("extract/finish".into());
+    // keep: valid, not seen before.
+    g.node("keep/validate", cpu, filter(check));
+    path.push("keep/validate".into());
+    // understand: topics, entities, publisher, watch rules.
     g.node(
-        "dom",
+        "understand/enrich",
         Bounds {
-            min: 1,
-            max: (cores * 2).max(2),
-            queue: PARSE_QUEUE,
-        },
-        |it: Item, emit: &mut dyn FnMut(Item)| {
-            if dom(&it) {
-                emit(it);
-            }
-        },
-    )
-    .node(
-        "meta",
-        Bounds {
-            min: 1,
-            max: (cores * 2).max(2),
-            queue: PARSE_QUEUE,
-        },
-        |it: Item, emit: &mut dyn FnMut(Item)| {
-            if meta(&it) {
-                emit(it);
-            }
-        },
-    )
-    .node(
-        "gate",
-        Bounds {
-            min: 1,
-            max: (cores * 2).max(2),
-            queue: PARSE_QUEUE,
-        },
-        |it: Item, emit: &mut dyn FnMut(Item)| {
-            if gate(&it) {
-                emit(it);
-            }
-        },
-    )
-    .node(
-        "body",
-        Bounds {
-            min: 1,
-            max: (cores * 2).max(2),
-            queue: PARSE_QUEUE,
-        },
-        |it: Item, emit: &mut dyn FnMut(Item)| {
-            if body(&it) {
-                emit(it);
-            }
-        },
-    )
-    .node(
-        "check",
-        Bounds {
-            min: 1,
-            max: (cores * 2).max(2),
-            queue: PARSE_QUEUE,
-        },
-        |it: Item, emit: &mut dyn FnMut(Item)| {
-            if check(&it) {
-                emit(it);
-            }
-        },
-    )
-    .node(
-        "enrich",
-        Bounds {
-            min: 1,
-            max: (cores * 2).max(2),
             queue: KEEP_QUEUE,
+            ..cpu
         },
         {
             let d = d.clone();
@@ -320,9 +288,11 @@ pub(crate) fn build(d: Weak<Daemon>) -> Arc<Graph<Item>> {
                 }
             }
         },
-    )
-    .batch_node(
-        "store",
+    );
+    path.push("understand/enrich".into());
+    // keep: written in batches.
+    g.batch_node(
+        "keep/store",
         Bounds {
             min: STORE_REPLICAS,
             max: STORE_REPLICAS,
@@ -334,13 +304,11 @@ pub(crate) fn build(d: Weak<Daemon>) -> Arc<Graph<Item>> {
                 d.store_items(&items);
             }
         }),
-    )
-    .edge("dom", "meta")
-    .edge("meta", "gate")
-    .edge("gate", "body")
-    .edge("body", "check")
-    .edge("check", "enrich")
-    .edge("enrich", "store");
+    );
+    path.push("keep/store".into());
+    for w in path.windows(2) {
+        g.edge(&w[0], &w[1]);
+    }
     let w = Arc::downgrade(&g);
     let started = std::thread::Builder::new()
         .name("flow-supervisor".into())
@@ -357,6 +325,7 @@ pub(crate) fn build(d: Weak<Daemon>) -> Arc<Graph<Item>> {
                 // Storing gets its own on top.
                 let extra = crate::load::slots(cores).max(cores.div_ceil(2));
                 g.supervise(CPU_NODES + extra + STORE_REPLICAS);
+                g.compress();
                 g.weights().export();
             }
         });
@@ -387,8 +356,39 @@ fn dom(it: &Item) -> bool {
     }
 }
 
-/// Runs the pipeline's steps before `body`: what the gate decides on.
-fn meta(it: &Item) -> bool {
+/// The pipeline's steps, each a node of the `extract` group (the steps a
+/// site's pipeline adds are run by the node of the next step, or by
+/// `extract/finish`).
+pub(crate) const EXTRACT_STEPS: &[&str] = &[
+    "site_rules",
+    "title",
+    "authors",
+    "metadata",
+    "publish_date",
+    "body",
+    "videos",
+    "images",
+    "text",
+    "block_model",
+    "field_rules",
+    "cleanup",
+    "classify",
+];
+
+/// A node that runs one step of the article's pipeline (and any step
+/// before it not yet run).
+fn step(name: &'static str) -> impl Fn(Item, &mut dyn FnMut(Item)) + Send + Sync {
+    move |it: Item, emit: &mut dyn FnMut(Item)| {
+        if run_to(&it, Some(name)) {
+            emit(it);
+        }
+    }
+}
+
+/// Runs the article's pipeline from where it stopped up to and including
+/// step `upto` (to the end for `None`): false when the item has nothing
+/// left to work on.
+fn run_to(it: &Item, upto: Option<&'static str>) -> bool {
     let w = &it.0;
     let mut slot = lock(&w.article);
     let Some(a) = slot.as_mut() else {
@@ -398,9 +398,38 @@ fn meta(it: &Item) -> bool {
     let Some(state) = st.as_mut() else {
         return false;
     };
-    let _t = crate::spans::Timer::new(&a.url, "meta");
-    let (before, _) = a.pipeline().split_at("body");
-    a.run_steps(state, before);
+    let mut next = lock(&w.next_step);
+    let end = match upto {
+        Some(name) => match a.pipeline().position(name) {
+            Some(i) => i + 1,
+            // The site's pipeline has no such step.
+            None => return true,
+        },
+        None => a.pipeline().names().len(),
+    };
+    if end > *next {
+        let _t = crate::spans::Timer::new(&a.url, upto.unwrap_or("finish"));
+        a.run_steps(state, *next..end);
+        *next = end;
+    }
+    true
+}
+
+/// Runs what is left of the pipeline, ends the parse and frees the tree.
+fn finish(it: &Item) -> bool {
+    if !run_to(it, None) {
+        return false;
+    }
+    let w = &it.0;
+    let mut slot = lock(&w.article);
+    let Some(a) = slot.as_mut() else {
+        return false;
+    };
+    let Some(state) = lock(&w.state).take() else {
+        return false;
+    };
+    a.finish_parse(state);
+    a.release_doc();
     true
 }
 
@@ -462,26 +491,6 @@ pub(crate) fn listing_page(url: &str, og_type: &str, dated: bool) -> Option<&'st
     } else {
         None
     }
-}
-
-/// Runs the rest of the pipeline and lets the tree go.
-fn body(it: &Item) -> bool {
-    let w = &it.0;
-    let mut slot = lock(&w.article);
-    let Some(a) = slot.as_mut() else {
-        return false;
-    };
-    let Some(mut state) = lock(&w.state).take() else {
-        return false;
-    };
-    {
-        let _t = crate::spans::Timer::new(&a.url, "body");
-        let (_, after) = a.pipeline().split_at("body");
-        a.run_steps(&mut state, after);
-        a.finish_parse(state);
-    }
-    a.release_doc();
-    true
 }
 
 /// Validates the article and drops duplicates: true to keep it.

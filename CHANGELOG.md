@@ -101,6 +101,23 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- The crawl graph is groups of small nodes, one function each:
+  `collect/parse`; `extract/…`, one node per pipeline step with
+  `extract/listing` before the body and `extract/finish`;
+  `keep/validate`; `understand/enrich`; `keep/store`. Metrics are per
+  node and per group (`flow_group_replicas`, `flow_group_queued`,
+  `flow_group_service_ms`, `flow_group_compressed`).
+- The graph compresses as it learns, and expands for what it has not
+  seen. An edge that lets on nearly every item into a quick node fed by
+  it alone, with low loss after its warm-up, is fused: confident items
+  run that node inline, with no queue between them, and a group whose
+  edges are all fused runs as one node. Unfamiliar items still take the
+  queues, edges marked `novel` carry only them (a branch to learn from),
+  and an edge whose outcomes surprise it comes apart.
+- The graph grows by trial: edges from one node with the same `alt`
+  group are alternatives, and each item takes one, picked by Thompson
+  sampling on its outcomes per unit of the work it leads to.
+
 - Every edge between the server's crawl nodes has a weight and a bias.
   An item's weight on an edge is `sigmoid(w·x + b)` over a few of its
   features (the page address's depth, date, slug and id; then its title,

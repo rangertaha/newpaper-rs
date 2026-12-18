@@ -134,7 +134,8 @@ impl Pipeline {
         self.steps.iter().map(|s| s.name()).collect()
     }
 
-    fn position(&self, name: &str) -> Option<usize> {
+    /// Where the step `name` is, if the pipeline has it.
+    pub fn position(&self, name: &str) -> Option<usize> {
         self.steps.iter().position(|s| s.name() == name)
     }
 

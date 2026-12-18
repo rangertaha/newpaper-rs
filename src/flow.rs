@@ -227,6 +227,8 @@ pub struct Stats {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Snapshot {
     pub name: String,
+    /// The group the node belongs to: what its name has before a `/`.
+    pub group: String,
     pub replicas: usize,
     pub target: usize,
     pub queued: usize,
@@ -277,6 +279,14 @@ pub struct EdgeConfig {
     pub explore: f32,
     /// Learning rate; 0 freezes the edge.
     pub rate: f32,
+    /// Carries only unfamiliar items (weight below [`CONFIDENT`] on the
+    /// edge before): a branch the graph grows for what it has not learned.
+    #[serde(default)]
+    pub novel: bool,
+    /// Alternatives: edges from one node with the same non-zero group
+    /// compete, and each item takes one of them (see [`Weights::choose`]).
+    #[serde(default)]
+    pub alt: u32,
 }
 
 impl Default for EdgeConfig {
@@ -285,12 +295,24 @@ impl Default for EdgeConfig {
             threshold: 0.0,
             explore: 0.1,
             rate: 0.05,
+            novel: false,
+            alt: 0,
         }
     }
 }
 
-/// Outcomes an edge learns from before it may hold items back.
+/// Outcomes an edge learns from before it may hold items back or fuse.
 pub const WARMUP: u64 = 500;
+/// An item's weight from which it counts as familiar: it may run inline
+/// on a fused edge, and skips `novel` edges.
+pub const CONFIDENT: f32 = 0.9;
+/// Highest smoothed loss of an edge that may fuse: one still learning
+/// stays apart.
+pub const FUSE_LOSS: f32 = 0.35;
+/// Share of items an edge must let on to fuse.
+pub const FUSE_PASSED: f32 = 0.98;
+/// Most mean service time (ms an item) of a node an edge fuses into.
+pub const FUSE_MS: f64 = 2.0;
 /// Largest step of one weight in one update.
 const CLIP: f32 = 0.5;
 
@@ -318,6 +340,21 @@ pub struct EdgeState {
     /// Smoothed loss (binary cross-entropy) of its outcomes.
     #[serde(default)]
     pub loss: f32,
+    /// Smoothed share of items let on, and whether the edge is fused
+    /// (see [`Weights::compress`]).
+    #[serde(default)]
+    pub passed: f32,
+    #[serde(default)]
+    pub fused: bool,
+    /// Items it carried that ended, and their outcomes added: what an
+    /// alternative is judged on, with the cost of the node it leads to
+    /// (mean ms an item).
+    #[serde(default)]
+    pub tries: u64,
+    #[serde(default)]
+    pub wins: f64,
+    #[serde(default)]
+    pub cost_ms: f64,
 }
 
 fn sigmoid(z: f32) -> f32 {
@@ -359,6 +396,11 @@ impl Weights {
             config,
             learned: 0,
             loss: 0.0,
+            passed: 1.0,
+            fused: false,
+            tries: 0,
+            wins: 0.0,
+            cost_ms: 0.0,
         });
         e.len() - 1
     }
@@ -381,6 +423,7 @@ impl Weights {
             || edge.config.threshold <= 0.0
             || p >= edge.config.threshold
             || fastrand_f32() < edge.config.explore;
+        edge.passed = 0.999 * edge.passed + 0.001 * f32::from(pass);
         (x, p, pass)
     }
 
@@ -414,6 +457,8 @@ impl Weights {
                 edge.b -= (rate * delta).clamp(-CLIP, CLIP);
             }
             edge.learned += 1;
+            edge.tries += 1;
+            edge.wins += f64::from(y);
             edge.loss = if edge.learned == 1 {
                 loss
             } else {
@@ -425,6 +470,68 @@ impl Weights {
             }
         }
         loss
+    }
+
+    /// Whether edge `i` is fused: its items run inline in the worker
+    /// that emitted them.
+    pub fn fused(&self, i: usize) -> bool {
+        lock(&self.edges).get(i).is_some_and(|e| e.fused)
+    }
+
+    /// Which of the alternative edges `among` an item takes: each draws a
+    /// guess at its outcome from what it has seen (Thompson sampling, the
+    /// mean outcome plus noise as wide as its uncertainty), divided by its
+    /// cost, and the best guess wins. New alternatives are tried often,
+    /// clear losers seldom: the graph grows a branch, and keeps it if it
+    /// does better per unit of work.
+    pub fn choose(&self, among: &[usize]) -> Option<usize> {
+        let e = lock(&self.edges);
+        among
+            .iter()
+            .filter_map(|&i| e.get(i).map(|x| (i, x)))
+            .map(|(i, x)| {
+                let n = x.tries as f64;
+                let mean = (x.wins + 1.0) / (n + 2.0);
+                let sd = (mean * (1.0 - mean) / (n + 3.0)).sqrt();
+                let guess = mean + sd * normal();
+                (i, guess / (1.0 + x.cost_ms / 100.0))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    /// Alternative group of edge `i` (0: none).
+    pub fn alt(&self, i: usize) -> u32 {
+        lock(&self.edges).get(i).map_or(0, |e| e.config.alt)
+    }
+
+    /// Whether edge `i` carries only unfamiliar items.
+    pub fn novel(&self, i: usize) -> bool {
+        lock(&self.edges).get(i).is_some_and(|e| e.config.novel)
+    }
+
+    /// Compresses the graph as it learns: an edge that lets on nearly every
+    /// item ([`FUSE_PASSED`]), after [`WARMUP`] outcomes, into a node that
+    /// is quick ([`FUSE_MS`] an item) and fed by it alone, is fused, so the
+    /// two run as one; it comes apart when that no longer holds. `nodes`
+    /// gives each node's mean service time and in-edges. Gives the fused
+    /// edges' count.
+    pub fn compress(&self, nodes: &HashMap<String, (f64, usize)>) -> usize {
+        let mut fused = 0;
+        for e in lock(&self.edges).iter_mut() {
+            let (ms, ins) = nodes.get(&e.to).copied().unwrap_or((f64::MAX, 0));
+            if ms.is_finite() {
+                e.cost_ms = ms;
+            }
+            e.fused = !e.config.novel
+                && e.learned >= WARMUP
+                && e.passed >= FUSE_PASSED
+                && e.loss <= FUSE_LOSS
+                && ms <= FUSE_MS
+                && ins == 1;
+            fused += usize::from(e.fused);
+        }
+        fused
     }
 
     /// Every edge's state, for reports and to save.
@@ -442,6 +549,9 @@ impl Weights {
                 x.b = s.b;
                 x.learned = s.learned;
                 x.loss = s.loss;
+                x.passed = s.passed;
+                x.tries = s.tries;
+                x.wins = s.wins;
             }
         }
     }
@@ -464,7 +574,7 @@ impl Weights {
         }
     }
 
-    /// Exports each edge's bias, loss and outcomes as gauges.
+    /// Exports each edge's bias, loss, outcomes, pass share and fusion.
     pub fn export(&self) {
         for e in lock(&self.edges).iter() {
             let l = format!("{{edge=\"{}->{}\"}}", e.from, e.to);
@@ -473,8 +583,17 @@ impl Weights {
             crate::metrics::set_gauge(&format!("flow.edge_learned{l}"), e.learned as f64);
             let norm: f32 = e.w.iter().map(|w| w * w).sum::<f32>().sqrt();
             crate::metrics::set_gauge(&format!("flow.edge_weight_norm{l}"), norm as f64);
+            crate::metrics::set_gauge(&format!("flow.edge_passed{l}"), e.passed as f64);
+            crate::metrics::set_gauge(&format!("flow.edge_fused{l}"), f64::from(u8::from(e.fused)));
         }
     }
+}
+
+/// A standard normal number (Box-Muller).
+fn normal() -> f64 {
+    let u = (fastrand_f32() as f64).max(1e-9);
+    let v = fastrand_f32() as f64;
+    (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
 }
 
 /// A number in 0..1 from a cheap generator: enough for exploring.
@@ -620,6 +739,7 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
                 };
                 Snapshot {
                     name: s.name.clone(),
+                    group: group_of(&s.name).to_string(),
                     replicas: s.live.load(Ordering::SeqCst),
                     target: s.target.load(Ordering::SeqCst),
                     queued: s.input.len(),
@@ -638,6 +758,30 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
     /// calls), plus enough to clear any backlog within [`DRAIN`], moving at
     /// most halfway there per call, never fewer while a backlog waits,
     /// within the node's bounds and `budget` replicas in all.
+    /// Fuses edges the graph has learned to pass nearly everything into
+    /// quick nodes, and unfuses those that no longer do (see
+    /// [`Weights::compress`]). Gives the fused edges' count.
+    pub fn compress(&self) -> usize {
+        let stages = lock(&self.stages).clone();
+        let mut ins: HashMap<String, usize> = HashMap::new();
+        for s in &stages {
+            for (o, _) in lock(&s.outs).iter() {
+                *ins.entry(o.name.clone()).or_default() += 1;
+            }
+        }
+        let nodes: HashMap<String, (f64, usize)> = self
+            .snapshot()
+            .into_iter()
+            .map(|n| {
+                let i = ins.get(&n.name).copied().unwrap_or(0);
+                (n.name, (n.service_ms, i))
+            })
+            .collect();
+        let fused = self.weights.compress(&nodes);
+        crate::metrics::set_gauge("flow.fused_edges", fused as f64);
+        fused
+    }
+
     pub fn supervise(&self, budget: usize) {
         let stages: Vec<_> = lock(&self.stages).clone();
         let mut want: Vec<usize> = Vec::with_capacity(stages.len());
@@ -716,9 +860,34 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
     /// Sets each node's gauges in [`crate::metrics`] (and so on the
     /// Prometheus endpoint): replicas, target, queued, arrived, done,
     /// emitted. Service and wait times are kept as items pass.
+    /// Each group's state, and whether it has compressed into one node.
+    pub fn groups(&self) -> Vec<GroupSnapshot> {
+        let mut out = groups(&self.snapshot());
+        let edges = self.weights.states();
+        for g in &mut out {
+            let inside: Vec<&EdgeState> = edges
+                .iter()
+                .filter(|e| group_of(&e.from) == g.group && group_of(&e.to) == g.group)
+                .collect();
+            g.compressed = !inside.is_empty() && inside.iter().all(|e| e.fused);
+        }
+        out
+    }
+
     pub fn export(&self) {
-        for n in self.snapshot() {
-            let l = format!("{{node=\"{}\"}}", n.name);
+        let nodes = self.snapshot();
+        for g in self.groups() {
+            let l = format!("{{group=\"{}\"}}", g.group);
+            crate::metrics::set_gauge(&format!("flow.group_replicas{l}"), g.replicas as f64);
+            crate::metrics::set_gauge(&format!("flow.group_queued{l}"), g.queued as f64);
+            crate::metrics::set_gauge(&format!("flow.group_service_ms{l}"), g.service_ms);
+            crate::metrics::set_gauge(
+                &format!("flow.group_compressed{l}"),
+                f64::from(u8::from(g.compressed)),
+            );
+        }
+        for n in nodes {
+            let l = format!("{{node=\"{}\",group=\"{}\"}}", n.name, n.group);
             for (k, v) in [
                 ("replicas", n.replicas as f64),
                 ("target", n.target as f64),
@@ -811,6 +980,14 @@ fn worker<T: Clone + Traced>(s: &Stage<T>, stop: &AtomicBool) {
                 None => break,
             }
         }
+        run_items(s, taken);
+    }
+}
+
+/// Runs a node on items taken from its queue (or handed to it inline by
+/// a fused edge): its stats, spans, and what it emits sent on.
+fn run_items<T: Clone + Traced>(s: &Stage<T>, taken: Vec<(Instant, T)>) {
+    {
         let started = Instant::now();
         let n = taken.len() as u64;
         let mut items = Vec::with_capacity(taken.len());
@@ -847,17 +1024,51 @@ fn worker<T: Clone + Traced>(s: &Stage<T>, stop: &AtomicBool) {
                     t.features()
                 };
                 let before = t.weight();
+                // Of each group of alternatives, the one this item takes.
+                let mut taken_alt: Vec<(u32, usize)> = Vec::new();
+                for (_, edge) in outs.iter() {
+                    let a = s.weights.alt(*edge);
+                    if a != 0 && !taken_alt.iter().any(|(g, _)| *g == a) {
+                        let group: Vec<usize> = outs
+                            .iter()
+                            .map(|(_, e)| *e)
+                            .filter(|e| s.weights.alt(*e) == a)
+                            .collect();
+                        if let Some(c) = s.weights.choose(&group) {
+                            taken_alt.push((a, c));
+                        }
+                    }
+                }
+                let last = outs
+                    .iter()
+                    .rposition(|(_, e)| {
+                        let a = s.weights.alt(*e);
+                        a == 0 || taken_alt.contains(&(a, *e))
+                    })
+                    .unwrap_or(0);
                 let mut t = Some(t);
                 for (k, (o, edge)) in outs.iter().enumerate() {
+                    let a = s.weights.alt(*edge);
+                    if a != 0 && !taken_alt.contains(&(a, *edge)) {
+                        continue;
+                    }
+                    // A branch for the unseen: familiar items skip it.
+                    if s.weights.novel(*edge) && before >= CONFIDENT {
+                        continue;
+                    }
                     let (x, p, pass) = s.weights.forward(*edge, &features, before);
-                    let item = if k + 1 == outs.len() {
-                        t.take()
-                    } else {
-                        t.clone()
-                    };
+                    let item = if k >= last { t.take() } else { t.clone() };
                     let Some(item) = item else { break };
                     if pass {
                         item.crossed(Hit { edge: *edge, x, p });
+                        if p >= CONFIDENT && s.weights.fused(*edge) {
+                            // Fused: the next node runs here, no queue.
+                            // Its time is its own, not this node's: it
+                            // counts as handing on.
+                            o.stats.arrived.fetch_add(1, Ordering::SeqCst);
+                            run_items(o, vec![(Instant::now(), item)]);
+                            continue;
+                        }
                         let _ = deliver_with(o, item, p);
                     } else {
                         item.held_back();
@@ -896,6 +1107,57 @@ fn worker<T: Clone + Traced>(s: &Stage<T>, stop: &AtomicBool) {
         }
         s.stats.done.fetch_add(n, Ordering::SeqCst);
     }
+}
+
+/// A node's group: its name up to the first `/` (`extract/title` is in
+/// `extract`); a name without one is its own group.
+pub fn group_of(name: &str) -> &str {
+    name.split_once('/').map_or(name, |(g, _)| g)
+}
+
+/// Each group's nodes summed: replicas, queued, done, and mean service
+/// time per item (ms).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct GroupSnapshot {
+    pub group: String,
+    pub nodes: usize,
+    pub replicas: usize,
+    pub queued: usize,
+    pub done: u64,
+    pub service_ms: f64,
+    /// Every edge inside the group is fused: it runs as one node, and its
+    /// entry node's replicas are its worker groups.
+    pub compressed: bool,
+}
+
+/// The groups of a graph's nodes, in the order their first node was added.
+pub fn groups(nodes: &[Snapshot]) -> Vec<GroupSnapshot> {
+    let mut out: Vec<GroupSnapshot> = Vec::new();
+    for n in nodes {
+        let i = match out.iter().position(|g| g.group == n.group) {
+            Some(i) => i,
+            None => {
+                out.push(GroupSnapshot {
+                    group: n.group.clone(),
+                    nodes: 0,
+                    replicas: 0,
+                    queued: 0,
+                    done: 0,
+                    service_ms: 0.0,
+                    compressed: false,
+                });
+                out.len() - 1
+            }
+        };
+        let g = &mut out[i];
+        g.nodes += 1;
+        g.replicas += n.replicas;
+        g.queued += n.queued;
+        g.done += n.done;
+        // Time per item through the whole group: its nodes' times added.
+        g.service_ms += n.service_ms;
+    }
+    out
 }
 
 // ------------------------------------------------------------------- join
@@ -986,6 +1248,7 @@ mod tests {
                 threshold: 0.3,
                 explore: 0.0,
                 rate: 0.5,
+                ..EdgeConfig::default()
             },
         );
         // Items with the first feature on end well; the others do not.
@@ -1010,6 +1273,7 @@ mod tests {
             threshold: 0.0,
             explore: 0.0,
             rate: 0.5,
+            ..EdgeConfig::default()
         };
         let (e1, e2) = (w.add("a", "b", cfg), w.add("b", "c", cfg));
         // Only the first edge sees the feature that decides the outcome;
@@ -1044,6 +1308,131 @@ mod tests {
         let (x, p, _) = w.forward(f, &[1.0], 0.5);
         w.backprop(&[Hit { edge: f, x, p }], 0.0);
         assert_eq!(w.states()[f].b, 2.0);
+    }
+
+    #[test]
+    fn the_better_alternative_per_unit_of_work_wins_the_traffic() {
+        let w = Weights::default();
+        let cfg = EdgeConfig {
+            alt: 1,
+            ..EdgeConfig::default()
+        };
+        let (good, bad, slow) = (
+            w.add("a", "good", cfg),
+            w.add("a", "bad", cfg),
+            w.add("a", "slow", cfg),
+        );
+        let mut nodes = HashMap::new();
+        nodes.insert("good".to_string(), (1.0, 1));
+        nodes.insert("bad".to_string(), (1.0, 1));
+        // As good as `good`, at fifty times the work.
+        nodes.insert("slow".to_string(), (500.0, 1));
+        w.compress(&nodes);
+        for _ in 0..300 {
+            for (e, y) in [(good, 0.9), (bad, 0.2), (slow, 0.9)] {
+                let (x, p, _) = w.forward(e, &[], 0.5);
+                w.backprop(&[Hit { edge: e, x, p }], y);
+            }
+        }
+        let mut n = HashMap::new();
+        for _ in 0..1000 {
+            *n.entry(w.choose(&[good, bad, slow]).unwrap()).or_insert(0) += 1;
+        }
+        assert!(n.get(&good).copied().unwrap_or(0) > 950, "{n:?}");
+    }
+
+    #[test]
+    fn a_learned_quick_edge_fuses_and_comes_apart_when_it_fails() {
+        let w = Weights::default();
+        let e = w.add("a", "b", EdgeConfig::default());
+        let mut nodes = HashMap::new();
+        nodes.insert("b".to_string(), (0.5, 1));
+        for _ in 0..WARMUP {
+            let (x, p, _) = w.forward(e, &[1.0], 0.5);
+            w.backprop(&[Hit { edge: e, x, p }], 1.0);
+        }
+        // Not yet: it has let on few items so far by its smoothed count.
+        for _ in 0..5000 {
+            w.forward(e, &[1.0], 0.5);
+        }
+        assert_eq!(w.compress(&nodes), 1);
+        assert!(w.fused(e));
+        // A slow node, or a second way in, keeps them apart.
+        nodes.insert("b".to_string(), (50.0, 1));
+        assert_eq!(w.compress(&nodes), 0);
+        nodes.insert("b".to_string(), (0.5, 2));
+        assert_eq!(w.compress(&nodes), 0);
+        // Unseen outcomes: its loss rises and it comes apart (until it
+        // has learned them too).
+        nodes.insert("b".to_string(), (0.5, 1));
+        for _ in 0..40 {
+            let (x, p, _) = w.forward(e, &[1.0], 0.5);
+            w.backprop(&[Hit { edge: e, x, p }], 0.0);
+        }
+        assert_eq!(w.compress(&nodes), 0);
+    }
+
+    #[derive(Clone, Debug)]
+    struct Probe(u32, Arc<Mutex<Vec<Hit>>>);
+    impl Traced for Probe {
+        fn crossed(&self, hit: Hit) {
+            lock(&self.1).push(hit);
+        }
+        fn weight(&self) -> f32 {
+            lock(&self.1).last().map_or(0.5, |h| h.p)
+        }
+    }
+
+    #[test]
+    fn familiar_items_skip_the_branch_for_the_unseen() {
+        let g: Graph<Probe> = Graph::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let novel = Arc::new(Mutex::new(Vec::new()));
+        let (s2, n2) = (Arc::clone(&seen), Arc::clone(&novel));
+        g.node(
+            "first",
+            Bounds::default(),
+            |it: Probe, emit: &mut dyn FnMut(Probe)| emit(it),
+        )
+        .node(
+            "in",
+            Bounds::default(),
+            |it: Probe, emit: &mut dyn FnMut(Probe)| emit(it),
+        )
+        .node(
+            "main",
+            Bounds::default(),
+            move |it: Probe, _: &mut dyn FnMut(Probe)| lock(&s2).push(it.0),
+        )
+        .node(
+            "learn",
+            Bounds::default(),
+            move |it: Probe, _: &mut dyn FnMut(Probe)| lock(&n2).push(it.0),
+        )
+        .edge("first", "in")
+        .edge("in", "main")
+        .edge_with(
+            "in",
+            "learn",
+            EdgeConfig {
+                novel: true,
+                ..EdgeConfig::default()
+            },
+        );
+        // Item 1 comes with a confident weight, item 2 an unsure one.
+        for (i, p) in [(1, 0.95), (2, 0.4)] {
+            let path = Arc::new(Mutex::new(vec![Hit {
+                edge: 99,
+                x: vec![],
+                p,
+            }]));
+            g.send("in", Probe(i, path)).unwrap();
+        }
+        assert!(g.drain(Duration::from_secs(5)));
+        let mut s = lock(&seen).clone();
+        s.sort();
+        assert_eq!(s, [1, 2]);
+        assert_eq!(*lock(&novel), [2]);
     }
 
     #[test]
