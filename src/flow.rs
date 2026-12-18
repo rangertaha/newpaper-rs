@@ -26,9 +26,10 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 // ------------------------------------------------------------------ queue
 
-/// A bounded queue many threads push to and pop from.
+/// A bounded queue many threads push to and pop from: the highest
+/// priority first, and in order of arrival among equals.
 pub struct Queue<T> {
-    items: Mutex<(VecDeque<T>, bool)>,
+    items: Mutex<(VecDeque<(f32, T)>, bool)>,
     cap: usize,
     not_empty: Condvar,
     not_full: Condvar,
@@ -47,6 +48,11 @@ impl<T> Queue<T> {
     /// Adds an item, waiting while the queue is full. Gives it back when
     /// the queue is closed.
     pub fn push(&self, t: T) -> Result<(), T> {
+        self.push_with(t, 0.5)
+    }
+
+    /// Adds an item with a priority (the weight of the edge it came by).
+    pub fn push_with(&self, t: T, priority: f32) -> Result<(), T> {
         let mut q = lock(&self.items);
         while q.0.len() >= self.cap && !q.1 {
             q = self.not_full.wait(q).unwrap_or_else(|e| e.into_inner());
@@ -54,7 +60,9 @@ impl<T> Queue<T> {
         if q.1 {
             return Err(t);
         }
-        q.0.push_back(t);
+        // After every item of the same or a higher priority.
+        let at = q.0.partition_point(|(p, _)| *p >= priority);
+        q.0.insert(at, (priority, t));
         self.not_empty.notify_one();
         Ok(())
     }
@@ -65,7 +73,7 @@ impl<T> Queue<T> {
         let deadline = Instant::now() + wait;
         let mut q = lock(&self.items);
         loop {
-            if let Some(t) = q.0.pop_front() {
+            if let Some((_, t)) = q.0.pop_front() {
                 self.not_full.notify_one();
                 return Some(t);
             }
@@ -112,6 +120,23 @@ impl<T> Queue<T> {
 pub trait Traced {
     fn trace_key(&self) -> Option<&str> {
         None
+    }
+
+    /// What edges weigh: a few numbers about the item, each about 0..1.
+    /// Empty (the default): an edge's weight is its bias alone.
+    fn features(&self) -> Vec<f32> {
+        Vec::new()
+    }
+
+    /// The item crossed an edge (see [`Weights::backprop`]).
+    fn crossed(&self, _hit: Hit) {}
+
+    /// An edge held the item back: its outcome must not be learned from.
+    fn held_back(&self) {}
+
+    /// The item's weight on the last edge it crossed (0.5 before any).
+    fn weight(&self) -> f32 {
+        0.5
     }
 }
 
@@ -223,7 +248,9 @@ struct Stage<T> {
     m_blocked: String,
     node: Arc<dyn Node<T>>,
     input: Arc<Queue<(Instant, T)>>,
-    outs: Mutex<Vec<Arc<Stage<T>>>>,
+    /// Where it sends items, and by which edge of `weights`.
+    outs: Mutex<Vec<(Arc<Stage<T>>, usize)>>,
+    weights: Arc<Weights>,
     bounds: Bounds,
     /// Items a worker takes at once, at most.
     batch: usize,
@@ -237,11 +264,239 @@ struct Stage<T> {
     rate: Mutex<(f64, f64)>,
 }
 
+// ---------------------------------------------------------------- weights
+
+/// An edge's settings.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct EdgeConfig {
+    /// Items whose weight on the edge is below this are held back (0:
+    /// none are), once the edge has learned from [`WARMUP`] outcomes.
+    pub threshold: f32,
+    /// Share of held-back items passed anyway, so the edge keeps learning
+    /// what it would hold back.
+    pub explore: f32,
+    /// Learning rate; 0 freezes the edge.
+    pub rate: f32,
+}
+
+impl Default for EdgeConfig {
+    fn default() -> Self {
+        EdgeConfig {
+            threshold: 0.0,
+            explore: 0.1,
+            rate: 0.05,
+        }
+    }
+}
+
+/// Outcomes an edge learns from before it may hold items back.
+pub const WARMUP: u64 = 500;
+/// Largest step of one weight in one update.
+const CLIP: f32 = 0.5;
+
+/// One edge crossed by an item: the edge, its inputs (the item's
+/// features, then the item's weight on the edge before) and its output.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hit {
+    pub edge: usize,
+    pub x: Vec<f32>,
+    pub p: f32,
+}
+
+/// An edge's parameters and counters.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct EdgeState {
+    pub from: String,
+    pub to: String,
+    pub w: Vec<f32>,
+    pub b: f32,
+    #[serde(default)]
+    pub config: EdgeConfig,
+    /// Outcomes learned from.
+    #[serde(default)]
+    pub learned: u64,
+    /// Smoothed loss (binary cross-entropy) of its outcomes.
+    #[serde(default)]
+    pub loss: f32,
+}
+
+fn sigmoid(z: f32) -> f32 {
+    1.0 / (1.0 + (-z).exp())
+}
+
+/// The weights and biases of a graph's edges, shared by its workers and
+/// by whatever reports items' outcomes.
+///
+/// Forward: an item's weight on an edge is `sigmoid(w·x + b)`, where `x`
+/// is the item's features followed by its weight on the edge before (0.5
+/// at the first). The weight orders the next node's queue (heaviest
+/// first) and, past [`WARMUP`], holds back items below the edge's
+/// threshold.
+///
+/// Backward: an item's outcome `y` (0..1, say 1 for a stored article with
+/// entities, 0 for a page rejected as junk) is the target of its last
+/// weight; the error goes back along the path the item took, through each
+/// edge's input from the edge before (the chain rule), and each edge's
+/// `w` and `b` take a step against it.
+#[derive(Default)]
+pub struct Weights {
+    edges: Mutex<Vec<EdgeState>>,
+}
+
+impl Weights {
+    /// Adds an edge, or gives the index of one already there (as loaded).
+    pub fn add(&self, from: &str, to: &str, config: EdgeConfig) -> usize {
+        let mut e = lock(&self.edges);
+        if let Some(i) = e.iter().position(|x| x.from == from && x.to == to) {
+            return i;
+        }
+        e.push(EdgeState {
+            from: from.into(),
+            to: to.into(),
+            w: Vec::new(),
+            // Everything passes at first: sigmoid(2) = 0.88.
+            b: 2.0,
+            config,
+            learned: 0,
+            loss: 0.0,
+        });
+        e.len() - 1
+    }
+
+    /// The item's weight on edge `i`, given its features and its weight
+    /// on the edge before; and whether the edge lets it on.
+    pub fn forward(&self, i: usize, features: &[f32], before: f32) -> (Vec<f32>, f32, bool) {
+        let mut x = features.to_vec();
+        x.push(before);
+        let mut e = lock(&self.edges);
+        let Some(edge) = e.get_mut(i) else {
+            return (x, 1.0, true);
+        };
+        if edge.w.len() != x.len() {
+            edge.w.resize(x.len(), 0.0);
+        }
+        let z: f32 = edge.w.iter().zip(&x).map(|(w, x)| w * x).sum::<f32>() + edge.b;
+        let p = sigmoid(z);
+        let pass = edge.learned < WARMUP
+            || edge.config.threshold <= 0.0
+            || p >= edge.config.threshold
+            || fastrand_f32() < edge.config.explore;
+        (x, p, pass)
+    }
+
+    /// Learns from an item's outcome `y` along its path (see the type's
+    /// documentation). Gives the loss.
+    pub fn backprop(&self, path: &[Hit], y: f32) -> f32 {
+        let Some(last) = path.last() else {
+            return 0.0;
+        };
+        let y = y.clamp(0.0, 1.0);
+        let p = last.p.clamp(1e-6, 1.0 - 1e-6);
+        let loss = -(y * p.ln() + (1.0 - y) * (1.0 - p).ln());
+        let mut e = lock(&self.edges);
+        // d loss / d z at the last edge, for a sigmoid and cross-entropy.
+        let mut delta = last.p - y;
+        for (k, hit) in path.iter().enumerate().rev() {
+            let Some(edge) = e.get_mut(hit.edge) else {
+                break;
+            };
+            // The error for the edge before, through this edge's input
+            // from it (the last input), before this edge's weights move.
+            let w_before = edge.w.last().copied().unwrap_or(0.0);
+            let rate = edge.config.rate;
+            if rate > 0.0 {
+                if edge.w.len() != hit.x.len() {
+                    edge.w.resize(hit.x.len(), 0.0);
+                }
+                for (w, x) in edge.w.iter_mut().zip(&hit.x) {
+                    *w -= (rate * delta * x).clamp(-CLIP, CLIP);
+                }
+                edge.b -= (rate * delta).clamp(-CLIP, CLIP);
+            }
+            edge.learned += 1;
+            edge.loss = if edge.learned == 1 {
+                loss
+            } else {
+                0.99 * edge.loss + 0.01 * loss
+            };
+            if k > 0 {
+                let p0 = path[k - 1].p;
+                delta *= w_before * p0 * (1.0 - p0);
+            }
+        }
+        loss
+    }
+
+    /// Every edge's state, for reports and to save.
+    pub fn states(&self) -> Vec<EdgeState> {
+        lock(&self.edges).clone()
+    }
+
+    /// Takes the learned parameters of saved edges that exist here too;
+    /// an edge's settings stay as the graph gives them.
+    pub fn load(&self, saved: &[EdgeState]) {
+        let mut e = lock(&self.edges);
+        for s in saved {
+            if let Some(x) = e.iter_mut().find(|x| x.from == s.from && x.to == s.to) {
+                x.w = s.w.clone();
+                x.b = s.b;
+                x.learned = s.learned;
+                x.loss = s.loss;
+            }
+        }
+    }
+
+    /// Saves the edges as JSON, atomically.
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let json = serde_json::to_vec_pretty(&self.states())?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(tmp, path)
+    }
+
+    /// Loads edges saved by [`Weights::save`], if any.
+    pub fn restore(&self, path: &std::path::Path) {
+        if let Some(saved) = std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<EdgeState>>(&b).ok())
+        {
+            self.load(&saved);
+        }
+    }
+
+    /// Exports each edge's bias, loss and outcomes as gauges.
+    pub fn export(&self) {
+        for e in lock(&self.edges).iter() {
+            let l = format!("{{edge=\"{}->{}\"}}", e.from, e.to);
+            crate::metrics::set_gauge(&format!("flow.edge_bias{l}"), e.b as f64);
+            crate::metrics::set_gauge(&format!("flow.edge_loss{l}"), e.loss as f64);
+            crate::metrics::set_gauge(&format!("flow.edge_learned{l}"), e.learned as f64);
+            let norm: f32 = e.w.iter().map(|w| w * w).sum::<f32>().sqrt();
+            crate::metrics::set_gauge(&format!("flow.edge_weight_norm{l}"), norm as f64);
+        }
+    }
+}
+
+/// A number in 0..1 from a cheap generator: enough for exploring.
+fn fastrand_f32() -> f32 {
+    use std::cell::Cell;
+    thread_local!(static S: Cell<u64> = Cell::new(0x9e37_79b9_7f4a_7c15 ^ std::process::id() as u64));
+    S.with(|s| {
+        let mut x = s.get();
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        s.set(x);
+        (x >> 40) as f32 / (1u64 << 24) as f32
+    })
+}
+
 // ------------------------------------------------------------------ graph
 
 /// Nodes and the edges between them.
 pub struct Graph<T> {
     stages: Mutex<Vec<Arc<Stage<T>>>>,
+    weights: Arc<Weights>,
     by_name: Mutex<HashMap<String, usize>>,
     stop: Arc<AtomicBool>,
 }
@@ -256,6 +511,7 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
     pub fn new() -> Self {
         Graph {
             stages: Mutex::new(Vec::new()),
+            weights: Arc::new(Weights::default()),
             by_name: Mutex::new(HashMap::new()),
             stop: Arc::new(AtomicBool::new(false)),
         }
@@ -283,6 +539,7 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
             node: Arc::new(node),
             input: Arc::new(Queue::new(bounds.queue)),
             outs: Mutex::new(Vec::new()),
+            weights: Arc::clone(&self.weights),
             bounds,
             batch: batch.max(1),
             target: AtomicUsize::new(bounds.min.max(1)),
@@ -308,11 +565,25 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
         Arc::clone(&lock(&self.stages)[i])
     }
 
-    /// Sends what `from` emits to `to` too.
+    /// Sends what `from` emits to `to` too, by an edge with the default
+    /// settings.
     pub fn edge(&self, from: &str, to: &str) -> &Self {
+        self.edge_with(from, to, EdgeConfig::default())
+    }
+
+    /// Sends what `from` emits to `to` too, by an edge with these
+    /// settings (see [`Weights`]).
+    pub fn edge_with(&self, from: &str, to: &str, config: EdgeConfig) -> &Self {
+        let i = self.weights.add(from, to, config);
         let to = self.stage(to);
-        lock(&self.stage(from).outs).push(to);
+        lock(&self.stage(from).outs).push((to, i));
         self
+    }
+
+    /// The edges' weights and biases: to report outcomes to
+    /// ([`Weights::backprop`]), save and export.
+    pub fn weights(&self) -> Arc<Weights> {
+        Arc::clone(&self.weights)
     }
 
     /// Feeds an item to a node, waiting while its queue is full; gives it
@@ -500,11 +771,18 @@ impl<T> Drop for Graph<T> {
 /// Queues an item at a node, counting it as arrived first so that the
 /// node is never seen idle with an item on its way (see `Graph::drain`).
 fn deliver<T>(s: &Stage<T>, item: T) -> Result<(), T> {
+    deliver_with(s, item, 0.5)
+}
+
+/// [`deliver`] with a priority in the node's queue.
+fn deliver_with<T>(s: &Stage<T>, item: T, priority: f32) -> Result<(), T> {
     s.stats.arrived.fetch_add(1, Ordering::SeqCst);
-    s.input.push((Instant::now(), item)).map_err(|(_, t)| {
-        s.stats.arrived.fetch_sub(1, Ordering::SeqCst);
-        t
-    })
+    s.input
+        .push_with((Instant::now(), item), priority)
+        .map_err(|(_, t)| {
+            s.stats.arrived.fetch_sub(1, Ordering::SeqCst);
+            t
+        })
 }
 
 fn worker<T: Clone + Traced>(s: &Stage<T>, stop: &AtomicBool) {
@@ -562,12 +840,29 @@ fn worker<T: Clone + Traced>(s: &Stage<T>, stop: &AtomicBool) {
             let mut emit = |t: T| {
                 emitted += 1;
                 let handed = Instant::now();
-                // Fan-out: a copy to every branch but the last.
-                if let Some((last, rest)) = outs.split_last() {
-                    for o in rest {
-                        let _ = deliver(o, t.clone());
+                // Fan-out: a copy to every branch, weighed by its edge.
+                let features = if outs.is_empty() {
+                    Vec::new()
+                } else {
+                    t.features()
+                };
+                let before = t.weight();
+                let mut t = Some(t);
+                for (k, (o, edge)) in outs.iter().enumerate() {
+                    let (x, p, pass) = s.weights.forward(*edge, &features, before);
+                    let item = if k + 1 == outs.len() {
+                        t.take()
+                    } else {
+                        t.clone()
+                    };
+                    let Some(item) = item else { break };
+                    if pass {
+                        item.crossed(Hit { edge: *edge, x, p });
+                        let _ = deliver_with(o, item, p);
+                    } else {
+                        item.held_back();
+                        crate::metrics::incr(&format!("flow.held_back{{node=\"{}\"}}", o.name));
                     }
-                    let _ = deliver(last, t);
                 }
                 blocked += handed.elapsed();
             };
@@ -669,6 +964,105 @@ impl<K: std::hash::Hash + Eq + Clone, V> Join<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_queue_serves_the_heaviest_first_and_equals_in_order() {
+        let q = Queue::new(8);
+        q.push_with("low", 0.2).unwrap();
+        q.push_with("a", 0.9).unwrap();
+        q.push_with("b", 0.9).unwrap();
+        q.push("mid").unwrap();
+        let got: Vec<_> = std::iter::from_fn(|| q.pop(Duration::ZERO)).collect();
+        assert_eq!(got, ["a", "b", "mid", "low"]);
+    }
+
+    #[test]
+    fn an_edge_learns_which_items_end_well() {
+        let w = Weights::default();
+        let e = w.add(
+            "a",
+            "b",
+            EdgeConfig {
+                threshold: 0.3,
+                explore: 0.0,
+                rate: 0.5,
+            },
+        );
+        // Items with the first feature on end well; the others do not.
+        for i in 0..2000 {
+            let good = i % 2 == 0;
+            let f = [f32::from(good), 0.5];
+            let (x, p, _) = w.forward(e, &f, 0.5);
+            w.backprop(&[Hit { edge: e, x, p }], f32::from(good));
+        }
+        let (_, good, pass_good) = w.forward(e, &[1.0, 0.5], 0.5);
+        let (_, bad, pass_bad) = w.forward(e, &[0.0, 0.5], 0.5);
+        assert!(good > 0.9 && bad < 0.1, "{good} {bad}");
+        // Past the warm-up the edge holds back what it expects to fail.
+        assert!(pass_good && !pass_bad);
+        assert!(w.states()[e].loss < 0.2, "{:?}", w.states()[e]);
+    }
+
+    #[test]
+    fn the_error_goes_back_through_the_chain() {
+        let w = Weights::default();
+        let cfg = EdgeConfig {
+            threshold: 0.0,
+            explore: 0.0,
+            rate: 0.5,
+        };
+        let (e1, e2) = (w.add("a", "b", cfg), w.add("b", "c", cfg));
+        // Only the first edge sees the feature that decides the outcome;
+        // the second learns through its input from the first.
+        for i in 0..4000 {
+            let good = i % 2 == 0;
+            let (x1, p1, _) = w.forward(e1, &[f32::from(good)], 0.5);
+            let (x2, p2, _) = w.forward(e2, &[0.0], p1);
+            w.backprop(
+                &[
+                    Hit {
+                        edge: e1,
+                        x: x1,
+                        p: p1,
+                    },
+                    Hit {
+                        edge: e2,
+                        x: x2,
+                        p: p2,
+                    },
+                ],
+                f32::from(good),
+            );
+        }
+        let run = |good: bool| {
+            let (_, p1, _) = w.forward(e1, &[f32::from(good)], 0.5);
+            w.forward(e2, &[0.0], p1).1
+        };
+        assert!(run(true) > run(false) + 0.3, "{} {}", run(true), run(false));
+        // A frozen edge does not move.
+        let f = w.add("c", "d", EdgeConfig { rate: 0.0, ..cfg });
+        let (x, p, _) = w.forward(f, &[1.0], 0.5);
+        w.backprop(&[Hit { edge: f, x, p }], 0.0);
+        assert_eq!(w.states()[f].b, 2.0);
+    }
+
+    #[test]
+    fn edges_are_saved_and_restored() {
+        let dir = std::env::temp_dir().join(format!("flow-edges-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("edges.json");
+        let w = Weights::default();
+        let e = w.add("a", "b", EdgeConfig::default());
+        let (x, p, _) = w.forward(e, &[1.0], 0.5);
+        w.backprop(&[Hit { edge: e, x, p }], 0.0);
+        w.save(&path).unwrap();
+        let w2 = Weights::default();
+        w2.add("a", "b", EdgeConfig::default());
+        w2.restore(&path);
+        assert_eq!(w2.states()[0].b, w.states()[0].b);
+        assert_eq!(w2.states()[0].learned, 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn a_chain_with_fan_out_and_fan_in_delivers_every_item() {

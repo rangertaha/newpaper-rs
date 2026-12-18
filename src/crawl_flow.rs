@@ -59,11 +59,14 @@ pub(crate) struct Ctx {
     pub(crate) linked: Mutex<Vec<(String, String)>>,
     left: Mutex<usize>,
     done: Condvar,
+    /// The graph's edges, to learn from each item's outcome.
+    weights: Arc<crate::flow::Weights>,
 }
 
 impl Ctx {
-    pub(crate) fn new(site: &str) -> Arc<Self> {
+    pub(crate) fn new(site: &str, weights: Arc<crate::flow::Weights>) -> Arc<Self> {
         Arc::new(Ctx {
+            weights,
             site: site.to_string(),
             seen: Mutex::new(HashSet::new()),
             kept: AtomicU64::new(0),
@@ -104,12 +107,30 @@ pub(crate) struct Work {
     checked: Mutex<Option<(Option<crate::insight::Enrichment>, Vec<String>)>>,
     url: String,
     ctx: Arc<Ctx>,
+    /// The edges it crossed, its outcome (none: rejected or lost, 0), and
+    /// whether an edge held it back (then nothing is learned from it).
+    path: Mutex<Vec<crate::flow::Hit>>,
+    outcome: Mutex<Option<f32>>,
+    held: std::sync::atomic::AtomicBool,
 }
+
+/// Outcomes: a stored article naming entities, one naming none, a page
+/// whose text was another's, and a page rejected (or lost).
+const STORED_WITH_ENTITIES: f32 = 1.0;
+const STORED: f32 = 0.7;
+const DUPLICATE: f32 = 0.2;
 
 impl Drop for Work {
     /// Kept, dropped as invalid, or lost to a panic: the crawl has one
-    /// item fewer to wait for.
+    /// item fewer to wait for, and its edges learn from how it ended.
     fn drop(&mut self) {
+        let path = std::mem::take(&mut *lock(&self.path));
+        if !path.is_empty() && !self.held.load(Ordering::Relaxed) {
+            let y = lock(&self.outcome).unwrap_or(0.0);
+            let loss = self.ctx.weights.backprop(&path, y);
+            let _ = loss;
+            metrics::incr("flow.outcomes");
+        }
         let mut n = lock(&self.ctx.left);
         *n = n.saturating_sub(1);
         if *n == 0 {
@@ -131,6 +152,9 @@ impl Item {
             state: Mutex::new(None),
             checked: Mutex::new(None),
             ctx: Arc::clone(ctx),
+            path: Mutex::new(Vec::new()),
+            outcome: Mutex::new(None),
+            held: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 }
@@ -139,6 +163,75 @@ impl Traced for Item {
     fn trace_key(&self) -> Option<&str> {
         Some(&self.0.url)
     }
+
+    fn features(&self) -> Vec<f32> {
+        let mut f = url_features(&self.0.url).to_vec();
+        let a = lock(&self.0.article);
+        let (title, authors, dated, words) = a.as_ref().map_or((0.0, 0.0, 0.0, 0.0), |a| {
+            (
+                f32::from(!a.title.trim().is_empty()),
+                f32::from(!a.authors.is_empty()),
+                f32::from(a.publish_date.is_some()),
+                (a.text.split_whitespace().count() as f32 / 1000.0).min(1.0),
+            )
+        });
+        f.extend([title, authors, dated, words]);
+        f
+    }
+
+    fn crossed(&self, hit: crate::flow::Hit) {
+        lock(&self.0.path).push(hit);
+    }
+
+    fn held_back(&self) {
+        self.0.held.store(true, Ordering::Relaxed);
+    }
+
+    fn weight(&self) -> f32 {
+        lock(&self.0.path).last().map_or(0.5, |h| h.p)
+    }
+}
+
+/// What a page's address says, each 0..1: path depth, a date in it, the
+/// longest slug (in words), and a long number (an article id).
+pub(crate) fn url_features(url: &str) -> [f32; 4] {
+    let path = url
+        .split_once("://")
+        .map_or(url, |(_, r)| r)
+        .split_once('/')
+        .map_or("", |(_, p)| p);
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let dated = segs.windows(2).any(|w| {
+        w[0].len() == 4
+            && w[0].starts_with("20")
+            && w[0].bytes().all(|b| b.is_ascii_digit())
+            && w[1].bytes().all(|b| b.is_ascii_digit())
+    });
+    let slug = segs
+        .iter()
+        .map(|s| {
+            s.split(['-', '_'])
+                .filter(|w| w.chars().any(char::is_alphabetic))
+                .count()
+        })
+        .max()
+        .unwrap_or(0);
+    let id = segs.iter().any(|s| {
+        let mut run = 0;
+        let mut best = 0;
+        for b in s.bytes() {
+            run = if b.is_ascii_digit() { run + 1 } else { 0 };
+            best = best.max(run);
+        }
+        best >= 5
+    });
+    [
+        (segs.len() as f32 / 5.0).min(1.0),
+        f32::from(dated),
+        (slug as f32 / 8.0).min(1.0),
+        f32::from(id),
+    ]
 }
 
 /// The crawl's graph, parse → enrich → store, with its supervisor.
@@ -264,6 +357,7 @@ pub(crate) fn build(d: Weak<Daemon>) -> Arc<Graph<Item>> {
                 // Storing gets its own on top.
                 let extra = crate::load::slots(cores).max(cores.div_ceil(2));
                 g.supervise(CPU_NODES + extra + STORE_REPLICAS);
+                g.weights().export();
             }
         });
     if let Err(e) = started {
@@ -408,6 +502,7 @@ fn check(it: &Item) -> bool {
         return false;
     }
     if !lock(&w.ctx.seen).insert(crate::source::Source::fingerprint(a)) {
+        *lock(&w.outcome) = Some(DUPLICATE);
         metrics::incr("source.duplicate_content");
         crate::spans::finish(&a.url, "duplicate");
         return false;
@@ -456,6 +551,8 @@ impl Daemon {
             let w = &items[i].0;
             let Some(a) = slots[i].take() else { continue };
             let (prepared, rules) = lock(&w.checked).take().unwrap_or_default();
+            let named = prepared.as_ref().is_some_and(|e| !e.entities.is_empty());
+            *lock(&w.outcome) = Some(if named { STORED_WITH_ENTITIES } else { STORED });
             let mut r = CrawlResult::default();
             self.record_saved(&a, saved, prepared, rules, &mut r);
             let mut all = lock(&w.ctx.result);

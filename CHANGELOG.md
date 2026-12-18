@@ -101,6 +101,20 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- Every edge between the server's crawl nodes has a weight and a bias.
+  An item's weight on an edge is `sigmoid(w·x + b)` over a few of its
+  features (the page address's depth, date, slug and id; then its title,
+  writers, date and length as nodes find them) and its weight on the edge
+  before. It orders the next node's queue, heaviest first, and once an
+  edge has learned from 500 outcomes it may hold back items below its
+  threshold (none by default; a share are explored anyway). When an item
+  leaves the graph its outcome (stored with entities 1, stored 0.7, a
+  duplicate 0.2, rejected 0) is sent back along the edges it crossed:
+  backpropagation through the chain, each edge's learning rate settable
+  and 0 to freeze it. Weights are kept in `edges.json` beside the
+  profiles and shown as `flow_edge_bias`, `flow_edge_loss`,
+  `flow_edge_learned` and `flow_edge_weight_norm`.
+
 - The server writes articles' topics, publisher and entities in batches
   of up to 64, one transaction each (`daemon_enrich_batch`), where it
   wrote one article at a time in three transactions, each queued behind

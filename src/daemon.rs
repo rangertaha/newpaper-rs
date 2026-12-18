@@ -1868,6 +1868,7 @@ impl Daemon {
         if let Err(e) = self.profiles().save() {
             log::error!("cannot save the profiles: {e}");
         }
+        self.save_edges();
         let s = self.settings();
         let (own, fixed) = lock(&self.state)
             .sources
@@ -2147,12 +2148,27 @@ impl Daemon {
         Ok(r)
     }
 
+    /// Where the graph's learned edges are kept: beside the profiles.
+    pub(crate) fn edges_path(&self) -> Option<std::path::PathBuf> {
+        let p = self.profiles();
+        p.path().map(|p| p.with_file_name("edges.json"))
+    }
+
+    /// Saves the graph's edges, if it has run.
+    fn save_edges(&self) {
+        if let (Some(g), Some(path)) = (self.flow.get(), self.edges_path())
+            && let Err(e) = g.weights().save(&path)
+        {
+            log::warn!("cannot save the edges: {e}");
+        }
+    }
+
     /// Downloads the articles of `src` and sends each through the crawl's
     /// graph (parse → keep) as its page comes; returns when all are stored
     /// or dropped.
     fn stream_articles(&self, site: &str, src: &mut Source) -> (CrawlResult, Streamed) {
-        let ctx = crawl_flow::Ctx::new(site);
         let g = self.flow();
+        let ctx = crawl_flow::Ctx::new(site, g.weights());
         let (mut fetched, mut downloaded) = (0, 0);
         src.stream_articles(|a| {
             fetched += 1;
@@ -2264,7 +2280,13 @@ impl Daemon {
     /// The crawl's graph of nodes (parse → enrich → store), built when
     /// first used.
     fn flow(&self) -> Arc<crate::flow::Graph<crawl_flow::Item>> {
-        Arc::clone(self.flow.get_or_init(|| crawl_flow::build(self.me.clone())))
+        Arc::clone(self.flow.get_or_init(|| {
+            let g = crawl_flow::build(self.me.clone());
+            if let Some(p) = self.edges_path() {
+                g.weights().restore(&p);
+            }
+            g
+        }))
     }
 
     /// Adds a site to crawl, or changes the settings of one already there.
