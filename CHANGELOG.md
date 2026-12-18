@@ -101,6 +101,16 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- Entities: two or three capitalized words are taken for a person only
+  when the first is a given name. The names come from a starter list,
+  plus the first words of authors seen on two or more sites with two or
+  more surnames, learned while the server runs. A name with no cue takes
+  the type that names ending in the same word have mostly had (never
+  "person"); that type is learned from the stored entities. More titles
+  (sergeant, attorney, councilmember, sheriff; Spanish, French and German
+  titles) and leading words (months, "Hey"). Surnames are counted in
+  memory instead of with a `LIKE` scan of every entity.
+
 - Entity metrics on `/metrics`, named as the Go port names them:
   `newspaper_entities_found_total{type}`,
   `newspaper_entity_articles_total{has}` (entities, none, authors,
