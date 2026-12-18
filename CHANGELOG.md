@@ -101,6 +101,21 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- Entities: built-in word lists (`src/gazetteer.rs`, about 1.2 MB
+  compressed). 18,000 well-known people, 3,000 organizations and 5,200
+  recurring events and holidays (Wikidata) are typed at once and get
+  their Wikidata id. Cities of 15,000+ people and first-level regions
+  (GeoNames) and US counties (Census) are places, with country,
+  population and GeoNames id in the meta; a single-word city counts only
+  when big and no one's name or an everyday word. US-listed companies
+  (Nasdaq) and company suffixes in many countries (Inc, GmbH, S.A., plc)
+  mark organizations, with the ticker in the meta. Demonyms ("German",
+  "francés") are not entities. Headlines made of the 5,000 most common
+  English words, leading question words ("How", "Why") and trailing
+  function words ("Challenge In") are no longer names. A dateline's AP
+  state abbreviation ("Ga.") names the state. More Italian and Portuguese
+  titles.
+
 - Entities: country names in 27 languages (CLDR) name one place in
   English ("Alemania", "Allemagne" are Germany), with ISO 3166 codes in
   the entity's meta. The US Census first names (5,000+, with sex: the

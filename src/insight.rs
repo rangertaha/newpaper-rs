@@ -712,6 +712,29 @@ const PERSON_TITLES: &[&str] = &[
     "bundeskanzlerin",
     "senatore",
     "sindaco",
+    "sindaca",
+    "senatrice",
+    "deputato",
+    "deputata",
+    "governatore",
+    "prefeito",
+    "prefeita",
+    "deputado",
+    "deputada",
+    "governador",
+    "governadora",
+    "vereador",
+    "juiz",
+    "juíza",
+    "onorevole",
+    "cardinale",
+    "dottor",
+    "dottoressa",
+    "signor",
+    "signora",
+    "senhor",
+    "senhora",
+    "dom",
 ];
 
 const PERSON_VERBS: &[&str] = &[
@@ -1066,6 +1089,18 @@ const BOILERPLATE: &[&str] = &[
 /// Leading words never part of a name: determiners and calls to action
 /// ("The Olympic Games", "Get ST app").
 const LEADING: &[&str] = &[
+    "how",
+    "why",
+    "what",
+    "when",
+    "where",
+    "who",
+    "which",
+    "this",
+    "these",
+    "those",
+    "here",
+    "there",
     "the",
     "a",
     "an",
@@ -1480,18 +1515,30 @@ fn spans(text: &str) -> Vec<Span> {
 /// capitals and a comma or a dash ("MACON, Ga. —", "LONDON (Reuters) -"),
 /// as entity keys.
 fn datelines(text: &str) -> HashSet<String> {
+    static STATE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?m)^\s*\p{Lu}[\p{Lu}'.\-]+(?: \p{Lu}[\p{Lu}'.\-]+){0,2}, ([A-Z][a-z]{0,4}\.(?:[A-Z]\.)?)")
+            .expect("the state pattern compiles")
+    });
     static DATELINE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?m)^\s*(\p{Lu}[\p{Lu}'.\-]+(?: \p{Lu}[\p{Lu}'.\-]+){0,2})(?:,| \(| [\-\x{2013}\x{2014}])")
             .expect("the dateline pattern compiles")
     });
-    DATELINE
+    let mut out: HashSet<String> = DATELINE
         .captures_iter(text)
         .filter_map(|c| {
             let k = entity_key(c.get(1)?.as_str());
             (k.len() >= 3 && !NOT_ORGS.contains(&k.as_str()) && !ORG_NAMES.contains(&k.as_str()))
                 .then_some(k)
         })
-        .collect()
+        .collect();
+    // "MACON, Ga. —": Georgia too, when the text names it.
+    out.extend(
+        STATE
+            .captures_iter(text)
+            .filter_map(|c| crate::gazetteer::state(c.get(1)?.as_str()))
+            .map(entity_key),
+    );
+    out
 }
 
 /// "NEW" as "New", "MCDONALD'S" as "Mcdonald's".
@@ -1615,9 +1662,15 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
             words.remove(0);
         }
         while words.len() > 1
-            && words
-                .last()
-                .is_some_and(|w| TRAILING.contains(&low(w).as_str()))
+            && words.last().is_some_and(|w| {
+                let l = low(w);
+                TRAILING.contains(&l.as_str())
+                    || [
+                        "in", "on", "at", "of", "to", "for", "and", "or", "with", "by", "from",
+                        "as", "is", "are", "was", "the", "a", "an",
+                    ]
+                    .contains(&l.as_str())
+            })
         {
             words.pop();
         }
@@ -1714,7 +1767,24 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
                 continue;
             }
         }
+        if words.iter().all(|w| crate::gazetteer::demonym(w).is_some()) {
+            // "German", "South Korean": an adjective of a country.
+            continue;
+        }
         let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+        // A name Wikidata knows: its type, a strong vote.
+        if let Some((t, _)) = crate::gazetteer::known(&name)
+            && (words.len() > 1 || crate::gazetteer::common_rank(&key).is_none_or(|r| r > 5000))
+        {
+            let t = entity_type::parse(t).unwrap_or(entity_type::MISC);
+            if t == entity_type::EVENT {
+                events.insert(key.clone());
+            }
+            *votes.entry(key.clone()).or_default().entry(t).or_default() += 4;
+            names.entry(key.clone()).or_insert(name);
+            *counts.entry(key).or_default() += 1;
+            continue;
+        }
         // Typed by the learned prior alone: a weak vote.
         let mut prior_typed = false;
         let last = lower.last().map(String::as_str).unwrap_or("");
@@ -1724,8 +1794,22 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
                 .chars()
                 .all(|c| c.is_ascii_uppercase() || c == '.' || c == '&')
             && name.chars().filter(char::is_ascii_uppercase).count() >= 2;
-        let place = PLACES.contains(key.as_str()) || country(&key).is_some();
+        // A single word is a city only when big and no one's name or an
+        // everyday word ("Jackson", "Mobile", "Reading" are not).
+        let place = PLACES.contains(key.as_str())
+            || country(&key).is_some()
+            || crate::gazetteer::place(&key).is_some_and(|p| {
+                words.len() > 1
+                    || (p.population >= 100_000
+                        && !crate::givennames::is_given(&key)
+                        && !crate::givennames::is_surname(&key)
+                        && crate::gazetteer::common_rank(&key).is_none_or(|r| r > 5000))
+            });
         let org = ORG_WORDS.contains(&last)
+            || (words.len() > 1 && crate::gazetteer::ORG_SUFFIXES.contains(&last))
+            || crate::gazetteer::company(&name).is_some_and(|_| {
+                words.len() > 1 || crate::gazetteer::common_rank(&key).is_none_or(|r| r > 5000)
+            })
             || lower.first().is_some_and(|f| {
                 [
                     "university",
@@ -1858,6 +1942,16 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
         if t == entity_type::MISC
             && words.len() >= 3
             && lower.iter().filter(|w| lower_written.contains(*w)).count() * 2 > words.len()
+        {
+            continue;
+        }
+        // Every word an everyday English word: a headline's words, not a
+        // name ("Big Challenge Ahead").
+        if t == entity_type::MISC
+            && words.len() >= 3
+            && lower
+                .iter()
+                .all(|w| crate::gazetteer::common_rank(w).is_some_and(|r| r <= 5000))
         {
             continue;
         }
@@ -2234,6 +2328,23 @@ mod tests {
         let t = typed("MACON, Ga. — The mayor of the city spoke on Tuesday.");
         assert!(
             t.contains(&("Macon".into(), entity_type::LOCATION.into())),
+            "{t:?}"
+        );
+    }
+
+    #[test]
+    fn the_built_in_lists_type_names() {
+        let t = typed(
+            "WASHINGTON — Emmanuel Macron met German officials. Acme Widgets Inc said on Monday it would hire. How Northland voters decide remains open.",
+        );
+        let has = |n: &str, ty: &str| t.contains(&(n.into(), ty.into()));
+        assert!(has("Emmanuel Macron", entity_type::PERSON), "{t:?}");
+        assert!(has("Acme Widgets Inc", entity_type::ORG), "{t:?}");
+        assert!(!t.iter().any(|(n, _)| n == "German"), "{t:?}");
+        assert!(!t.iter().any(|(n, _)| n.starts_with("How ")), "{t:?}");
+        let t = typed("MACON, Ga. — Officials in Georgia said on Monday the plant would open.");
+        assert!(
+            t.contains(&("Georgia".into(), entity_type::LOCATION.into())),
             "{t:?}"
         );
     }

@@ -2571,6 +2571,32 @@ impl SqliteStore {
                         meta["iso"] = json!(a2);
                         meta["iso3"] = json!(a3);
                     }
+                    // A well-known name: its Wikidata id at once, when the
+                    // types agree; a listed company's ticker; a city's
+                    // country and population.
+                    if let Some((t, q)) = crate::gazetteer::known(&g.name)
+                        && t == g.entity_type
+                        && meta.get("wikidata").is_none()
+                    {
+                        meta["wikidata"] = json!(q);
+                    }
+                    if g.entity_type == entity_type::ORG
+                        && let Some((_, ticker)) = crate::gazetteer::company(&g.name)
+                    {
+                        meta["ticker"] = json!(ticker);
+                    }
+                    if g.entity_type == entity_type::LOCATION
+                        && let Some(p) = crate::gazetteer::place(&g.name)
+                        && meta.get("iso").is_none()
+                    {
+                        meta["country"] = json!(p.country);
+                        if p.population > 0 {
+                            meta["population"] = json!(p.population);
+                        }
+                        if !p.geonames.is_empty() {
+                            meta["geonames"] = json!(p.geonames);
+                        }
+                    }
                     if g.entity_type == entity_type::PERSON
                         && let Some(sx) = g.name.split(' ').next().and_then(crate::givennames::sex)
                     {
@@ -4253,7 +4279,8 @@ mod tests {
         assert_eq!(by("person:jane doe"), 1);
         assert_eq!(by("LOCATION:Jane Doe"), 0);
         assert_eq!(by("London"), 0);
-        // Seen again with more about it: aliases, title and meta are added,
+        // Seen again with more about it: aliases, title and meta are added
+        // (to the country and population the built-in lists gave it),
         // and aliases find it, compared by key.
         let mut p = e("LOCATION", "Paris", 2);
         p.aliases = vec!["Ville-Lumière".into(), "paris".into()];
@@ -4269,7 +4296,10 @@ mod tests {
         );
         assert_eq!(
             (city.title.as_str(), city.meta.as_str()),
-            ("Capital of France", r#"{"wikidata":"Q90"}"#)
+            (
+                "Capital of France",
+                r#"{"country":"FR","population":2138551,"geonames":"2988507","wikidata":"Q90"}"#
+            )
         );
         assert_eq!(by("ville lumière"), 1);
         assert_eq!(entity_json(city)["type"], "LOCATION");
