@@ -101,6 +101,17 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- The server's loops and thread pools are nodes of a second graph on the
+  same kernel, in groups: `discover/schedule`, `discover/probe` and
+  `discover/feeds` are sources on timers; `collect/crawl`,
+  `collect/probe` and `collect/feed` are their workers, their replicas
+  capped by the load governor and scaled by the supervisor;
+  `learn/tick` → `learn/rules` (which saves the edges);
+  `enrich/due` → `enrich/profile`; `maintain/tick` → `maintain/expire`,
+  and `maintain/stories`. The kernel gained sources (`Graph::source`,
+  `Graph::wake`), caps on replicas (`Graph::limit`) and a supervisor
+  any graph can start (`Graph::supervisor`).
+
 - The crawl graph is groups of small nodes, one function each:
   `collect/parse`; `extract/…`, one node per pipeline step with
   `extract/listing` before the body and `extract/finish`;

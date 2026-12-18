@@ -258,6 +258,9 @@ struct Stage<T> {
     batch: usize,
     /// Replicas wanted, and replicas running.
     target: AtomicUsize,
+    /// Most replicas now: `bounds.max`, or less while a limit holds (see
+    /// [`Graph::limit`]).
+    max: AtomicUsize,
     live: AtomicUsize,
     stats: Stats,
     /// The supervisor's last look: (time, arrived, done, busy_us), and
@@ -616,6 +619,8 @@ fn fastrand_f32() -> f32 {
 pub struct Graph<T> {
     stages: Mutex<Vec<Arc<Stage<T>>>>,
     weights: Arc<Weights>,
+    /// The sources' wake flags.
+    wakes: Mutex<HashMap<String, Arc<AtomicBool>>>,
     by_name: Mutex<HashMap<String, usize>>,
     stop: Arc<AtomicBool>,
 }
@@ -631,6 +636,7 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
         Graph {
             stages: Mutex::new(Vec::new()),
             weights: Arc::new(Weights::default()),
+            wakes: Mutex::new(HashMap::new()),
             by_name: Mutex::new(HashMap::new()),
             stop: Arc::new(AtomicBool::new(false)),
         }
@@ -662,6 +668,7 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
             bounds,
             batch: batch.max(1),
             target: AtomicUsize::new(bounds.min.max(1)),
+            max: AtomicUsize::new(bounds.max.max(1)),
             live: AtomicUsize::new(0),
             stats: Stats::default(),
             last: Mutex::new((Instant::now(), 0, 0, 0)),
@@ -758,6 +765,108 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
     /// calls), plus enough to clear any backlog within [`DRAIN`], moving at
     /// most halfway there per call, never fewer while a backlog waits,
     /// within the node's bounds and `budget` replicas in all.
+    /// Caps a node's replicas at `max` (within its bounds), as the load on
+    /// the machine allows: the supervisor scales it within the cap.
+    pub fn limit(&self, name: &str, max: usize) {
+        let s = self.stage(name);
+        let max = max.clamp(1, s.bounds.max.max(1));
+        s.max.store(max, Ordering::SeqCst);
+        if s.target.load(Ordering::SeqCst) > max {
+            s.target.store(max, Ordering::SeqCst);
+        }
+    }
+
+    /// Adds a source: a node fed by a timer, not by edges. Every `every()`
+    /// (read each time, so settings can change it), or at once after
+    /// [`Graph::wake`], `make()` gives items, sent on by the source's
+    /// edges; while its queue (`queue` items) is full, the timer waits.
+    pub fn source(
+        self: &Arc<Self>,
+        name: &str,
+        queue: usize,
+        every: impl Fn() -> Duration + Send + 'static,
+        make: impl Fn() -> Vec<T> + Send + 'static,
+    ) -> &Arc<Self> {
+        self.node(
+            name,
+            Bounds {
+                min: 1,
+                max: 1,
+                queue: queue.max(1),
+            },
+            |t: T, emit: &mut dyn FnMut(T)| emit(t),
+        );
+        let s = self.stage(name);
+        let wake = Arc::new(AtomicBool::new(false));
+        lock(&self.wakes).insert(name.to_string(), Arc::clone(&wake));
+        let stop = Arc::clone(&self.stop);
+        let tick = format!("flow.ticks{{source=\"{name}\"}}");
+        let started = std::thread::Builder::new()
+            .name(format!("tick-{name}"))
+            .spawn(move || {
+                loop {
+                    let due = Instant::now() + every();
+                    while Instant::now() < due && !wake.swap(false, Ordering::SeqCst) {
+                        if stop.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    crate::metrics::incr(&tick);
+                    for t in make() {
+                        if deliver(&s, t).is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        if let Err(e) = started {
+            log::warn!("flow: no timer for {name}: {e}");
+        }
+        self
+    }
+
+    /// Runs source `name` now rather than at its next tick.
+    pub fn wake(&self, name: &str) {
+        if let Some(w) = lock(&self.wakes).get(name) {
+            w.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Starts a supervisor thread for the graph: every `every`, `before`
+    /// (to set limits), then [`Graph::supervise`] within `budget()`,
+    /// [`Graph::compress`] and the metrics. It ends with the graph.
+    pub fn supervisor(
+        self: &Arc<Self>,
+        every: Duration,
+        budget: impl Fn() -> usize + Send + 'static,
+        before: impl Fn(&Graph<T>) + Send + 'static,
+    ) {
+        let w = Arc::downgrade(self);
+        let started = std::thread::Builder::new()
+            .name("flow-supervisor".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(every);
+                    let Some(g) = w.upgrade() else { break };
+                    if g.stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    before(&g);
+                    g.supervise(budget());
+                    g.compress();
+                    g.weights.export();
+                    g.export();
+                }
+            });
+        if let Err(e) = started {
+            log::warn!("no flow supervisor ({e}): nodes keep their first replicas");
+        }
+    }
+
     /// Fuses edges the graph has learned to pass nearly everything into
     /// quick nodes, and unfuses those that no longer do (see
     /// [`Weights::compress`]). Gives the fused edges' count.
@@ -817,7 +926,8 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
             work.push((backlog as f64 / DRAIN.as_secs_f64() + rate) * service);
             let cur = s.target.load(Ordering::SeqCst);
             let need = demand(rate, service, backlog);
-            let need = need.clamp(s.bounds.min.max(1), s.bounds.max.max(1));
+            let most = s.max.load(Ordering::SeqCst).max(1);
+            let need = need.clamp(s.bounds.min.max(1).min(most), most);
             let step = if need > cur {
                 cur + (need - cur).div_ceil(2)
             } else if backlog > cur {

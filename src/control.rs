@@ -1,0 +1,246 @@
+//! The server's control graph: what used to be its loops and thread pools,
+//! as nodes on the kernel ([`crate::flow`]), in groups:
+//!
+//! - `discover`: sources that find work on a timer: sites due for a crawl
+//!   (`discover/schedule`), sites to probe (`discover/probe`), feeds due
+//!   for a read (`discover/feeds`);
+//! - `collect`: the workers that do it: `collect/crawl` (each crawl
+//!   streams its pages through the crawl graph), `collect/probe`,
+//!   `collect/feed`;
+//! - `learn`: `learn/tick` and `learn/rules` (learn, compress, promote);
+//! - `enrich`: `enrich/due`, entities to look up, and `enrich/profile`;
+//! - `maintain`: `maintain/tick` with `maintain/expire` and
+//!   `maintain/stories`.
+//!
+//! Workers' replicas follow the load governor ([`crate::load`]) through
+//! [`Graph::limit`]; the supervisor scales them within it.
+
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use super::Daemon;
+use crate::flow::{Bounds, Graph, Traced};
+
+/// What flows in the control graph.
+#[derive(Clone, Debug)]
+pub(crate) enum Task {
+    Tick,
+    Crawl(String),
+    Probe,
+    Feed(Box<crate::db::Feed>),
+    Profile(Box<crate::db::Entity>),
+}
+
+impl Traced for Task {}
+
+/// How often the timers look for work.
+const SCHEDULE_EVERY: Duration = Duration::from_secs(1);
+const FEEDS_EVERY: Duration = Duration::from_secs(15);
+const LEARN_EVERY: Duration = Duration::from_secs(600);
+const MAINTAIN_EVERY: Duration = Duration::from_secs(600);
+/// A second between Wikidata lookups.
+const LOOKUP_GAP: Duration = Duration::from_secs(1);
+
+fn worker(max: usize) -> Bounds {
+    Bounds {
+        min: 1,
+        max: max.max(1),
+        queue: max.max(1) * 2,
+    }
+}
+
+/// Builds and starts the control graph of `d`.
+pub(crate) fn build(d: &Arc<Daemon>) -> Arc<Graph<Task>> {
+    let s = d.settings();
+    let workers = s.workers.max(1);
+    let fetchers = s.fetchers.max(1);
+    let most_workers = crate::load::most(workers);
+    let most_fetchers = crate::load::most(fetchers);
+    let g: Arc<Graph<Task>> = Arc::new(Graph::new());
+    let w = Arc::downgrade(d);
+    let with = |f: fn(&Daemon, Task, &mut dyn FnMut(Task))| {
+        let w: Weak<Daemon> = w.clone();
+        move |t: Task, emit: &mut dyn FnMut(Task)| {
+            if let Some(d) = w.upgrade() {
+                f(&d, t, emit);
+            }
+        }
+    };
+
+    // discover → collect
+    {
+        let w = w.clone();
+        g.source(
+            "discover/schedule",
+            most_workers * 2,
+            || SCHEDULE_EVERY,
+            move || {
+                w.upgrade()
+                    .map(|d| d.due_sites().into_iter().map(Task::Crawl).collect())
+                    .unwrap_or_default()
+            },
+        );
+    }
+    g.node(
+        "collect/crawl",
+        worker(most_workers),
+        with(|d, t, _| {
+            if let Task::Crawl(url) = t {
+                d.run_crawl(&url);
+            }
+        }),
+    );
+    g.edge("discover/schedule", "collect/crawl");
+    {
+        // As many probes waiting as there are fetchers: each takes the
+        // next site never crawled nor probed.
+        let w = w.clone();
+        g.source(
+            "discover/probe",
+            most_fetchers,
+            || Duration::from_millis(500),
+            move || {
+                let more = w.upgrade().is_some_and(|d| d.probes_wanted());
+                if more {
+                    vec![Task::Probe; most_fetchers]
+                } else {
+                    Vec::new()
+                }
+            },
+        );
+    }
+    g.node(
+        "collect/probe",
+        worker(most_fetchers),
+        with(|d, _, _| {
+            d.probe_next();
+        }),
+    );
+    g.edge("discover/probe", "collect/probe");
+    {
+        let w = w.clone();
+        g.source(
+            "discover/feeds",
+            most_workers * 4,
+            || FEEDS_EVERY,
+            move || {
+                w.upgrade()
+                    .map(|d| {
+                        d.feeds_due()
+                            .into_iter()
+                            .map(|f| Task::Feed(Box::new(f)))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            },
+        );
+    }
+    g.node(
+        "collect/feed",
+        worker(most_workers),
+        with(|d, t, _| {
+            if let Task::Feed(f) = t {
+                d.read_feed(*f);
+            }
+        }),
+    );
+    g.edge("discover/feeds", "collect/feed");
+
+    // learn
+    g.source("learn/tick", 1, || LEARN_EVERY, || vec![Task::Tick]);
+    g.node(
+        "learn/rules",
+        worker(1),
+        with(|d, _, _| {
+            if let Err(e) = d.learn_rules() {
+                log::warn!("cannot learn rules: {e}");
+            }
+            d.save_edges();
+        }),
+    );
+    g.edge("learn/tick", "learn/rules");
+
+    // enrich
+    {
+        let w = w.clone();
+        g.source(
+            "enrich/due",
+            1024,
+            || LEARN_EVERY,
+            move || {
+                w.upgrade()
+                    .map(|d| {
+                        d.profiles_due()
+                            .into_iter()
+                            .map(|e| Task::Profile(Box::new(e)))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            },
+        );
+    }
+    let wikidata: Arc<Mutex<Option<crate::profiles::Wikidata>>> = Arc::new(Mutex::new(None));
+    {
+        let w = w.clone();
+        g.node(
+            "enrich/profile",
+            worker(1),
+            move |t: Task, _: &mut dyn FnMut(Task)| {
+                let (Some(d), Task::Profile(e)) = (w.upgrade(), t) else {
+                    return;
+                };
+                let mut client = wikidata.lock().unwrap_or_else(|e| e.into_inner());
+                if client.is_none() {
+                    match crate::profiles::Wikidata::new(crate::profiles::API) {
+                        Ok(c) => *client = Some(c),
+                        Err(err) => {
+                            log::warn!("no Wikidata client: {err}");
+                            return;
+                        }
+                    }
+                }
+                if let Some(c) = client.as_ref() {
+                    d.profile_one(c, &e);
+                }
+                std::thread::sleep(LOOKUP_GAP);
+            },
+        );
+    }
+    g.edge("enrich/due", "enrich/profile");
+
+    // maintain
+    g.source("maintain/tick", 1, || MAINTAIN_EVERY, || vec![Task::Tick]);
+    g.node(
+        "maintain/expire",
+        worker(1),
+        with(|d, _, _| d.expire_once()),
+    );
+    g.edge("maintain/tick", "maintain/expire");
+    if let Some((_, every)) = s.stories.clone() {
+        g.source(
+            "maintain/stories_tick",
+            1,
+            move || every,
+            || vec![Task::Tick],
+        );
+        g.node(
+            "maintain/stories",
+            worker(1),
+            with(|d, _, _| d.stories_once()),
+        );
+        g.edge("maintain/stories_tick", "maintain/stories");
+    }
+
+    // Workers within the load governor's share.
+    let budget = most_workers * 2 + most_fetchers + 8;
+    g.supervisor(
+        Duration::from_secs(1),
+        move || budget,
+        move |g| {
+            g.limit("collect/crawl", crate::load::net_slots(workers));
+            g.limit("collect/feed", crate::load::net_slots(workers));
+            g.limit("collect/probe", crate::load::net_slots(fetchers));
+        },
+    );
+    g
+}

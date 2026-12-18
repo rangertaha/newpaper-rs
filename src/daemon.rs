@@ -30,6 +30,8 @@ use std::time::Duration;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
+#[path = "control.rs"]
+mod control;
 #[path = "crawl_flow.rs"]
 mod crawl_flow;
 
@@ -716,7 +718,8 @@ pub struct Daemon {
     state: Mutex<State>,
     /// Wakes the scheduler when the schedule changes.
     changed: Condvar,
-    jobs: Mutex<Option<mpsc::Sender<String>>>,
+    /// The control graph: discovery, workers, learning, upkeep.
+    control: std::sync::OnceLock<Arc<crate::flow::Graph<control::Task>>>,
     started: i64,
     running: AtomicBool,
     /// Keeps labelled pages and retrains the body model from them.
@@ -784,7 +787,7 @@ impl Daemon {
                 stop: false,
             }),
             changed: Condvar::new(),
-            jobs: Mutex::new(None),
+            control: std::sync::OnceLock::new(),
             started: now(),
             running: AtomicBool::new(false),
         });
@@ -954,149 +957,50 @@ impl Daemon {
         crate::load::report("feeds", self.settings().workers.max(1));
         crate::load::report("per_host", self.config().max_per_site);
         crate::frontier::install(self.settings().fetchers);
-        let (tx, rx) = mpsc::channel::<String>();
-        *lock(&self.jobs) = Some(tx);
-        let rx = Arc::new(Mutex::new(rx));
-        let workers = self.settings().workers.max(1);
-        // Enough threads for the load share's growth; those past the share
-        // wait.
-        for i in 0..crate::load::most(workers) {
-            let d = Arc::clone(self);
-            let rx = Arc::clone(&rx);
-            std::thread::Builder::new()
-                .name(format!("crawl-{i}"))
-                .spawn(move || {
-                    loop {
-                        crate::load::net_gate(i, workers);
-                        let job = lock(&rx).recv();
-                        match job {
-                            Ok(url) => d.run_crawl(&url),
-                            Err(_) => break,
-                        }
-                    }
-                })
-                .expect("crawl thread");
-        }
-        // Probes: a homepage fetch for each site never crawled, as many at
-        // once as the fetchers' share.
-        let fetchers = self.settings().fetchers.max(1);
-        for i in 0..crate::load::most(fetchers) {
-            let d = Arc::clone(self);
-            std::thread::Builder::new()
-                .name(format!("probe-{i}"))
-                .spawn(move || {
-                    loop {
-                        crate::load::net_gate(i, fetchers);
-                        if !d.probe_next() {
-                            std::thread::sleep(Duration::from_secs(5));
-                        }
-                    }
-                })
-                .expect("probe thread");
-        }
-        let d = Arc::clone(self);
-        std::thread::Builder::new()
-            .name("scheduler".into())
-            .spawn(move || d.schedule_loop())
-            .expect("scheduler thread");
-        let d = Arc::clone(self);
-        std::thread::Builder::new()
-            .name("expiry".into())
-            .spawn(move || d.expiry_loop())
-            .expect("expiry thread");
-        let d = Arc::clone(self);
-        std::thread::Builder::new()
-            .name("profiles".into())
-            .spawn(move || d.profiles_loop())
-            .expect("profiles thread");
-        let d = Arc::clone(self);
-        std::thread::Builder::new()
-            .name("rules".into())
-            .spawn(move || d.rules_loop())
-            .expect("rules thread");
-        let d = Arc::clone(self);
-        std::thread::Builder::new()
-            .name("feeds".into())
-            .spawn(move || d.feed_loop())
-            .expect("feed thread");
-        if self.settings().stories.is_some() {
-            let d = Arc::clone(self);
-            std::thread::Builder::new()
-                .name("stories".into())
-                .spawn(move || d.stories_loop())
-                .expect("stories thread");
-        }
+        // Everything else runs as nodes of the control graph.
+        let _ = self.control.set(control::build(self));
     }
 
-    /// Learns rules from the site profiles every 10 minutes: stores each
-    /// site's, promotes those shared by a platform's sites, and gives the
-    /// result back to extraction.
-    fn rules_loop(&self) {
-        loop {
-            if let Err(e) = self.learn_rules() {
-                log::warn!("cannot learn rules: {e}");
-            }
-            let st = lock(&self.state);
-            if st.stop {
-                return;
-            }
-            let _ = self.changed.wait_timeout(st, Duration::from_secs(600));
-            if lock(&self.state).stop {
-                return;
-            }
-        }
+    /// Whether some site waits for its first probe.
+    pub(crate) fn probes_wanted(&self) -> bool {
+        let st = lock(&self.state);
+        !st.stop
+            && !st.paused
+            && st
+                .sources
+                .values()
+                .any(|s| !s.paused && !s.probing && s.crawls == 0 && s.probed == 0)
     }
 
-    /// Looks entities up on Wikidata for their profiles, every 10 minutes
-    /// a sixth of the hourly number, a second apart: the most named
-    /// first, from 3 articles on.
-    fn profiles_loop(&self) {
-        let mut wikidata: Option<crate::profiles::Wikidata> = None;
-        loop {
-            let per_hour = self.settings().profile_lookups;
-            if per_hour > 0 {
-                if wikidata.is_none() {
-                    match crate::profiles::Wikidata::new(crate::profiles::API) {
-                        Ok(w) => wikidata = Some(w),
-                        Err(e) => log::warn!("no Wikidata client: {e}"),
-                    }
-                }
-                if let Some(w) = &wikidata {
-                    let todo = self
-                        .store
-                        .entities_without_profile(3, per_hour.div_ceil(6) as u64)
-                        .unwrap_or_default();
-                    for e in todo {
-                        if lock(&self.state).stop {
-                            return;
-                        }
-                        let found = match w.lookup(&e.entity_type, &e.name) {
-                            Ok(f) => f,
-                            Err(err) => {
-                                // Down or refusing: try again next round.
-                                log::debug!("Wikidata lookup of {}: {err}", e.name);
-                                metrics::incr("profiles.errors");
-                                break;
-                            }
-                        };
-                        match self.store.set_profile(e.id, found.as_ref()) {
-                            Ok(true) => metrics::incr("profiles.stored"),
-                            Ok(false) => {}
-                            Err(err) => log::warn!("cannot store the profile of {}: {err}", e.name),
-                        }
-                        std::thread::sleep(Duration::from_secs(1));
-                    }
-                }
-            }
-            let st = lock(&self.state);
-            if st.stop {
-                return;
-            }
-            let _ = self.changed.wait_timeout(st, Duration::from_secs(600));
-            if lock(&self.state).stop {
-                return;
-            }
+    /// Entities to look up on Wikidata this round: a sixth of the hourly
+    /// number, the most named first, from 3 articles on.
+    pub(crate) fn profiles_due(&self) -> Vec<crate::db::Entity> {
+        let per_hour = self.settings().profile_lookups;
+        if per_hour == 0 {
+            return Vec::new();
         }
+        self.store
+            .entities_without_profile(3, per_hour.div_ceil(6) as u64)
+            .unwrap_or_default()
+    }
+
+    /// Looks one entity up and stores its profile; false if Wikidata is
+    /// down or refusing (the rest wait for the next round).
+    pub(crate) fn profile_one(&self, w: &crate::profiles::Wikidata, e: &crate::db::Entity) -> bool {
+        let found = match w.lookup(&e.entity_type, &e.name) {
+            Ok(f) => f,
+            Err(err) => {
+                log::debug!("Wikidata lookup of {}: {err}", e.name);
+                metrics::incr("profiles.errors");
+                return false;
+            }
+        };
+        match self.store.set_profile(e.id, found.as_ref()) {
+            Ok(true) => metrics::incr("profiles.stored"),
+            Ok(false) => {}
+            Err(err) => log::warn!("cannot store the profile of {}: {err}", e.name),
+        }
+        true
     }
 
     /// One round of [`Daemon::rules_loop`].
@@ -1138,161 +1042,87 @@ impl Daemon {
         Ok(n)
     }
 
-    /// Deletes articles older than their time to live, every 10 minutes, a
-    /// batch at a time so the database is never held long.
-    fn expiry_loop(&self) {
-        loop {
-            if lock(&self.state).stop {
-                return;
-            }
-            // Read each time: a client may change it.
-            let Some(ttl) = self.settings().article_ttl else {
-                let st = lock(&self.state);
-                let _ = self.changed.wait_timeout(st, Duration::from_secs(600));
-                continue;
-            };
-            let before = Utc::now() - chrono::Duration::from_std(ttl).unwrap_or_default();
-            let mut gone = 0;
-            loop {
-                match self.store.expire_articles(before, 500) {
-                    Ok(0) => break,
-                    Ok(n) => gone += n,
-                    Err(e) => {
-                        log::warn!("cannot expire articles: {e}");
-                        break;
-                    }
-                }
-                if lock(&self.state).stop {
-                    return;
-                }
-            }
-            if gone > 0 {
-                metrics::add("daemon.articles_expired", gone);
-                log::info!("{gone} articles past their time to live deleted");
-            }
-            let st = lock(&self.state);
-            if st.stop {
-                return;
-            }
-            let _ = self.changed.wait_timeout(st, Duration::from_secs(600));
-        }
-    }
-
-    /// Writes stories every interval: the first run after one interval, so
-    /// a starting service crawls first.
-    fn stories_loop(&self) {
-        let Some((opts, every)) = self.settings().stories.clone() else {
+    /// Deletes the articles past their time to live, if one is set.
+    pub(crate) fn expire_once(&self) {
+        // Read each time: a client may change it.
+        let Some(ttl) = self.settings().article_ttl else {
             return;
         };
+        let before = Utc::now() - chrono::Duration::from_std(ttl).unwrap_or_default();
+        let mut gone = 0;
         loop {
-            {
-                // `changed` is notified after every crawl, so wait out the
-                // whole interval, not just until the next notification.
-                let due = std::time::Instant::now() + every;
-                let mut st = lock(&self.state);
-                loop {
-                    if st.stop {
-                        return;
-                    }
-                    let left = due.saturating_duration_since(std::time::Instant::now());
-                    if left.is_zero() {
-                        break;
-                    }
-                    st = self.changed.wait_timeout(st, left).unwrap().0;
-                }
-                if st.paused {
-                    continue;
-                }
-            }
-            let _t = metrics::Timer::new("daemon.stories");
-            // Stories are matched against what is watched now.
-            let mut opts = opts.clone();
-            opts.watch = (*self.watch()).clone();
-            match crate::stories::run(self.store.as_ref(), &opts) {
-                Ok(r) => {
-                    metrics::add("daemon.stories_written", r.written.len() as u64);
-                    for m in &r.matched {
-                        if let Some(n) = self
-                            .settings()
-                            .notify
-                            .story_notice(&m.title, &m.rules, &m.urls)
-                        {
-                            metrics::incr("daemon.notifications");
-                            self.settings().notify.send(&n);
-                        }
-                    }
-                    log::info!(
-                        "stories: {} articles embedded, {} tagged, {} groups, {} written",
-                        r.embedded,
-                        r.tagged,
-                        r.groups,
-                        r.written.len()
-                    );
-                }
+            match self.store.expire_articles(before, 500) {
+                Ok(0) => break,
+                Ok(n) => gone += n,
                 Err(e) => {
-                    metrics::incr("daemon.stories_errors");
-                    log::warn!("stories: {e}");
+                    log::warn!("cannot expire articles: {e}");
+                    break;
                 }
-            }
-        }
-    }
-
-    /// Reads the feeds as they fall due, each on its own schedule.
-    fn feed_loop(&self) {
-        loop {
-            let paused = {
-                let st = lock(&self.state);
-                if st.stop {
-                    return;
-                }
-                st.paused
-            };
-            let due = if paused {
-                Vec::new()
-            } else {
-                self.store
-                    .due_feeds(now(), FEEDS_PER_ROUND)
-                    .unwrap_or_else(|e| {
-                        log::error!("cannot list the feeds due: {e}");
-                        Vec::new()
-                    })
-            };
-            if due.is_empty() {
-                let st = lock(&self.state);
-                if st.stop {
-                    return;
-                }
-                let _ = self.changed.wait_timeout(st, Duration::from_secs(15));
-                continue;
-            }
-            // Feeds of different sites are read at once, as many as the
-            // workers; each site's own requests stay within its slots.
-            // As many as the load share allows; none while paused.
-            let n = crate::load::net_slots(self.settings().workers.max(1));
-            if n == 0 {
-                std::thread::sleep(Duration::from_secs(2));
-                continue;
-            }
-            if due.len() > n {
-                crate::load::waiting();
-            }
-            let pool = rayon::ThreadPoolBuilder::new().num_threads(n).build();
-            let read = |f: crate::db::Feed| {
-                if !lock(&self.state).stop {
-                    self.read_feed(f);
-                }
-            };
-            match pool {
-                Ok(pool) => pool.install(|| {
-                    use rayon::prelude::*;
-                    due.into_par_iter().for_each(read);
-                }),
-                Err(_) => due.into_iter().for_each(read),
             }
             if lock(&self.state).stop {
                 return;
             }
         }
+        if gone > 0 {
+            metrics::add("daemon.articles_expired", gone);
+            log::info!("{gone} articles past their time to live deleted");
+        }
+    }
+
+    /// Writes stories once, if stories are on and the server not paused.
+    pub(crate) fn stories_once(&self) {
+        let Some((opts, _)) = self.settings().stories.clone() else {
+            return;
+        };
+        if lock(&self.state).paused {
+            return;
+        }
+        let _t = metrics::Timer::new("daemon.stories");
+        // Stories are matched against what is watched now.
+        let mut opts = opts.clone();
+        opts.watch = (*self.watch()).clone();
+        match crate::stories::run(self.store.as_ref(), &opts) {
+            Ok(r) => {
+                metrics::add("daemon.stories_written", r.written.len() as u64);
+                for m in &r.matched {
+                    if let Some(n) = self
+                        .settings()
+                        .notify
+                        .story_notice(&m.title, &m.rules, &m.urls)
+                    {
+                        metrics::incr("daemon.notifications");
+                        self.settings().notify.send(&n);
+                    }
+                }
+                log::info!(
+                    "stories: {} articles embedded, {} tagged, {} groups, {} written",
+                    r.embedded,
+                    r.tagged,
+                    r.groups,
+                    r.written.len()
+                );
+            }
+            Err(e) => {
+                metrics::incr("daemon.stories_errors");
+                log::warn!("stories: {e}");
+            }
+        }
+    }
+
+    /// The feeds due for a read, none while paused or stopping.
+    pub(crate) fn feeds_due(&self) -> Vec<crate::db::Feed> {
+        {
+            let st = lock(&self.state);
+            if st.stop || st.paused {
+                return Vec::new();
+            }
+        }
+        self.store
+            .due_feeds(now(), FEEDS_PER_ROUND)
+            .unwrap_or_else(|e| {
+                log::error!("cannot list the feeds due: {e}");
+                Vec::new()
+            })
     }
 
     /// Keeps the feeds a crawl found: those the site links to and its news
@@ -1638,64 +1468,49 @@ impl Daemon {
         st.stop = true;
         self.save_state(&st);
         self.changed.notify_all();
-        lock(&self.jobs).take();
+        if let Some(g) = self.control.get() {
+            g.stop();
+        }
     }
 
-    fn schedule_loop(&self) {
+    /// The sites due for a crawl, the best first, each marked as crawling:
+    /// what `discover/schedule` sends to `collect/crawl`.
+    pub(crate) fn due_sites(&self) -> Vec<String> {
         let mut st = lock(&self.state);
-        loop {
-            if st.stop {
-                return;
-            }
-            let t = now();
-            let mut due = Vec::new();
-            let mut next = t + 60;
-            if !st.paused {
-                for s in st.sources.values_mut() {
-                    // A site never crawled waits for its probe.
-                    if s.paused || s.crawling || (s.crawls == 0 && s.probed == 0) {
-                        continue;
-                    }
-                    if s.next_crawl <= t {
-                        s.crawling = true;
-                        due.push(s.url.clone());
-                    } else {
-                        next = next.min(s.next_crawl);
-                    }
-                }
-            }
-            // The best-ranked sites first (by score, in coarse steps), then
-            // the least recently crawled; among those never crawled, an
-            // order that differs from one start to the next, so no site is
-            // always last.
-            let scores = self.scores();
-            due.sort_by_key(|u| {
-                let s = &st.sources[u];
-                let score = scores.get(&site_of(u)).copied().unwrap_or(0.0);
-                (
-                    std::cmp::Reverse((score.ln_1p() * 4.0) as i64),
-                    s.last_crawl,
-                    std::cmp::Reverse((s.probe_score * 10.0) as i64),
-                    rotation(u),
-                )
-            });
-            if due.len() > self.settings().workers {
-                crate::load::waiting();
-            }
-            if !due.is_empty()
-                && let Some(tx) = lock(&self.jobs).as_ref()
-            {
-                for u in due {
-                    let _ = tx.send(u);
-                }
-            }
-            let wait = Duration::from_secs((next - t).clamp(1, 60) as u64);
-            st = self
-                .changed
-                .wait_timeout(st, wait)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+        if st.stop || st.paused {
+            return Vec::new();
         }
+        let t = now();
+        let mut due = Vec::new();
+        for s in st.sources.values_mut() {
+            // A site never crawled waits for its probe.
+            if s.paused || s.crawling || (s.crawls == 0 && s.probed == 0) {
+                continue;
+            }
+            if s.next_crawl <= t {
+                s.crawling = true;
+                due.push(s.url.clone());
+            }
+        }
+        // The best-ranked sites first (by score, in coarse steps), then
+        // the least recently crawled; among those never crawled, an order
+        // that differs from one start to the next, so no site is always
+        // last.
+        let scores = self.scores();
+        due.sort_by_key(|u| {
+            let s = &st.sources[u];
+            let score = scores.get(&site_of(u)).copied().unwrap_or(0.0);
+            (
+                std::cmp::Reverse((score.ln_1p() * 4.0) as i64),
+                s.last_crawl,
+                std::cmp::Reverse((s.probe_score * 10.0) as i64),
+                rotation(u),
+            )
+        });
+        if due.len() > self.settings().workers {
+            crate::load::waiting();
+        }
+        due
     }
 
     /// Probes the next site never crawled nor probed: one fetch of its
