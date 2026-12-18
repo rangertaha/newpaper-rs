@@ -221,6 +221,14 @@ fn prune(inner: &mut Inner) {
     uses.sort_unstable();
     let cut = uses[uses.len() / 2];
     inner.exact.retain(|_, l| l.uses > cut);
+    // The forms of entities no entry names any more go with them.
+    let named: HashSet<i64> = inner
+        .exact
+        .values()
+        .map(|l| l.id)
+        .chain(inner.senses.values().flat_map(|s| s.keys().copied()))
+        .collect();
+    inner.forms.retain(|id, _| named.contains(id));
     metrics::incr("linkcache.pruned");
 }
 

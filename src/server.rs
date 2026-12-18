@@ -117,12 +117,19 @@ fn limit_malloc_arenas() {
     }
 }
 
+/// The service's log filter when RUST_LOG is not set.
+const QUIET_LOG: &str = "info,html5ever=error,sqlx::pool::acquire=error";
+
 pub fn main_from<I, T>(args: I)
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+    // Without RUST_LOG: html5ever's notes on odd markup, and sqlx's note
+    // on every wait for the one connection (20,000 an hour under load),
+    // only when they are errors. The waits show in the store and enrich
+    // timers on /metrics.
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(QUIET_LOG))
         .try_init();
     limit_malloc_arenas();
     if let Err(e) = run(crate::help::parse::<Args, _, _>(args)) {

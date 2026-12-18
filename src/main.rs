@@ -800,7 +800,8 @@ fn main() {
         1 => "info",
         _ => "debug",
     };
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(level)).init();
+    let filter = format!("{level},html5ever=error,sqlx::pool::acquire=error");
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(filter)).init();
     if let Err(e) = run(cli) {
         eprintln!("rnews: {e}");
         std::process::exit(1);

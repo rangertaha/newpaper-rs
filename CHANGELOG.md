@@ -13,6 +13,24 @@ All notable changes to this project are kept here. The format follows
   tarball's installer, a command table, the file locations, the competition.
 
 ### Fixed
+- Reads beside the writer: the reads every crawl makes (known links, an
+  article by URL, a site's feeds) go to four read-only connections, so
+  they no longer wait behind the writer's batches. While entities were
+  written on a copy: 89 ms a read at the median before, 14 ms after
+  (slowest 1,166 ms before, 51 ms after).
+- The service log no longer repeats sqlx's note on each wait for the
+  connection (20,561 in round 38) or html5ever's notes on odd markup.
+- Review of the entity fixes: a surname two people share is decided by
+  the article, never linked to a place or organisation of the same name;
+  a name joined to another type's entity no longer gives it the forms
+  derived for its own type; names are compared by their match keys, so
+  accented ones join too; one-word people are judged by their cleaned
+  name; a mononym no list knows ("Lula") is kept; a lone given name or
+  common word ("Taylor", "King") is not joined to the one full name it
+  ends; entities an agent checked are never joined or retyped; two
+  unsettled names are no longer joined at random; the link cache drops
+  the forms of entities it no longer names, and starts without forms so
+  an entity's first article stores them.
 - Entity writing, the database's busiest work: the link cache starts with
   the entities seen in 2 or more articles, each the meaning of its name
   in any scope, and a name used twice for one entity counts so too.

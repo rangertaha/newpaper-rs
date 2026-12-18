@@ -905,6 +905,7 @@ async fn resolve_group(
         return Ok(Resolved {
             id: None,
             by_context: false,
+            other_type: false,
         });
     }
     let ids: Vec<i64> = weight.keys().copied().collect();
@@ -921,7 +922,7 @@ async fn resolve_group(
     for e in found {
         if !resolve::compatible(&g.entity_type, &e.entity_type) {
             if wikidata.is_none()
-                && e.key == g.key
+                && crate::resolve::match_key(&e.entity_type, &e.name) == g.key
                 && e.articles >= resolve::SETTLED
                 && settled.is_none_or(|(_, n)| e.articles > n)
             {
@@ -946,14 +947,18 @@ async fn resolve_group(
         });
     }
     let ruled = resolve::by_rules(g, wikidata, &cands);
+    // Only when no entity of a compatible type has the name at all: a
+    // lone "Jordan" two people share is for scoring to decide, not the
+    // country.
     if ruled.is_none()
+        && cands.is_empty()
         && let Some((id, _)) = settled
-        && !cands.iter().any(|c| c.key == g.key)
     {
         crate::metrics::incr("resolve.other_type");
         return Ok(Resolved {
             id: Some(id),
             by_context: false,
+            other_type: true,
         });
     }
     if let Some(id) = ruled {
@@ -965,6 +970,7 @@ async fn resolve_group(
         return Ok(Resolved {
             id: Some(id),
             by_context: !(same_name || wikidata.is_some()),
+            other_type: false,
         });
     }
     // Only scoring reads the context.
@@ -1029,6 +1035,7 @@ async fn resolve_group(
     Ok(Resolved {
         id: resolve::decide(g, wikidata, &cands),
         by_context: true,
+        other_type: false,
     })
 }
 
@@ -1049,6 +1056,9 @@ struct PreparedEntities<'a> {
 struct Resolved {
     id: Option<i64>,
     by_context: bool,
+    /// Linked to the same name stored under another type: the group's
+    /// forms, derived for its own type, are not the entity's.
+    other_type: bool,
 }
 
 /// Stores a group's forms for an entity: new ones at their weight, and
@@ -1702,9 +1712,17 @@ pub fn submit(store: &dyn Store, config: &crate::Config, fb: &Feedback) -> Resul
     })
 }
 
+/// Read-only connections a database file is opened with.
+const READERS: u32 = 4;
+
 /// [`Store`] in a SQLite file.
 pub struct SqliteStore {
     db: DatabaseConnection,
+    /// Read-only connections for the reads every crawl makes (known links,
+    /// an article by URL, a site's feeds): WAL lets them read while the
+    /// one writer holds `db` for a batch, where they used to wait seconds
+    /// behind it. The same connection as `db` for a database in memory.
+    reader: DatabaseConnection,
     rt: tokio::runtime::Runtime,
     /// Which entity a name means, known without reading the database.
     links: crate::linkcache::LinkCache,
@@ -1735,6 +1753,32 @@ fn kind_name(k: PageKind) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default()
+}
+
+/// Whether a one-word PERSON name (a key), with `named` stored people
+/// having it as their last word, may stand for a person of its own: a
+/// name the lists give as a person ("Beyoncé"), the one stored person's
+/// surname ("Trump"), or a word that is not common ("Lula",
+/// "Kowalski"). Common words ("Store", "Report") are not, nor surnames of
+/// several people ("Garcia"): they would sit beside the full names as
+/// split people nobody can tell apart.
+fn lone_person_ok(key: &str, named: u32) -> bool {
+    if key.chars().count() < 3 {
+        return false;
+    }
+    if let Some((t, _)) = crate::gazetteer::known(key) {
+        return t == entity_type::PERSON;
+    }
+    match named {
+        0 => !common_word(key),
+        1 => true,
+        _ => false,
+    }
+}
+
+/// A word among the [`COMMON_WORD`] most common.
+fn common_word(key: &str) -> bool {
+    crate::gazetteer::common_rank(key).is_some_and(|r| r <= COMMON_WORD)
 }
 
 /// The rank in the common-word list above which a word may be a lone
@@ -1776,24 +1820,10 @@ impl SqliteStore {
             .unwrap_or(0))
     }
 
-    /// Whether a one-word PERSON name with no full name beside it is worth
-    /// storing: a name the lists give as a person ("Beyoncé"), or a given
-    /// name or surname that at most one stored person has ("Trump").
-    /// Words ("Contributor", "Mansion") and surnames of several people
-    /// ("Garcia") are not: they would sit beside the full names as split
-    /// people nobody can tell apart.
+    /// Whether a one-word PERSON name with no full name beside it may be
+    /// stored as a new person: see [`lone_person_ok`].
     fn lone_person(&self, key: &str) -> Result<bool> {
-        if key.chars().count() < 3 {
-            return Ok(false);
-        }
-        if let Some((t, _)) = crate::gazetteer::known(key) {
-            return Ok(t == entity_type::PERSON);
-        }
-        let named = self.people_named(key)?;
-        Ok(named == 1
-            || (named == 0
-                && (crate::givennames::is_given(key) || crate::givennames::is_surname(key))
-                && crate::gazetteer::common_rank(key).is_none_or(|r| r > COMMON_WORD)))
+        Ok(lone_person_ok(key, self.people_named(key)?))
     }
 
     /// Counts a person just stored under its surname.
@@ -1920,13 +1950,21 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Opens (and creates when missing) the database file.
+    /// Opens (and creates when missing) the database file, with
+    /// four read-only connections beside the writer.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
-        Self::connect(&format!("sqlite://{}?mode=rwc", path.display()))
+        let mut s = Self::connect(&format!("sqlite://{}?mode=rwc", path.display()))?;
+        let url = format!("sqlite://{}?mode=ro", path.display());
+        s.reader = s.rt.block_on(async {
+            let mut opts = sea_orm::ConnectOptions::new(url);
+            opts.max_connections(READERS).sqlx_logging(false);
+            Database::connect(opts).await
+        })?;
+        Ok(s)
     }
 
     /// A database in memory, for tests.
@@ -2002,6 +2040,7 @@ impl SqliteStore {
             Ok::<_, sea_orm::DbErr>(db)
         })?;
         Ok(SqliteStore {
+            reader: db.clone(),
             db,
             rt,
             links: crate::linkcache::LinkCache::new(),
@@ -2441,19 +2480,19 @@ impl SqliteStore {
         // One-word people that may link to a stored person but are not
         // stored as new ones.
         let mut no_new: std::collections::HashSet<String> = Default::default();
+        // Keyed by the cleaned names, as the groups are ("But Garcia" is
+        // the lone "Garcia").
         let here: std::collections::HashSet<String> = entities
             .iter()
-            .filter(|e| e.name.trim().contains(char::is_whitespace))
-            .filter_map(|e| entity_key(&e.name).rsplit(' ').next().map(str::to_string))
+            .filter_map(|e| {
+                let t = entity_type::parse(&e.entity_type).unwrap_or(entity_type::MISC);
+                clean_entity_name(t, &e.name)
+            })
+            .filter(|n| n.contains(char::is_whitespace))
+            .filter_map(|n| entity_key(&n).rsplit(' ').next().map(str::to_string))
             .collect();
         for e in entities {
             let mut t = entity_type::parse(&e.entity_type).unwrap_or(entity_type::MISC);
-            if t == entity_type::PERSON && !e.name.trim().contains(char::is_whitespace) {
-                let key = entity_key(&e.name);
-                if !here.contains(&key) && !self.lone_person(&key)? {
-                    no_new.insert(key);
-                }
-            }
             // A lone word cleaning would drop ("Trump") is the person when
             // exactly one stored person has it for a surname.
             if t == entity_type::MISC && !e.name.trim().contains(char::is_whitespace) {
@@ -2463,6 +2502,12 @@ impl SqliteStore {
                 }
             }
             if let Some(name) = clean_entity_name(t, &e.name) {
+                if t == entity_type::PERSON && !name.contains(char::is_whitespace) {
+                    let key = entity_key(&name);
+                    if !here.contains(&key) && !self.lone_person(&key)? {
+                        no_new.insert(key);
+                    }
+                }
                 named.push((t.to_string(), name));
                 given.push(e);
             }
@@ -2556,16 +2601,16 @@ impl SqliteStore {
             } else {
                 links_cache.get(&g.entity_type, &key, &scope, &forms)
             };
-            let (found, cacheable) = match cached {
-                crate::linkcache::Lookup::Hit { id, .. } => (Some(id), true),
+            let (found, cacheable, other_type) = match cached {
+                crate::linkcache::Lookup::Hit { id, .. } => (Some(id), true, false),
                 crate::linkcache::Lookup::Recheck(id) => {
                     let r = resolve_group(db, g, wikidata.as_deref(), &topics, &resolved).await?;
                     links_cache.rechecked(id, r.id.unwrap_or(-1));
-                    (r.id, !r.by_context)
+                    (r.id, !r.by_context, r.other_type)
                 }
                 crate::linkcache::Lookup::Miss => {
                     let r = resolve_group(db, g, wikidata.as_deref(), &topics, &resolved).await?;
-                    (r.id, !r.by_context)
+                    (r.id, !r.by_context, r.other_type)
                 }
             };
             // Nothing new to add to an entity the cache knows with these
@@ -2600,7 +2645,7 @@ impl SqliteStore {
                 }
                 continue;
             }
-            // A lone word nobody stored ("Contributor"), or a surname of
+            // A common word ("Store"), or a surname of
             // several people the context could not choose between: not a
             // new person beside the full names.
             if found.is_none()
@@ -2722,7 +2767,9 @@ impl SqliteStore {
                     new
                 }
             };
-            add_forms(db, id, g).await?;
+            if !other_type {
+                add_forms(db, id, g).await?;
+            }
             if cacheable && wikidata.is_none() {
                 // Into the cache once the transaction commits: a new id
                 // rolled back must not be linked from it.
@@ -2819,13 +2866,16 @@ impl SqliteStore {
         let rows = self.block(
             self.db.query_all_raw(Statement::from_string(
                 DbBackend::Sqlite,
-                "SELECT id, key, type, articles FROM entities WHERE key IN \
-             (SELECT key FROM entities GROUP BY key HAVING count(DISTINCT type) > 1)"
+                "SELECT id, key, type, articles, meta LIKE '%\"checked\"%' FROM entities \
+             WHERE key IN (SELECT key FROM entities GROUP BY key \
+             HAVING count(DISTINCT type) > 1)"
                     .to_string(),
             )),
         )?;
-        let mut by_key: std::collections::BTreeMap<String, Vec<(i64, String, f64, i64)>> =
-            Default::default();
+        // Id, type, score, articles, and whether an agent or a person has
+        // checked it (update_entity): a checked one is never joined away.
+        type Row = (i64, String, f64, i64, bool);
+        let mut by_key: std::collections::BTreeMap<String, Vec<Row>> = Default::default();
         for r in rows {
             let (Ok(id), Ok(key), Ok(t), Ok(n)) = (
                 r.try_get_by_index::<i64>(0),
@@ -2840,15 +2890,24 @@ impl SqliteStore {
             } else {
                 n as f64
             };
-            by_key.entry(key).or_default().push((id, t, score, n));
+            let checked = r.try_get_by_index::<bool>(4).unwrap_or(false);
+            by_key
+                .entry(key)
+                .or_default()
+                .push((id, t, score, n, checked));
         }
         let mut plan: Vec<(i64, i64, String)> = Vec::new();
         for (_, mut v) in by_key {
             v.sort_by(|a, b| b.2.total_cmp(&a.2));
-            let (w, wt, ws, _) = v[0].clone();
-            // Half the main one's articles, or too few to be settled.
-            for (l, _, ls, ln) in &v[1..] {
-                if ws > 0.0 && (ls * 2.0 <= ws || *ln < crate::resolve::SETTLED) {
+            let (w, wt, ws, wn, _) = v[0].clone();
+            // Half the main one's articles, or too few to be settled
+            // beside a main one that is.
+            for (l, _, ls, ln, checked) in &v[1..] {
+                if !checked
+                    && ws > 0.0
+                    && (ls * 2.0 <= ws
+                        || (*ln < crate::resolve::SETTLED && wn >= crate::resolve::SETTLED))
+                {
                     plan.push((*l, w, wt.clone()));
                 }
             }
@@ -2881,25 +2940,20 @@ impl SqliteStore {
         use sea_orm::{DbBackend, Statement};
         let rows = self.block(self.db.query_all_raw(Statement::from_string(
             DbBackend::Sqlite,
-            format!(
-                "SELECT type, key, id, name, aliases FROM entities \
-                 WHERE articles >= {min_articles}"
-            ),
+            format!("SELECT type, key, id FROM entities WHERE articles >= {min_articles}"),
         )))?;
+        // No forms: the first article naming each one stores its forms
+        // (an entity from before forms were kept has none yet), and the
+        // cache learns them then.
         let entries: Vec<(String, String, i64, Vec<String>)> = rows
             .into_iter()
             .filter_map(|r| {
-                let t = r.try_get_by_index::<String>(0).ok()?;
-                let key = r.try_get_by_index::<String>(1).ok()?;
-                let id = r.try_get_by_index::<i64>(2).ok()?;
-                let name = r.try_get_by_index::<String>(3).ok()?;
-                let mut forms: Vec<String> = r
-                    .try_get_by_index::<String>(4)
-                    .ok()
-                    .and_then(|a| serde_json::from_str(&a).ok())
-                    .unwrap_or_default();
-                forms.push(name);
-                Some((t, key, id, forms))
+                Some((
+                    r.try_get_by_index::<String>(0).ok()?,
+                    r.try_get_by_index::<String>(1).ok()?,
+                    r.try_get_by_index::<i64>(2).ok()?,
+                    Vec::new(),
+                ))
             })
             .collect();
         let n = entries.len();
@@ -2908,17 +2962,19 @@ impl SqliteStore {
     }
 
     /// One-word people stored beside full names: joined to the one person
-    /// with that surname ("Obama" alone, "Barack Obama" the only Obama),
-    /// or typed MISC when the word is no name ("Contributor"). Surnames of
-    /// several people stay as they are. At most `limit` a call. Returns
-    /// how many.
+    /// with that surname ("Obama" alone, "Barack Obama" the only Obama)
+    /// unless the word is also a given name or a common word, or typed
+    /// MISC when it names no one ("Store").
+    /// Surnames of several people, and entities checked by an agent or a
+    /// person, stay as they are. At most `limit` a call. Returns how many.
     pub fn repair_lone_people(&self, limit: usize) -> Result<usize> {
         use sea_orm::{DbBackend, Statement, TransactionTrait};
         let rows = self.block(
             self.db.query_all_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 "SELECT e.id, e.key, (SELECT m.id FROM entities m WHERE m.type = 'MISC' \
-             AND m.key = e.key) FROM entities e WHERE e.type = 'PERSON'"
+             AND m.key = e.key), e.meta LIKE '%\"checked\"%' FROM entities e \
+             WHERE e.type = 'PERSON'"
                     .to_string(),
             )),
         )?;
@@ -2932,9 +2988,12 @@ impl SqliteStore {
                 continue;
             };
             let other = r.try_get_by_index::<Option<i64>>(2).ok().flatten();
+            // Checked by an agent or a person (update_entity): left alone.
+            let checked = r.try_get_by_index::<bool>(3).unwrap_or(false);
             match key.rsplit_once(' ') {
                 Some((_, last)) => full.entry(last.to_string()).or_default().push(id),
-                None => lone.push((id, key, other)),
+                None if !checked => lone.push((id, key, other)),
+                None => {}
             }
         }
         let mut join: Vec<(i64, i64)> = Vec::new();
@@ -2948,13 +3007,16 @@ impl SqliteStore {
                 continue;
             }
             match full.get(&key).map(Vec::as_slice) {
-                Some([one]) => join.push((id, *one)),
+                // A given name ("Taylor") or a common word ("King") may be
+                // another person than the one surname it matches.
+                Some([one]) => {
+                    if !crate::givennames::is_given(&key) && !common_word(&key) {
+                        join.push((id, *one));
+                    }
+                }
                 Some(_) => {}
                 None => {
-                    if key.chars().count() < 3
-                        || !(crate::givennames::is_given(&key)
-                            || crate::givennames::is_surname(&key))
-                    {
+                    if !lone_person_ok(&key, 0) {
                         misc.push((id, other));
                     }
                 }
@@ -3348,7 +3410,7 @@ impl Store for SqliteStore {
                         .eq(url)
                         .or(article::Column::CanonicalUrl.eq(url)),
                 )
-                .one(&self.db),
+                .one(&self.reader),
         )?)
     }
 
@@ -3368,7 +3430,7 @@ impl Store for SqliteStore {
                             .or(article::Column::CanonicalUrl.is_in(list)),
                     )
                     .into_tuple()
-                    .all(&self.db),
+                    .all(&self.reader),
             )?;
             let asked: std::collections::HashSet<&str> = chunk.iter().copied().collect();
             for (u, c) in rows {
@@ -4394,7 +4456,7 @@ impl Store for SqliteStore {
                 .order_by_desc(feed::Column::NewTotal)
                 .order_by_asc(feed::Column::Id)
                 .limit(limit)
-                .all(&self.db),
+                .all(&self.reader),
         )?)
     }
 
@@ -4543,6 +4605,26 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_read_beside_its_writer() {
+        let dir = std::env::temp_dir().join(format!("rnews-readers-{}", std::process::id()));
+        let s = SqliteStore::open(dir.join("a.db")).unwrap();
+        let url = "https://example.com/2024/01/02/storm.html";
+        assert!(s.known_urls(&[url]).unwrap().is_empty());
+        let id = s.save(&parsed(url, HTML)).unwrap();
+        // Read on the read-only connections once the write commits.
+        assert!(s.known_urls(&[url]).unwrap().contains(url));
+        assert_eq!(s.get_by_url(url).unwrap().map(|a| a.id), Some(id));
+        // They cannot write.
+        assert!(
+            s.block(s.reader.execute_unprepared("DELETE FROM articles"))
+                .is_err()
+        );
+        assert_eq!(s.get_by_url(url).unwrap().map(|a| a.id), Some(id));
+        drop(s);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn a_settled_name_of_another_type_is_not_stored_twice() {
         let s = SqliteStore::memory().unwrap();
         let e = |t: &str, name: &str| NamedEntity {
@@ -4608,9 +4690,12 @@ mod tests {
             .save(&parsed("https://example.com/2024/01/02/b.html", HTML))
             .unwrap();
         // A word that is no name, and a surname two people have.
-        s.set_article_entities(b, &[e("PERSON", "Contributor"), e("PERSON", "Garcia")])
+        s.set_article_entities(b, &[e("PERSON", "Report"), e("PERSON", "Garcia")])
             .unwrap();
         assert!(s.article_entities(b).unwrap().is_empty());
+        // A name no list knows and no one else has stays a person.
+        s.set_article_entities(b, &[e("PERSON", "Lula")]).unwrap();
+        assert_eq!(s.article_entities(b).unwrap()[0].0.name, "Lula");
         // Beside its full name the surname is that person.
         s.set_article_entities(b, &[e("PERSON", "Robert Garcia"), e("PERSON", "Garcia")])
             .unwrap();
@@ -4637,23 +4722,37 @@ mod tests {
             &[
                 row("PERSON", "barack obama", "Barack Obama"),
                 row("PERSON", "obama", "Obama"),
-                row("PERSON", "contributor", "Contributor"),
+                row("PERSON", "report", "Report"),
+                row("PERSON", "james taylor", "James Taylor"),
+                row("PERSON", "taylor", "Taylor"),
+                row("PERSON", "lula", "Lula"),
                 row("PERSON", "store", "Store"),
                 row("MISC", "store", "Store"),
                 row("PERSON", "robert garcia", "Robert Garcia"),
                 row("PERSON", "andy garcia", "Andy Garcia"),
                 row("PERSON", "garcia", "Garcia"),
+                row("PERSON", "clinton", "Clinton"),
+                row("PERSON", "bill clinton", "Bill Clinton"),
             ]
             .concat(),
         );
+        // Checked by an agent: left alone.
+        s.raw("UPDATE entities SET meta = '{\"checked\":true}' WHERE key = 'clinton';");
         assert_eq!(s.repair_lone_people(100).unwrap(), 3);
         let n = |sql: &str| s.raw_count(sql);
         assert_eq!(n("SELECT count(*) FROM entities WHERE key = 'obama'"), 0);
         assert_eq!(
-            n("SELECT count(*) FROM entities WHERE key = 'contributor' AND type = 'MISC'"),
+            n("SELECT count(*) FROM entities WHERE key = 'report' AND type = 'MISC'"),
             1
         );
         assert_eq!(n("SELECT count(*) FROM entities WHERE key = 'store'"), 1);
+        // A given name may be someone else; a name no list knows stays.
+        assert_eq!(n("SELECT count(*) FROM entities WHERE key = 'taylor'"), 1);
+        assert_eq!(
+            n("SELECT count(*) FROM entities WHERE key = 'lula' AND type = 'PERSON'"),
+            1
+        );
+        assert_eq!(n("SELECT count(*) FROM entities WHERE key = 'clinton'"), 1);
         // Two Garcias: the lone one cannot be told apart, and stays.
         assert_eq!(n("SELECT count(*) FROM entities WHERE key = 'garcia'"), 1);
         assert_eq!(s.repair_lone_people(100).unwrap(), 0);
@@ -5219,6 +5318,28 @@ mod tests {
             s.raw_count("SELECT count(*) FROM entities WHERE key = 'smith'"),
             0
         );
+    }
+
+    #[test]
+    fn a_shared_surname_is_not_a_place_of_the_same_name() {
+        let s = SqliteStore::memory().unwrap();
+        for i in 0..crate::resolve::SETTLED as usize {
+            with_names(&s, 10 + i, &[("LOCATION", "Smith", "")]);
+        }
+        let a = with_names(
+            &s,
+            1,
+            &[("PERSON", "Anna Smith", ""), ("ORG", "Arsenal", "")],
+        );
+        with_names(
+            &s,
+            2,
+            &[("PERSON", "John Smith", ""), ("ORG", "Senate", "")],
+        );
+        let anna = entity_of(&s, a, "anna smith");
+        // Two people have the surname: the context picks one, not the place.
+        let c = with_names(&s, 3, &[("PERSON", "Smith", ""), ("ORG", "Arsenal", "")]);
+        assert_eq!(entity_of(&s, c, "smith"), anna);
     }
 
     #[test]
