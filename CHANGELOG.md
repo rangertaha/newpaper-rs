@@ -6,8 +6,20 @@ All notable changes to this project are kept here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- README rewritten for what rnews is now: an under-construction notice,
+  the server, entities, agents (MCP), install with packages or the
+  tarball's installer, a command table, the file locations, the competition.
+
 ### Fixed
 
+- Entity typing: the learned last-word prior no longer learns `MISC`. It
+  had learned 92 words ("hall", "park", "mary"), and those blocked people
+  such as "Lisa Park" from being typed as people, round after round. A
+  known first name with a known surname now makes a person whatever the
+  prior says. People stored as `MISC` by earlier builds are typed again
+  by the learn step, 2,000 at a time (2,233 on round 31's data).
 - Publish dates: a date later than the latest time anywhere (UTC+14) is
   dropped; a slug's leading number after `/YYYY/MM/` is not a day
   (`/2026/12/29-avocats-…` was dated the 29th). The Go

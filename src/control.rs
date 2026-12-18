@@ -164,6 +164,13 @@ pub(crate) fn build(d: &Arc<Daemon>) -> Arc<Graph<Task>> {
                 Ok(_) => {}
                 Err(e) => log::warn!("cannot retype entities: {e}"),
             }
+            // People stored as MISC by earlier builds: typed PERSON again,
+            // a batch at a time.
+            match d.store.repair_misc_people(2000) {
+                Ok(n) if n > 0 => log::info!("typed {n} MISC entities as people"),
+                Ok(_) => {}
+                Err(e) => log::warn!("cannot repair MISC people: {e}"),
+            }
             // First names from the bylines kept: who is a person.
             match crate::givennames::learn(&d.store) {
                 Ok(n) if n > 0 => log::info!("learned {n} given names"),

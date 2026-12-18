@@ -1,7 +1,9 @@
 //! What kind of thing a name's last word usually ends: learned from the
 //! entities kept ("… Beach" and "… Highway" end places, "… Wildlife" and
 //! "… Experience" end things other than people), for names no cue types.
-//! It never says "person": first names and cues decide those.
+//! It never says "person": first names and cues decide those. Nor
+//! "MISC": that is no type, only the lack of one, and learning it fed
+//! back on itself (people stored as MISC made the next "… Nichols" MISC).
 
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
@@ -59,9 +61,12 @@ pub fn learn(store: &crate::db::SqliteStore) -> crate::Result<usize> {
         }
         // Never a person: people are told by their first names and cues,
         // and a prior learned from mistyped names ("… Act" as a person)
-        // would only repeat them. Persons still count in the total.
+        // would only repeat them. Never MISC either: it is no type, and a
+        // prior of it turned people MISC, round after round. Both still
+        // count in the total.
         if let Some((t, n)) = ts.iter().max_by_key(|x| x.1)
             && *t != crate::db::entity_type::PERSON
+            && *t != crate::db::entity_type::MISC
             && *n as f64 / total as f64 >= MIN_SHARE
         {
             learned.insert(w, *t);
@@ -85,6 +90,24 @@ pub(crate) fn set_for_test(word: &str, t: &'static str) {
 mod tests {
     use super::*;
     use crate::db::entity_type as et;
+
+    #[test]
+    fn a_known_first_name_and_surname_outweigh_the_prior() {
+        // "… Washington" mostly ends places; "Malik Washington" is still
+        // a person.
+        set_for_test("washington", et::LOCATION);
+        let mut a = crate::Article::new("https://example.com/news/2").unwrap();
+        a.title = "Game".into();
+        a.text =
+            "The pass went to Malik Washington early. Later Malik Washington scored again.".into();
+        let found = crate::insight::entities(&a);
+        let mw = found.iter().find(|e| e.name == "Malik Washington");
+        assert_eq!(
+            mw.map(|e| e.entity_type.as_str()),
+            Some(et::PERSON),
+            "{found:?}"
+        );
+    }
 
     #[test]
     fn a_learned_last_word_types_a_name_no_cue_types() {

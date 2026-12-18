@@ -2789,6 +2789,79 @@ impl SqliteStore {
         Ok(plan.len())
     }
 
+    /// People stored as MISC: a name of two or three words, begun by a
+    /// known first name and ended by a known surname, that no built-in list
+    /// gives another type ("Russell Nichols", not "Grand Rapids"). Typed
+    /// PERSON, or joined to the PERSON of the same key. At most `limit` a
+    /// call, so the connection is held briefly. Returns how many.
+    pub fn repair_misc_people(&self, limit: usize) -> Result<usize> {
+        use sea_orm::{DbBackend, Statement, TransactionTrait};
+        let rows = self.block(
+            self.db.query_all_raw(Statement::from_string(
+                DbBackend::Sqlite,
+                "SELECT e.id, e.key, (SELECT p.id FROM entities p WHERE p.type = 'PERSON' \
+             AND p.key = e.key) FROM entities e WHERE e.type = 'MISC' \
+             AND instr(e.key, ' ') > 0"
+                    .to_string(),
+            )),
+        )?;
+        let mut plan: Vec<(i64, Option<i64>)> = Vec::new();
+        for r in rows {
+            let (Ok(id), Ok(key)) = (
+                r.try_get_by_index::<i64>(0),
+                r.try_get_by_index::<String>(1),
+            ) else {
+                continue;
+            };
+            let person = r.try_get_by_index::<Option<i64>>(2).ok().flatten();
+            let words: Vec<&str> = key.split(' ').collect();
+            if (2..=3).contains(&words.len())
+                && words.iter().all(|w| w.chars().all(char::is_alphabetic))
+                && crate::givennames::is_given(words[0])
+                && crate::givennames::is_surname(words[words.len() - 1])
+                && crate::gazetteer::known(&key).is_none_or(|(t, _)| t == entity_type::PERSON)
+                && crate::gazetteer::place(&key).is_none()
+                && crate::gazetteer::company(&key).is_none()
+            {
+                plan.push((id, person));
+                if plan.len() >= limit {
+                    break;
+                }
+            }
+        }
+        if plan.is_empty() {
+            return Ok(0);
+        }
+        self.block(async {
+            let txn = self.db.begin().await?;
+            let mut winners = Vec::new();
+            for (id, person) in &plan {
+                match person {
+                    Some(p) => {
+                        txn.execute_unprepared(&crud::fold_sql(*id, *p, entity_type::PERSON))
+                            .await?;
+                        winners.push(*p);
+                    }
+                    None => {
+                        txn.execute_unprepared(&format!(
+                            "UPDATE entities SET type = 'PERSON' WHERE id = {id}; \
+                             UPDATE names SET type = 'PERSON' WHERE entity = {id};"
+                        ))
+                        .await?;
+                    }
+                }
+            }
+            recount_entities(&txn, &winners).await?;
+            txn.commit().await
+        })?;
+        for (id, _) in &plan {
+            self.links.forget(*id);
+        }
+        *self.surnames.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        crate::metrics::add("entity.misc_people_repaired", plan.len() as u64);
+        Ok(plan.len())
+    }
+
     /// Runs SQL statements, panicking on failure: for tests.
     #[cfg(test)]
     pub(crate) fn raw(&self, sql: &str) {
@@ -4218,6 +4291,41 @@ mod tests {
         assert_eq!(got[0].0.entity_type, "ORG");
         assert_eq!(got[0].0.articles, 4);
         assert_eq!(s.retype_entities().unwrap(), 0);
+    }
+
+    #[test]
+    fn people_stored_as_misc_are_typed_again() {
+        let s = SqliteStore::memory().unwrap();
+        let e = |t: &str, name: &str| NamedEntity {
+            entity_type: t.into(),
+            name: name.into(),
+            mentions: 1,
+            ..Default::default()
+        };
+        let a = s
+            .save(&parsed("https://example.com/2024/01/02/a.html", HTML))
+            .unwrap();
+        s.set_article_entities(
+            a,
+            &[
+                e("MISC", "Russell Nichols"),
+                e("MISC", "Grand Rapids"),
+                e("MISC", "Line Dancing"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(s.repair_misc_people(100).unwrap(), 1);
+        let got = s.article_entities(a).unwrap();
+        let t = |n: &str| {
+            got.iter()
+                .find(|x| x.0.name == n)
+                .map(|x| x.0.entity_type.clone())
+        };
+        assert_eq!(t("Russell Nichols").as_deref(), Some("PERSON"));
+        // A place and a pair of ordinary words stay as they were.
+        assert_ne!(t("Grand Rapids").as_deref(), Some("PERSON"));
+        assert_eq!(t("Line Dancing").as_deref(), Some("MISC"));
+        assert_eq!(s.repair_misc_people(100).unwrap(), 0);
     }
 
     #[test]

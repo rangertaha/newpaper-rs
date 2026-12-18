@@ -1,4 +1,9 @@
-# newspaper
+# rnews
+
+> [!WARNING]
+> 🚧 **Under construction.** rnews is still changing fast on its way to 1.0:
+> commands, configuration and the database layout can change between
+> commits. Pin a version if you depend on it.
 
 [![Build](https://github.com/rangertaha/rnews/actions/workflows/release.yml/badge.svg)](https://github.com/rangertaha/rnews/actions/workflows/release.yml)
 [![Release](https://img.shields.io/github/v/release/rangertaha/rnews)](https://github.com/rangertaha/rnews/releases/latest)
@@ -8,154 +13,138 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-orange.svg)](https://www.rust-lang.org)
 
-News article discovery and extraction in Rust: the title, authors, publish
-date, body text, top image, images, videos, meta data, keywords and a
-summary of a news article, and the article links of a news site's home
-page, sections and RSS feeds. It is a port of the Python
-[newspaper4k](https://github.com/AndyTheFactory/newspaper4k) that keeps its
-command line and its JSON output, and adds:
+News collection in Rust: rnews finds the articles of news sites, extracts
+them (title, authors, date, text, images, meta data), and keeps them in
+SQLite with the people, organisations, places and topics they name. It
+started as a port of the Python
+[newspaper4k](https://github.com/AndyTheFactory/newspaper4k) and keeps its
+command line and JSON output; it is now also a crawling service that runs
+for days on thousands of sites.
 
-* a trained block model next to newspaper4k's heuristic, which extracts
-  more of the article text on sites it has not seen (see
-  [Benchmark](#benchmark))
-* learning from every run: fetch timings, which sections and feeds of a
-  site yield articles, URL shapes that are not articles, body locations,
-  image fetches and crawl frequency are kept per site and used on the next
-  run
-* reviews by people or AI agents: whether a page is an article, corrections
-  to its title, description, authors, date or text, CSS selectors and
-  cleaning rules for a site. They train the classifier, fix the stored
-  article with a revision history, and change how the site is parsed
-* storage of articles in SQLite (sea-orm), with search and a review queue
-* `rnews mcp`, a Model Context Protocol server for AI agents
-* `newspaperd`, a systemd service that crawls sites on an adaptive
-  schedule, keeps the feeds it finds (RSS, Atom, JSON Feed, news
-  sitemaps) and reads each on its own schedule, watches new articles for keywords and regular expressions,
-  learns which links and sections lead to matches, and notifies users of
-  matches only. Clients on the machine use gRPC; remote ones HTTP/JSON
-* a client for several servers at once (`[[servers]]`), with the
-  articles merged and each shown once
-* `rnews tui`, a terminal interface on ctm with Neovim-style keys: news,
-  entities, topics, watches, sources and stats
-* a pluggable pipeline: add, replace or remove extraction steps, and bring
-  your own HTTP fetcher
+**Documentation:** <https://rangertaha.github.io/rnews/>
 
-## Requirements
+## What it does
 
-* Linux (other Unix systems should work but are not tested)
-* [Rust](https://www.rust-lang.org/tools/install) 1.95 or newer (edition
-  2024) to build it; the repository pins 1.100 in `rust-toolchain.toml`
+* **Extracts articles** with newspaper4k's heuristic plus a trained block
+  model, which gets more of the text on sites it has not seen (see
+  [Benchmark](#benchmark)).
+* **Crawls on a schedule.** `newspaperd` (or `rnews server`) crawls each
+  site again sooner when it had new articles and later when it had none,
+  finds feeds (RSS, Atom, JSON Feed, news sitemaps) and reads each on its own
+  schedule, and spreads its requests over many sites at once with a limit
+  per site.
+* **Adapts to the machine.** The number of workers and requests follows
+  free memory and CPU, so it runs alongside other work. Sites that are down
+  for hours or weeks are retried less often, then picked up again.
+* **Names entities.** People, organisations, places and events, with each
+  article's authors and publisher, kept once per name and type and linked
+  to Wikidata where a built-in list knows them. Articles also get IPTC
+  Media Topics, and similar articles are grouped into stories.
+* **Learns per site.** It keeps which sections and feeds yield articles,
+  URL shapes that are not articles, where the body is, and extraction rules,
+  and uses them on the next run.
+* **Takes corrections** from people or AI agents: whether a page is an
+  article, the right title, authors or date, selectors and cleaning rules for
+  a site, wrong entities. They fix the stored data and train the engine.
+* **Watches for what you care about:** keywords, regular expressions,
+  topics and entities. Matching links are fetched first, and matching
+  stories can notify you (off by default).
+* **Serves clients and agents:** gRPC on the machine, HTTP/JSON for remote
+  clients, a terminal interface (`rnews tui`), Prometheus metrics, and
+  `rnews mcp`, a Model Context Protocol server for AI agents.
 
-## Installation
+## Install
 
-Download the `.deb`, `.rpm` or tarball for x86_64 or aarch64 from the
-[Releases](https://github.com/rangertaha/rnews/releases) page. They
-hold static `rnews` and `newspaperd` binaries, the man pages, bash, zsh
-and fish completions and the systemd unit.
-
-```bash
-sudo dpkg -i newspaper_0.1.0-1_amd64.deb      # or _arm64.deb
-sudo rpm -i newspaper-0.1.0-1.x86_64.rpm      # or .aarch64.rpm
-```
-
-With Cargo:
+Packages for x86_64 and aarch64 are on the
+[Releases](https://github.com/rangertaha/rnews/releases) page:
 
 ```bash
-cargo install newspaper
+sudo dpkg -i newspaper_0.1.0-1_amd64.deb      # Debian, Ubuntu
+sudo rpm -i newspaper-0.1.0-1.x86_64.rpm      # Fedora, RHEL, openSUSE
+sudo systemctl enable --now newspaperd        # start the service
 ```
 
-From source:
+They install the `rnews` and `newspaperd` binaries, the man pages, shell
+completions, `/etc/newspaper/newspaperd.toml`, and systemd units for the
+system and for users. The service is not started until you enable it.
+
+The tarball has an installer that needs no package manager:
 
 ```bash
-git clone https://github.com/rangertaha/rnews
-cd rnews
-make build        # target/release/rnews and newspaperd
-make install      # into ~/.local/bin
+tar xf newspaper-0.1.0-x86_64-unknown-linux-musl.tar.gz
+cd newspaper-0.1.0-x86_64-unknown-linux-musl
+sudo ./install.sh --enable          # into /usr/local, as a system service
+./install.sh --user --enable        # into ~/.local, as a user service
 ```
 
-## Usage
+With Cargo, or from source:
 
-One article, as JSON:
+```bash
+cargo install newspaper             # installs rnews and newspaperd
+git clone https://github.com/rangertaha/rnews && cd rnews
+make build install                  # into ~/.local/bin
+make install-service                # and a systemd user unit
+```
+
+Building needs Rust 1.95 or newer; the repository pins its toolchain in
+`rust-toolchain.toml`. It runs on Linux; other Unix systems should work but
+are not tested.
+
+## Quick start
+
+One article, as JSON (newspaper4k's options work the same; see
+`rnews --help` and `man rnews`):
 
 ```bash
 rnews -u https://www.example.com/2024/05/01/some-story.html
-```
-
-Many articles, as CSV or text:
-
-```bash
 rnews --urls-from-file urls.txt --output-format csv -o articles.csv
-cat urls.txt | rnews --urls-from-stdin --of text
+rnews source https://www.example.com --dry-run      # a site's article URLs
 ```
 
-A page you already have:
+A server that collects news:
 
 ```bash
-rnews --html-from-file page.html -u https://www.example.com/story.html
+rnews server &                                  # or: systemctl enable --now newspaperd
+rnews add example.com --every 2h                # crawl a site on a schedule
+rnews sources import sites.csv                  # or many: CSV or one domain a line
+rnews interests add keyword climate             # what to look for first
+rnews interests add entity "Volodymyr Zelensky"
+rnews tui                                       # read it in the terminal
 ```
 
-The options of newspaper4k's command line work the same: `-l/--language`,
-`--browser-user-agent`, `--proxy`, `--request-timeout`, `--cookies`,
-`--skip-ssl-verify`, `--max-nr-keywords`, `--skip-fetch-images`,
-`--follow-meta-refresh`, `--skip-nlp`, `--read-more-link`. See
-`rnews --help` and `man newspaper`.
-
-### News sites
+What has been stored:
 
 ```bash
-rnews source https://www.example.com --dry-run          # article URLs only
-rnews source https://www.example.com -n 20 --save       # download, parse and store 20
-```
-
-### Stored articles
-
-`--save` stores articles in the database (see
-[Configuration and files](#configuration-and-files)).
-
-```bash
-rnews db list --site example.com
 rnews db search climate summit
-rnews db get 42
-rnews db revisions 42
-rnews db stats
+rnews entities -u example.com                   # who and what a site names
+rnews topics -u https://www.example.com/story   # IPTC topics of an article
+rnews quality                                   # how well the data is extracted
+rnews daemon metrics --prometheus
 ```
 
-### Reading in the terminal
+## Commands
 
-```sh
-rnews tui                # the articles of all servers, each once
-```
+| Command | What it does |
+|---|---|
+| `rnews -u URL` | extract one article (newspaper4k's command line) |
+| `source` | find a site's articles: home page, sections, feeds |
+| `server` | run the news server in the foreground |
+| `add`, `sources` | the server's sites: add, import, reject, pause, crawl, remove |
+| `daemon` | the server's status, crawls, feeds and metrics |
+| `interests` | keywords, regexes, topics and entities to watch for |
+| `settings` | change the server's settings while it runs |
+| `db`, `entities`, `topics` | look up stored articles, entities and topics |
+| `tui` | browse news, entities, topics, watches, sources and stats |
+| `review`, `feedback`, `forget` | review articles, correct them, forget what was learned |
+| `quality`, `stats`, `model` | extraction quality, what was learned, the body model |
+| `sites`, `popular` | the built-in list of 14,000+ news sites |
+| `mcp` | the Model Context Protocol server |
+| `servers`, `config` | the servers and configuration in use |
 
-Tabs of NEWS, ENTITIES, TOPICS, KEYWORDS, SOURCES and STATS, each a table
-with row actions (`a`) and a menu to hide, move and sort columns (`m`).
-NEWS loads more articles as you scroll; Enter slides a pane in from the
-right with the article's text, topics and entities, Esc or `h` closes it.
-Neovim keys throughout (`j`/`k`, `gg`/`G`, `gt`, `/`); see
-[docs/cli.md](docs/cli.md#reading-in-the-terminal).
+Every command has `--help`. The full reference is in
+[docs/cli.md](docs/cli.md).
 
-### Reviews and corrections
-
-```bash
-rnews review                     # stored articles the classifier is least sure of
-rnews feedback URL --article --rating 4 \
-    -c 'title=The Right Title' -c 'authors=Jane Doe, John Roe'
-rnews feedback URL --kind listing                 # not an article
-rnews feedback URL --strip 'title= \| Example News$' --remove 'div.newsletter-signup'
-rnews feedback URL -s 'title=h1.headline'         # selector for the site
-rnews stats example.com                           # what was learned about a site
-rnews forget example.com
-```
-
-A review is stored, applied to the stored article (each changed field is a
-revision with who made it), and trains the engine. What is learned is kept
-in the profiles file; `--no-learn` neither uses nor changes it.
-
-### AI agents (MCP)
-
-`rnews mcp` serves the Model Context Protocol on standard input and
-output. Tools: `extract_article`, `fulltext`, `build_source`,
-`search_articles`, `get_article`, `review_queue`, `submit_review`,
-`site_profile` and `db_stats`. For Claude Code:
+## AI agents (MCP)
 
 ```bash
 claude mcp add rnews -- rnews mcp
@@ -164,42 +153,18 @@ claude mcp add rnews -- rnews mcp
 or in any MCP client's configuration:
 
 ```json
-{ "mcpServers": { "newspaper": { "command": "newspaper", "args": ["mcp"] } } }
+{ "mcpServers": { "rnews": { "command": "rnews", "args": ["mcp"] } } }
 ```
 
-An agent can work through `review_queue`, decide whether each page is an
-article, and send corrections and cleaning rules with `submit_review`.
+`rnews mcp` gives agents about 50 tools: extract and search articles,
+manage sites, feeds, interests and settings, and read, correct, merge or
+delete entities and stories. Its prompts ask an agent to help:
+`review_entities` and `review_stories` hand it the entities and stories
+most worth checking, with the reason each was picked, and `work_review_queue`
+hands it the pages the classifier is least sure of. Every tool and prompt is
+listed in [docs/mcp.md](docs/mcp.md).
 
-### The crawling service
-
-```bash
-sudo systemctl enable --now newspaperd
-rnews server                       # or run it in the foreground, as yourself
-rnews daemon add https://www.example.com
-rnews daemon add https://news.example.org --only-homepage -n 20
-rnews daemon status
-rnews daemon crawl                 # all sites now
-rnews daemon pause example.com
-rnews daemon resume
-rnews daemon metrics --prometheus
-rnews daemon feeds                 # feeds found while crawling
-rnews servers
-```
-
-The service reads `/etc/newspaper/newspaperd.toml`, keeps its database,
-profiles and sources in `/var/lib/newspaper` and its caches in
-`/var/cache/newspaper`, runs as a dynamic user with a read-only system, and
-logs to the journal (`journalctl -u newspaperd`). Each site is crawled
-again after an interval that shrinks when the last crawls found many new
-articles and grows after empty ones (`interval`, `min_interval`,
-`max_interval` in the `[daemon]` section, in minutes), and halves when they
-found articles matching `[watch]`. Only articles not already in the
-database are downloaded. The interface
-([proto/newspaperd.proto](proto/newspaperd.proto)) is served by gRPC on
-127.0.0.1:7171 for clients on the machine, and as HTTP/JSON on the
-`public` address, if set, for remote ones. Neither has authentication.
-
-### As a library
+## As a library
 
 ```rust
 let mut a = newspaper::Article::new("https://www.example.com/story.html")?;
@@ -208,91 +173,59 @@ a.nlp()?;
 println!("{} by {:?}\n{}", a.title, a.authors, a.text);
 
 let text = newspaper::fulltext(&html, "en")?;
-
-let site = newspaper::build("https://www.example.com", newspaper::Config::default(), false, false, false)?;
-for url in site.article_urls() { /* ... */ }
 ```
 
 Extraction steps implement `newspaper::Extractor` and are arranged in a
-`newspaper::Pipeline` (`insert_before`, `insert_after`, `replace`,
-`remove`). Downloads go through a `newspaper::Fetcher`, which you can
-replace to add a cache or a headless browser. The `db` feature (on by
-default) adds `newspaper::db` with the `Store` trait, and the `daemon`
-feature adds `newspaper::daemon`; turn both off with
-`default-features = false` for the extraction library alone.
+`newspaper::Pipeline`; downloads go through a `newspaper::Fetcher` you can
+replace. The `db` and `daemon` features (on by default) add storage and the
+server; `default-features = false` gives the extraction library alone. See
+[docs.rs/newspaper](https://docs.rs/newspaper).
 
 ## Configuration and files
 
-Settings come from, in order, later ones winning:
-
-1. built-in defaults
-2. `/etc/newspaper/config.toml`
-3. `~/.config/newspaper/config.toml` (`$XDG_CONFIG_HOME`)
-4. environment variables (`NEWSPAPER_DB`, `NEWSPAPER_PROFILES`,
-   `NEWSPAPER_SERVER`, ...)
-5. command line flags
-
-`--config FILE` (or `NEWSPAPER_CONFIG`) reads only that file. Unknown keys
-are errors, so typos are caught.
+Settings come from, later ones winning: built-in defaults,
+`/etc/newspaper/config.toml`, `~/.config/newspaper/config.toml`,
+environment variables (`NEWSPAPER_DB`, `NEWSPAPER_SERVER`, ...), and flags.
+The server reads `/etc/newspaper/newspaperd.toml`; many of its settings can
+also be changed while it runs (`rnews settings`).
 
 ```bash
 rnews config init      # write a commented ~/.config/newspaper/config.toml
-rnews config path      # files read, data and cache directories
-rnews config show      # the settings the files give
-```
-
-```toml
-[http]
-request_timeout = 15
-user_agent = "mybot/1.0 (+https://example.com/bot)"
-
-[extract]
-language = "en"
-nlp = false
-
-[storage]
-database = "~/news/articles.db"
+rnews config path      # the files read and where data is kept
 ```
 
 Files follow the [XDG Base Directory](https://specifications.freedesktop.org/basedir-spec/latest/)
-layout for users and the FHS for the service:
+layout for users and systemd's directories for the service:
 
 | | user | service |
 |---|---|---|
-| configuration | `~/.config/newspaper/config.toml` | `/etc/newspaper/newspaperd.toml` |
-| database, article texts, profiles | `~/.local/share/newspaper/` | `/var/lib/newspaper/` |
-| the service's sources, traces | `~/.local/state/newspaper/` | `/var/lib/newspaper/`, `/var/log/newspaper/` |
-| caches (downloaded pages, seen URLs) | `~/.cache/newspaper/` | `/var/cache/newspaper/` |
-| logs | standard error | the journal |
+| configuration | `~/.config/newspaper/` | `/etc/newspaper/` |
+| database, article texts, what was learned | `~/.local/share/newspaper/` | `/var/lib/newspaper/` |
+| the server's sites, traces | `~/.local/state/newspaper/` | `/var/lib/newspaper/`, `/var/log/newspaper/` |
+| caches (downloaded pages) | `~/.cache/newspaper/` | `/var/cache/newspaper/` |
+| logs | standard error | the journal (`journalctl -u newspaperd`) |
 
-Caches can be deleted at any time.
+Caches can be deleted at any time. Full details:
+[docs/configuration.md](docs/configuration.md).
 
 ## How it works
 
-An article goes through these steps, each timed and counted:
+The server is a graph of small nodes joined by queues: fetch, parse the
+page, find the body, extract fields, check, name entities, store. Each node
+runs as many workers as it needs, which the server adds and removes from
+how long items wait. Edges carry weights learned from outcomes, so steps
+that rarely change the result can be skipped, and nodes can be fused once
+their work is predictable. Every node reports to Prometheus and to traces.
+See [docs/architecture.md](docs/architecture.md) and
+[docs/entities.md](docs/entities.md).
 
-1. **fetch**: HTTP with per-site timeouts learned from response times, a
-   browser User-Agent for sites that refuse the default, robots.txt
-2. **site_rules**: elements removed by the site's cleaning rules
-3. **title, authors, metadata, publish_date**: newspaper4k's extractors,
-   or selectors learned from corrections
-4. **body**: newspaper4k's gravity scoring, helped by where the body was
-   found on earlier pages of the site
-5. **images, videos**: skipping image downloads on sites where the meta
-   image always wins
-6. **body_model**: a small neural network scores every text block of the
-   page, then a second network rescores each block from the scores around
-   it. Its text replaces the heuristic's when the heuristic found much
-   less
-7. **field_rules**: patterns the site's cleaning rules strip from the title,
-   description, text and authors
-8. **classify**: a logistic regression on the page's features says how
-   likely it is an article; reviews train it
+## The competition
 
-Crawling a site keeps how many articles each section and feed yields, and
-which URL shapes turn out not to be articles, to choose where to look and
-what not to download next time. Everything learned is per site, in the
-profiles file.
+rnews competes with [gnews](https://github.com/rangertaha/gnews), a Go
+port, in hourly rounds on the same 14,344 sites and the same machine:
+articles saved, sites alive, the quality of the text, and entities, judged
+in part by an independent reviewer. Results, charts and a report for every
+round are in [docs/competition.md](docs/competition.md).
 
 ## Benchmark
 
@@ -332,6 +265,6 @@ useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General
 Public License in [LICENSE](LICENSE) for more details.
 
-newspaper is a port of newspaper4k (MIT,
+rnews is a port of newspaper4k (MIT,
 Lucas Ou-Yang and Andrei Paraschiv); its body scoring descends from Goose
 (Apache 2.0). See [NOTICE](NOTICE) and [GOOSE-LICENSE.txt](GOOSE-LICENSE.txt).

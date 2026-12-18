@@ -1912,9 +1912,13 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
                 || (crate::givennames::is_surname(&lower[lower.len() - 1])
                     && !lower_written.contains(&lower[lower.len() - 1])
                     && !is_stop(&words[0])))
-            // Unless names ending so are mostly something else.
-            && crate::typeprior::of_last(&lower[lower.len() - 1])
+            // Unless names ending so are mostly something else; a known
+            // first name and a known surname together still make a person
+            // ("Malik Washington", where "… Washington" is mostly a place).
+            && (crate::typeprior::of_last(&lower[lower.len() - 1])
                 .is_none_or(|t| t == entity_type::PERSON)
+                || (crate::givennames::is_given(&words[0])
+                    && crate::givennames::is_surname(&lower[lower.len() - 1])))
         {
             // Two or three plain capitalized words begun by a given name:
             // most often a person; a weak vote, outweighed by any cue
