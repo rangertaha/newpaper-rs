@@ -35,6 +35,8 @@ pub mod feedback;
 pub mod feeds;
 pub mod flow;
 pub mod frontier;
+#[cfg(feature = "db")]
+pub mod gazetteer;
 pub mod givennames;
 pub mod help;
 pub mod http_cache;
