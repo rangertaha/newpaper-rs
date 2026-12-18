@@ -14,7 +14,12 @@ with the same command line and JSON output, plus:
 - storage in SQLite with search, a review queue and revision history
 - an MCP server for AI agents ([MCP](mcp.md))
 - `newspaperd`, a crawling service with an adaptive schedule
-  ([the service](daemon.md))
+  ([the service](daemon.md)), built as a graph of nodes
+  ([architecture](architecture.md))
+- named entities with profiles, aliases and Wikidata ids
+  ([entities](entities.md))
+- an hourly [competition](competition.md) with the Go port on 14,344 news
+  sites
 
 ```console
 $ rnews -u https://www.example.com/2024/05/01/some-story.html
@@ -27,10 +32,14 @@ $ rnews db search climate summit
 
 install
 cli
+commands
 configuration
 daemon
 mcp
+entities
 learning
+architecture
+competition
 library
 benchmark
 changelog

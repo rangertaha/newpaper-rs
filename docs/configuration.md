@@ -88,9 +88,20 @@ layout for users and the FHS for the service.
 | service configuration | `~/.config/newspaper/newspaperd.toml` | `/etc/newspaper/newspaperd.toml` |
 | article database | `~/.local/share/newspaper/articles.db` | `/var/lib/newspaper/articles.db` |
 | learned profiles | `~/.local/share/newspaper/profiles.json` | `/var/lib/newspaper/profiles.json` |
-| the service's sources | `~/.local/share/newspaper/sources.json` | `/var/lib/newspaper/sources.json` |
-| caches: seen URLs, category lists | `~/.cache/newspaper/` | `/var/cache/newspaper/` |
+| extracted article texts | `~/.local/share/newspaper/articles/` | `/var/lib/newspaper/articles/` |
+| learned models and examples | `~/.local/share/newspaper/learning/` | `/var/lib/newspaper/learning/` |
+| the service's sources and schedule | `~/.local/state/newspaper/sources.json` | `/var/lib/newspaper/sources.json` |
+| per-article traces | `~/.local/state/newspaper/spans.jsonl` | `/var/log/newspaper/spans.jsonl` |
+| caches: downloaded pages, seen URLs, category lists | `~/.cache/newspaper/` | `/var/cache/newspaper/` |
 | logs | standard error | the journal |
+| binaries | `~/.local/bin` (`make install`) | `/usr/bin` (packages), `/usr/local/bin` (tarball) |
+| systemd units | `~/.config/systemd/user/` | `/usr/lib/systemd/system/` (packages), `/etc/systemd/system/` (tarball) |
+
+`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME`
+move the user's folders. Under systemd, the unit's `StateDirectory=`,
+`CacheDirectory=`, `LogsDirectory=` and `ConfigurationDirectory=` decide.
 
 Caches can be deleted at any time. Back up the data directory: it holds the
-articles, the reviews and everything learned.
+articles and their texts, the reviews and everything learned. Files left
+where an earlier version kept them (the sources in the data folder, the
+article texts in the cache) are moved on first use.

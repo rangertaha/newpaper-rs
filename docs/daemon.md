@@ -19,7 +19,7 @@ $ journalctl -u newspaperd -f
 The unit runs newspaperd as a dynamic user with a read-only system, no
 access to home directories and a private `/tmp`. It reads
 `/etc/newspaper/newspaperd.toml` and keeps its files in
-`/var/lib/newspaper` and `/var/cache/newspaper`. Restart it after changing
+`/var/lib/newspaper`, `/var/cache/newspaper` and `/var/log/newspaper`. Restart it after changing
 the configuration. To change the unit itself, use a drop-in
 (`systemctl edit newspaperd`) rather than editing the installed file.
 
@@ -28,7 +28,7 @@ desktop session), with the user unit or by hand:
 
 ```console
 $ systemctl --user enable --now newspaperd
-$ newspaperd                         # ~/.config/newspaper/newspaperd.toml, ~/.local/share/newspaper
+$ newspaperd                         # ~/.config/newspaper/newspaperd.toml, ~/.local/share/newspaper, ~/.local/state/newspaper
 $ newspaperd --source https://www.example.com --interval 30
 ```
 
@@ -161,7 +161,7 @@ In the `[daemon]` section of `newspaperd.toml`, or as flags of
 | `max_interval` | `--max-interval` | 1440 | longest wait, minutes |
 | `workers` | `--workers` | 2 | crawls at once |
 | `limit` | `--limit` | 50 | most articles downloaded per crawl |
-| `state` | `--state` | `DATA_DIR/sources.json` | sources and schedule |
+| `state` | `--state` | `STATE_DIR/sources.json` | sources and schedule |
 | `sources` | `--source` | | sites added on start |
 
 The `[http]`, `[extract]`, `[learning]` and `[storage]` sections apply too.

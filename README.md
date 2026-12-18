@@ -260,8 +260,9 @@ layout for users and the FHS for the service:
 | | user | service |
 |---|---|---|
 | configuration | `~/.config/newspaper/config.toml` | `/etc/newspaper/newspaperd.toml` |
-| database, profiles, sources | `~/.local/share/newspaper/` | `/var/lib/newspaper/` |
-| caches (seen URLs, category lists) | `~/.cache/newspaper/` | `/var/cache/newspaper/` |
+| database, article texts, profiles | `~/.local/share/newspaper/` | `/var/lib/newspaper/` |
+| the service's sources, traces | `~/.local/state/newspaper/` | `/var/lib/newspaper/`, `/var/log/newspaper/` |
+| caches (downloaded pages, seen URLs) | `~/.cache/newspaper/` | `/var/cache/newspaper/` |
 | logs | standard error | the journal |
 
 Caches can be deleted at any time.

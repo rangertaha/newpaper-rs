@@ -2330,10 +2330,14 @@ impl SqliteStore {
         set_gauge(
             "entities.split_names",
             self.sql_number(
+                // IN, not a correlated EXISTS: the names of people are read
+                // once into a temporary index. EXISTS scanned every name for
+                // each one-word entity: 86 s at 90,000 entities, run every
+                // minute on the one connection.
                 "SELECT count(*) FROM entities e WHERE e.type IN ('PERSON', 'MISC') \
-                 AND instr(e.key, ' ') = 0 AND EXISTS (SELECT 1 FROM names n \
-                 JOIN entities p ON p.id = n.entity AND p.type = 'PERSON' \
-                 AND instr(p.key, ' ') > 0 WHERE lower(n.name) = e.key)",
+                 AND instr(e.key, ' ') = 0 AND e.key IN (SELECT lower(n.name) FROM names n \
+                 JOIN entities p ON p.id = n.entity WHERE p.type = 'PERSON' \
+                 AND instr(p.key, ' ') > 0)",
             )?,
         );
         set_gauge(

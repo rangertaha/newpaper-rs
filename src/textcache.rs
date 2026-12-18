@@ -50,7 +50,12 @@ pub fn enable(dir: PathBuf) {
 /// databases never share (or delete) each other's texts.
 pub fn dir_for(db: &Path) -> PathBuf {
     if db == crate::paths::database() {
-        crate::paths::cache_dir().join("articles")
+        // Data, not cache: the database keeps no full text, so these files
+        // are the only copy. Earlier versions kept them in the cache.
+        crate::paths::moved(
+            crate::paths::cache_dir().join("articles"),
+            crate::paths::data_dir().join("articles"),
+        )
     } else {
         // As the Go port does: news.db keeps news-articles.
         let stem = db.file_stem().map_or("db".into(), |s| s.to_string_lossy());

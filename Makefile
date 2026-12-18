@@ -19,18 +19,25 @@ TARGET_FLAG := --target $(TARGET)
 endif
 
 .DEFAULT_GOAL := help
-.PHONY: help build install assets test fmt fmt-check lint doc docs deny msrv check datasets bench train deb rpm clean
+.PHONY: help build install install-service assets test fmt fmt-check lint doc docs deny msrv check datasets bench train deb rpm clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
 		| sort \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
-build: ## Build newspaper and newspaperd (honours TARGET)
+build: ## Build rnews and newspaperd (honours TARGET)
 	$(CARGO) build --release --locked $(TARGET_FLAG)
 
-install: ## Install newspaper and newspaperd into PREFIX/bin
+install: ## Install rnews and newspaperd into PREFIX/bin
 	$(CARGO) install --path . --locked --root $(PREFIX)
+
+install-service: install ## Install newspaperd as your systemd user service
+	mkdir -p $(HOME)/.config/systemd/user
+	sed 's|/usr/bin/newspaperd|$(PREFIX)/bin/newspaperd|' packaging/newspaperd-user.service \
+		> $(HOME)/.config/systemd/user/newspaperd.service
+	systemctl --user daemon-reload
+	@echo "start it with: systemctl --user enable --now newspaperd"
 
 assets: build ## Generate the man pages and shell completions
 	mkdir -p $(ASSETS)

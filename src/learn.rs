@@ -380,9 +380,7 @@ impl Learner {
             let dir = self.dir.join("models");
             std::fs::create_dir_all(&dir)?;
             std::fs::write(dir.join(&name), candidate.to_json())?;
-            let tmp = dir.join("blocks.json.tmp");
-            std::fs::write(&tmp, candidate.to_json())?;
-            std::fs::rename(&tmp, self.current_path())?;
+            crate::paths::write_atomic(&self.current_path(), candidate.to_json().as_bytes())?;
             run.model = Some(name);
             metrics::incr("learn.accepted");
             Some(candidate)
@@ -480,7 +478,7 @@ fn write_example(path: &Path, ex: &Example) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
-    let tmp = path.with_extension("tmp");
+    let tmp = crate::paths::tmp_for(path);
     let mut gz =
         flate2::write::GzEncoder::new(std::fs::File::create(&tmp)?, flate2::Compression::default());
     gz.write_all(serde_json::to_string(ex)?.as_bytes())?;

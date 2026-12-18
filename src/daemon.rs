@@ -954,10 +954,8 @@ impl Daemon {
             {
                 std::fs::create_dir_all(dir)?;
             }
-            let tmp = self.settings().state.with_extension("tmp");
             // Compact: rewritten after every crawl, with thousands of sites.
-            std::fs::write(&tmp, serde_json::to_vec(&list)?)?;
-            std::fs::rename(tmp, &self.settings().state)
+            crate::paths::write_atomic(&self.settings().state, &serde_json::to_vec(&list)?)
         };
         if let Err(e) = write() {
             log::error!("cannot save {}: {e}", self.settings().state.display());

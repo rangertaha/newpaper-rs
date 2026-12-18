@@ -7,15 +7,19 @@
 //! | client configuration | `$XDG_CONFIG_HOME/newspaper/config.toml` (`~/.config/newspaper/config.toml`) |
 //! | service configuration | `$XDG_CONFIG_HOME/newspaper/newspaperd.toml` |
 //! | data: articles database, learned profiles | `$XDG_DATA_HOME/newspaper` (`~/.local/share/newspaper`) |
-//! | cache: seen article URLs, category lists | `$XDG_CACHE_HOME/newspaper` (`~/.cache/newspaper`) |
+//! | data: extracted article texts | `$XDG_DATA_HOME/newspaper/articles` |
+//! | state: the service's sources and schedule | `$XDG_STATE_HOME/newspaper` (`~/.local/state/newspaper`) |
+//! | logs: per-article traces (`spans.jsonl`) | `$XDG_STATE_HOME/newspaper` |
+//! | cache: downloaded pages, seen article URLs, category lists | `$XDG_CACHE_HOME/newspaper` (`~/.cache/newspaper`) |
 //!
 //! Under systemd, the directories the unit asks for (`StateDirectory=`,
-//! `CacheDirectory=`, `ConfigurationDirectory=`) win, so the service uses
-//! `/var/lib/newspaper`, `/var/cache/newspaper` and `/etc/newspaper`
+//! `CacheDirectory=`, `ConfigurationDirectory=`, `LogsDirectory=`) win, so
+//! the service uses `/var/lib/newspaper` (data and state),
+//! `/var/cache/newspaper`, `/var/log/newspaper` and `/etc/newspaper`
 //! (`/etc/newspaper/newspaperd.toml`). The clients' system wide
 //! configuration is `/etc/newspaper/config.toml`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Name of the directories under the base directories.
 pub const APP: &str = "newspaper";
@@ -63,6 +67,66 @@ pub fn data_dir() -> PathBuf {
     systemd_dir("STATE_DIRECTORY").unwrap_or_else(|| xdg("XDG_DATA_HOME", ".local/share"))
 }
 
+/// State directory: what the service keeps between runs that is neither
+/// data nor configuration (its sources and schedule):
+/// `$XDG_STATE_HOME/newspaper` (`~/.local/state/newspaper`), or
+/// `/var/lib/newspaper` under systemd.
+pub fn state_dir() -> PathBuf {
+    systemd_dir("STATE_DIRECTORY").unwrap_or_else(|| xdg("XDG_STATE_HOME", ".local/state"))
+}
+
+/// Logs directory: the trace file. `/var/log/newspaper` under systemd
+/// (`LogsDirectory=`), otherwise [`state_dir`] as XDG says for logs.
+pub fn logs_dir() -> PathBuf {
+    systemd_dir("LOGS_DIRECTORY").unwrap_or_else(state_dir)
+}
+
+/// `new`, after moving `old` there when only `old` exists (files of an
+/// earlier version). If the move fails, `old` stays in use.
+pub fn moved(old: PathBuf, new: PathBuf) -> PathBuf {
+    if new.exists() || !old.exists() || old == new {
+        return new;
+    }
+    if let Some(p) = new.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    match std::fs::rename(&old, &new) {
+        Ok(()) => {
+            log::info!("moved {} to {}", old.display(), new.display());
+            new
+        }
+        Err(e) => {
+            log::warn!("cannot move {} to {}: {e}", old.display(), new.display());
+            old
+        }
+    }
+}
+
+/// A temporary file beside `path`, unique to this write: several workers
+/// may save the same file at once, and each renames its own into place.
+pub fn tmp_for(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let name = path
+        .file_name()
+        .map_or("file".into(), |n| n.to_string_lossy());
+    path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// Writes `bytes` to `path` atomically: a unique temporary file renamed
+/// over it.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = tmp_for(path);
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 /// Cache directory: files that can be deleted at any time.
 pub fn cache_dir() -> PathBuf {
     systemd_dir("CACHE_DIRECTORY").unwrap_or_else(|| xdg("XDG_CACHE_HOME", ".cache"))
@@ -99,9 +163,13 @@ pub fn profiles() -> PathBuf {
     data_dir().join("profiles.json")
 }
 
-/// Default file of the daemon's sources and schedule.
+/// Default file of the daemon's sources and schedule, in [`state_dir`]
+/// (it was in [`data_dir`] before; an existing one is moved).
 pub fn daemon_state() -> PathBuf {
-    data_dir().join("sources.json")
+    moved(
+        data_dir().join("sources.json"),
+        state_dir().join("sources.json"),
+    )
 }
 
 #[cfg(test)]
@@ -116,5 +184,48 @@ mod tests {
         assert_eq!(database().file_name().unwrap(), "articles.db");
         assert_eq!(config_files()[0], PathBuf::from(SYSTEM_CONFIG));
         assert!(user_config().ends_with("newspaper/config.toml"));
+        assert!(state_dir().ends_with(APP));
+        assert_eq!(daemon_state().file_name().unwrap(), "sources.json");
+    }
+
+    #[test]
+    fn concurrent_saves_of_one_file_all_succeed() {
+        // Crawls finishing together each save the profiles: with one shared
+        // temporary name, a rename found it gone ("No such file").
+        let dir = std::env::temp_dir().join(format!("np-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("profiles.json");
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    (0..20).all(|_| write_atomic(&path, format!("{i}").as_bytes()).is_ok())
+                })
+            })
+            .collect();
+        assert!(handles.into_iter().all(|h| h.join().unwrap()));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .parse::<u32>()
+                .is_ok()
+        );
+        // No temporary file is left behind.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn files_of_an_earlier_version_are_moved_once() {
+        let dir = std::env::temp_dir().join(format!("np-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (old, new) = (dir.join("cache/articles"), dir.join("data/articles"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("a.json.gz"), b"x").unwrap();
+        assert_eq!(moved(old.clone(), new.clone()), new);
+        assert!(new.join("a.json.gz").exists() && !old.exists());
+        // Nothing to move: the new place, as is.
+        assert_eq!(moved(old.clone(), new.clone()), new);
+        std::fs::remove_dir_all(dir).ok();
     }
 }

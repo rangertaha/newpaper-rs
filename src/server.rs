@@ -186,12 +186,11 @@ pub fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
     let tr = &file.tracing;
     crate::spans::install(crate::spans::TraceSettings {
         sample: tr.sample.unwrap_or(0.01),
-        file: Some(tr.file.clone().unwrap_or_else(|| {
-            s.state
-                .parent()
-                .map(|d| d.join("spans.jsonl"))
-                .unwrap_or_else(|| "spans.jsonl".into())
-        })),
+        file: Some(
+            tr.file
+                .clone()
+                .unwrap_or_else(|| crate::paths::logs_dir().join("spans.jsonl")),
+        ),
         endpoint: tr.endpoint.clone().filter(|e| !e.is_empty()),
     });
     s.watch = crate::watch::Watch::new(

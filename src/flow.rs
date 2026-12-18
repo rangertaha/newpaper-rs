@@ -586,9 +586,7 @@ impl Weights {
     /// Saves the edges as JSON, atomically.
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         let json = serde_json::to_vec_pretty(&self.states())?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(tmp, path)
+        crate::paths::write_atomic(path, &json)
     }
 
     /// Loads edges saved by [`Weights::save`], if any.

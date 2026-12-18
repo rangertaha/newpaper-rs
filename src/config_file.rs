@@ -192,7 +192,8 @@ section!(
         /// always kept.
         sample: f64,
         /// File the spans are appended to as JSON lines; default
-        /// `spans.jsonl` next to the daemon's state file.
+        /// `spans.jsonl` in the logs folder (`/var/log/newspaper` for the
+        /// system service, `~/.local/state/newspaper` for a user).
         file: PathBuf,
         /// An OpenTelemetry collector (OTLP/HTTP), e.g.
         /// `http://localhost:4318`; spans are also sent there.

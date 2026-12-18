@@ -532,9 +532,7 @@ impl Profiles {
             model: self.model(),
         };
         let json = serde_json::to_vec_pretty(&saved)?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(tmp, path.as_path())
+        crate::paths::write_atomic(path, &json)
     }
 
     /// The file the profiles are saved to.

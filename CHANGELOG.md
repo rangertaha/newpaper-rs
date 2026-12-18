@@ -101,6 +101,21 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- Files in the standard Linux places. Extracted article texts are data,
+  not cache: they moved from `~/.cache/newspaper/articles` to
+  `~/.local/share/newspaper/articles` (`/var/lib/newspaper/articles` for
+  the service), since the database keeps no full text. The service's
+  sources and schedule moved to `$XDG_STATE_HOME/newspaper`
+  (`~/.local/state/newspaper`), its traces to the logs folder
+  (`/var/log/newspaper` under systemd, `LogsDirectory=` in the unit).
+  Files where an earlier version kept them are moved on first use.
+- Release tarball: `install.sh` installs the binaries, man pages,
+  completions, configuration and the systemd service (system-wide or
+  `--user`, `--enable` to start it); `make install-service` installs the
+  user service from source. The tarball step called the old binary name.
+- Documentation: entities, architecture and the competition with the Go
+  port, with charts; the MCP page lists every tool and the agent prompts.
+
 - Entities: built-in word lists (`src/gazetteer.rs`, about 1.2 MB
   compressed). 18,000 well-known people, 3,000 organizations and 5,200
   recurring events and holidays (Wikidata) are typed at once and get

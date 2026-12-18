@@ -2,8 +2,13 @@
 
 `rnews mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
 server on standard input and output. Agents can extract articles, look up
-stored ones, and review them; reviews train the engine like
-`rnews feedback`.
+stored articles, entities and stories, correct them, and manage sites and
+feeds. Reviews and corrections train the engine like `rnews feedback`.
+
+Tools take structured input (a JSON Schema each) and give structured
+output (`structuredContent`, with an output schema). Each tool is marked
+read-only or destructive. The tool names match the Go port (gnews), so an
+agent works the same way with either program.
 
 ## Connecting
 
@@ -18,7 +23,7 @@ Any MCP client:
 ```json
 {
   "mcpServers": {
-    "newspaper": { "command": "newspaper", "args": ["mcp"] }
+    "rnews": { "command": "rnews", "args": ["mcp"] }
   }
 }
 ```
@@ -46,6 +51,31 @@ article.
 | `add_source` | `url`, `only_homepage`?, `limit`?, `server`? | have a server crawl a site |
 | `crawl_now` | `url`?, `server`? | crawl now |
 | `site_profile` | `site` | what was learned about a site |
+| `news_sites` | `url`?, `country`?, `text`?, `limit`? | the built-in list of 14,000+ news sites |
+| `list_sites` | `limit`? | stored sites with article counts and the last fetch |
+| `list_runs` | `limit`? | recent crawls: found, saved, errors |
+| `list_feeds` / `add_feed` / `remove_feed` | | feeds and their schedules |
+| `find_entities` | `search`?, `type`?, `review`?, `limit`? | entities by name or alias; with `review: true`, those most worth checking |
+| `entities_to_review` | `type`?, `limit`? | the same as `find_entities` with `review: true` |
+| `get_entity` | `id` | an entity's profile |
+| `update_entity` | `id`, any of `name`, `type`, `title`, `description`, `add_aliases`, `remove_aliases`, `meta`, `by` | correct an entity |
+| `merge_entities` | `keep`, `drop` | join two entities into one |
+| `delete_entity` | `id` | remove a wrong entity |
+| `related_entities` | `id`, `role`?, `limit`? | entities named with it more often than chance, or its authors |
+| `list_entities` | `type`?, `limit`? | the entities named by the most articles |
+| `search_stories` / `list_stories` / `get_story` | | AI-written stories of groups of articles |
+| `update_story` / `delete_story` | `id`, `title`?, `body`? | correct or remove a story |
+| `delete_article` | `url` or `id` | remove a stored article |
+| `quality_report` | | how well the stored data is extracted |
+| `db_stats` | | counts of stored articles, reviews and crawls |
+| `list_interests` / `add_interest` / `remove_interest` | | keywords, regexes, topics and entities to watch |
+| `list_settings` / `set_setting` | | the server's live settings |
+
+The Go port's names work too: `search_saved_articles`,
+`get_saved_article`, `list_watches`, `get_config`, `update_config` and
+`collect_articles` go to the tools above. Against a server, the tools
+that work on stored data run on the server's database (the `CallTool`
+call), so they give the same results either way.
 
 `submit_review` takes:
 
@@ -59,6 +89,38 @@ article.
 | `rating` | quality of the extraction, 1 to 5 |
 | `source` | who reviews, e.g. `agent:claude` (default `agent:mcp`) |
 | `note` | free text |
+
+## Agents helping
+
+Agents are asked to help, never required to. When an agent connects, the
+server's instructions ask it to fix wrong entities and stories it comes
+across, and to change only what it is sure of. Prompts give it the steps:
+
+| Prompt | Arguments | |
+|---|---|---|
+| `review_entities` | `limit`?, `type`? | check the entities most worth checking; fix type, name and aliases; merge duplicates; delete non-entities; confirm the right ones |
+| `review_stories` | `limit`? | check stories against their sources; fix or delete them |
+| `review_article` | `url` | review one article's extraction |
+| `work_review_queue` | `limit`? | review the pages the classifier is least sure about |
+| `fix_site_extraction` | `site` | find and fix a site's extraction pattern |
+| `add_news_site` | `site` | check and add a news site |
+| `research_topic` | `topic`, `days`? | research recent coverage of a topic |
+| `news_briefing` | | a short briefing from the stories |
+
+Results also carry `next_steps`: when there are entities worth checking,
+the result says so. Each entity carries `review`, its reasons to check it:
+
+| Reason | |
+|---|---|
+| `two_types` | its name is stored under another type too |
+| `misc` | typed `MISC` |
+| `short_person` | a person with a one-word name |
+| `one_article` | named by one article only |
+
+An entity confirmed or corrected gets `checked` (the time), `checked_by`
+and, after a type change, `type_was` in its meta. It is not offered for
+review again, and the correction counts at once in the learned type
+rules ([entities](entities.md)).
 
 ## A review loop
 
