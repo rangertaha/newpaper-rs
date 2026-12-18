@@ -695,6 +695,21 @@ struct State {
     sources: BTreeMap<String, SourceState>,
     paused: bool,
     stop: bool,
+    /// Feeds handed out and not yet read back: listed due again until
+    /// their read ends, so two workers would read one at once.
+    reading: std::collections::HashSet<String>,
+}
+
+/// Clears a source's flag when dropped by a panic, or early: a normal end
+/// has cleared it already, and clearing twice is harmless.
+struct Release<'a>(&'a Daemon, String, fn(&mut SourceState));
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        if let Some(s) = lock(&self.0.state).sources.get_mut(&self.1) {
+            (self.2)(s);
+        }
+    }
 }
 
 /// The daemon: its sources, schedule, store and crawl workers.
@@ -785,6 +800,7 @@ impl Daemon {
                 sources,
                 paused: false,
                 stop: false,
+                reading: Default::default(),
             }),
             changed: Condvar::new(),
             control: std::sync::OnceLock::new(),
@@ -1112,18 +1128,25 @@ impl Daemon {
 
     /// The feeds due for a read, none while paused or stopping.
     pub(crate) fn feeds_due(&self) -> Vec<crate::db::Feed> {
-        {
+        let idle = {
             let st = lock(&self.state);
-            if st.stop || st.paused {
-                return Vec::new();
-            }
+            st.stop || st.paused
+        };
+        if idle {
+            return Vec::new();
         }
-        self.store
+        let due = self
+            .store
             .due_feeds(now(), FEEDS_PER_ROUND)
             .unwrap_or_else(|e| {
                 log::error!("cannot list the feeds due: {e}");
                 Vec::new()
-            })
+            });
+        // Each feed out once: those still queued or being read wait.
+        let mut st = lock(&self.state);
+        due.into_iter()
+            .filter(|f| st.reading.insert(f.url.clone()))
+            .collect()
     }
 
     /// Keeps the feeds a crawl found: those the site links to and its news
@@ -1224,7 +1247,22 @@ impl Daemon {
 
     /// Reads a feed: its new articles are downloaded and stored, and its
     /// next read is scheduled from how many it brought.
-    fn read_feed(&self, mut f: crate::db::Feed) {
+    fn read_feed(&self, f: crate::db::Feed) {
+        // Out of the reading set however the read ends (a panic too).
+        struct Done<'a>(&'a Daemon, String);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                lock(&self.0.state).reading.remove(&self.1);
+            }
+        }
+        let _done = Done(self, f.url.clone());
+        if lock(&self.state).stop {
+            return;
+        }
+        self.read_feed_now(f);
+    }
+
+    fn read_feed_now(&self, mut f: crate::db::Feed) {
         use crate::network;
         // The feeds of a paused site wait with it.
         let paused = lock(&self.state)
@@ -1534,6 +1572,7 @@ impl Daemon {
             s.probing = true;
             s.url.clone()
         };
+        let _free = Release(self, url.clone(), |s| s.probing = false);
         let config = self.config();
         let mut res = crate::network::fetch(&crate::network::FetchRequest::get(&url), &config);
         // A failed TLS handshake: the site may serve plain http only.
@@ -1618,9 +1657,18 @@ impl Daemon {
     }
 
     fn run_crawl(&self, url: &str) {
-        let spec = match lock(&self.state).sources.get(url) {
-            Some(s) => s.clone(),
-            None => return,
+        // A crawl that panics, or is skipped, leaves its site free to be
+        // crawled again (a normal end clears the flag with its schedule).
+        let _free = Release(self, url.to_string(), |s| s.crawling = false);
+        let spec = {
+            let st = lock(&self.state);
+            if st.stop {
+                return;
+            }
+            match st.sources.get(url) {
+                Some(s) => s.clone(),
+                None => return,
+            }
         };
         log::info!("crawling {url}");
         let started = Utc::now();

@@ -45,6 +45,19 @@ pub fn enable(dir: PathBuf) {
     let _ = DIR.set(dir);
 }
 
+/// Where the texts of the database at `db` are kept: the cache's
+/// `articles` for the usual database, beside the file for any other, so two
+/// databases never share (or delete) each other's texts.
+pub fn dir_for(db: &Path) -> PathBuf {
+    if db == crate::paths::database() {
+        crate::paths::cache_dir().join("articles")
+    } else {
+        // As the Go port does: news.db keeps news-articles.
+        let stem = db.file_stem().map_or("db".into(), |s| s.to_string_lossy());
+        db.with_file_name(format!("{stem}-articles"))
+    }
+}
+
 /// The directory articles are kept in, when on.
 pub fn dir() -> Option<&'static Path> {
     DIR.get().map(PathBuf::as_path)
@@ -65,7 +78,10 @@ pub fn put_in(dir: &Path, doc: &Doc) -> std::io::Result<()> {
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = p.with_extension(format!("tmp{}", std::process::id()));
+    // A temp name per writer: two threads saving one URL must not share it.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = p.with_extension(format!("tmp{}.{n}", std::process::id()));
     {
         let f = std::fs::File::create(&tmp)?;
         let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::fast());

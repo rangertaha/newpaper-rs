@@ -1245,7 +1245,8 @@ pub use story_metric::Model as StoryMetric;
 /// What to look for in [`Store::search`]. Empty fields match everything.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Query {
-    /// Words that must all appear in the title, description or text.
+    /// Words that must all appear in the title, description, summary or
+    /// keywords (or the text, when the database keeps it).
     #[serde(default)]
     pub text: String,
     #[serde(default)]
@@ -1405,6 +1406,38 @@ impl article::Model {
         } else {
             self.text.split_whitespace().count() as u32
         }
+    }
+}
+
+/// What a transaction of entity writes did, applied once it commits.
+#[derive(Default)]
+struct Written {
+    /// Links for the cache: (type, key, scope, id, forms).
+    cache: Vec<(String, String, String, i64, Vec<String>)>,
+    /// Types of the entities created.
+    created: Vec<String>,
+    /// Types of the entities linked.
+    found: Vec<String>,
+    articles: u64,
+    /// Articles with a linked author, and with a publisher.
+    authors: u64,
+    publishers: u64,
+    /// One-word forms of a person merged into its full name.
+    merges: u64,
+    /// Articles given at least one link.
+    linked: u64,
+    /// Links the cache settled without reading the entity.
+    from_cache: u64,
+}
+
+/// An entity type as a metric label: one of the five, else MISC.
+fn label_type(t: &str) -> &'static str {
+    match t {
+        "PERSON" => "PERSON",
+        "ORG" => "ORG",
+        "LOCATION" => "LOCATION",
+        "EVENT" => "EVENT",
+        _ => "MISC",
     }
 }
 
@@ -2221,6 +2254,7 @@ impl SqliteStore {
             .iter()
             .map(|(_, e)| self.prepare_entities(&e.entities))
             .collect::<Result<_>>()?;
+        let mut w = Written::default();
         self.block(async {
             use sea_orm::TransactionTrait;
             let txn = self.db.begin().await?;
@@ -2231,11 +2265,72 @@ impl SqliteStore {
                     .filter(article::Column::Id.eq(*id))
                     .exec(&txn)
                     .await?;
-                self.write_entities(&txn, *id, p).await?;
+                self.write_entities(&txn, *id, p, &mut w).await?;
             }
             txn.commit().await
         })?;
+        self.committed(w);
         Ok(())
+    }
+
+    /// The stored entities' gauges (the Go port's names): per type, linked
+    /// to Wikidata, names under two types, one-word names split from a
+    /// person's, and article links.
+    pub fn entity_gauges(&self) -> Result<()> {
+        use crate::metrics::set_gauge;
+        for (t, n) in self.sql_groups("SELECT type, count(*) FROM entities GROUP BY 1")? {
+            set_gauge(
+                &format!("entities{{type=\"{}\"}}", label_type(&t)),
+                n as f64,
+            );
+        }
+        set_gauge(
+            "entities.linked",
+            self.sql_number("SELECT count(*) FROM entities WHERE meta LIKE '%\"wikidata\"%'")?,
+        );
+        set_gauge(
+            "entities.cross_type",
+            self.sql_number(
+                "SELECT count(*) FROM (SELECT key FROM entities GROUP BY key \
+                 HAVING count(DISTINCT type) > 1)",
+            )?,
+        );
+        set_gauge(
+            "entities.split_names",
+            self.sql_number(
+                "SELECT count(*) FROM entities e WHERE e.type IN ('PERSON', 'MISC') \
+                 AND instr(e.key, ' ') = 0 AND EXISTS (SELECT 1 FROM names n \
+                 JOIN entities p ON p.id = n.entity AND p.type = 'PERSON' \
+                 AND instr(p.key, ' ') > 0 WHERE lower(n.name) = e.key)",
+            )?,
+        );
+        set_gauge(
+            "entity.mentions",
+            self.sql_number("SELECT count(*) FROM mentions")?,
+        );
+        Ok(())
+    }
+
+    /// After a commit: the new links go into the cache, and the counts to
+    /// the metrics.
+    fn committed(&self, w: Written) {
+        for (t, key, scope, id, forms) in &w.cache {
+            self.links.put(t, key, scope, *id, forms);
+        }
+        // Named as the Go port names them, so both are read alike.
+        use crate::metrics::add;
+        add("entity.articles{has=\"entities\"}", w.linked);
+        add("entity.articles{has=\"none\"}", w.articles - w.linked);
+        add("entity.articles{has=\"authors\"}", w.authors);
+        add("entity.articles{has=\"publisher\"}", w.publishers);
+        add("entity.merges", w.merges);
+        add("entity.cache_hits", w.from_cache);
+        for t in &w.found {
+            crate::metrics::incr(&format!("entities.found{{type=\"{}\"}}", label_type(t)));
+        }
+        for t in &w.created {
+            crate::metrics::incr(&format!("entities.created{{type=\"{}\"}}", label_type(t)));
+        }
     }
 
     /// The cleaned names of an article's entities, grouped: what
@@ -2276,6 +2371,7 @@ impl SqliteStore {
         db: &sea_orm::DatabaseTransaction,
         article_id: i64,
         p: &PreparedEntities<'_>,
+        w: &mut Written,
     ) -> std::result::Result<(), sea_orm::DbErr> {
         let (named, given, groups) = (&p.named, &p.given, &p.groups);
         let links_cache = &self.links;
@@ -2317,6 +2413,8 @@ impl SqliteStore {
         // publisher, none).
         let mut links: std::collections::BTreeMap<i64, (String, i64)> = Default::default();
         let mut resolved: Vec<i64> = Vec::new();
+        // Each linked entity's type, for the metrics.
+        let mut kinds: std::collections::HashMap<i64, String> = Default::default();
         for g in groups.iter() {
             let members: Vec<&NamedEntity> = g.members.iter().map(|&i| given[i]).collect();
             let wikidata = members
@@ -2330,6 +2428,13 @@ impl SqliteStore {
                 .max_by_key(|r| role_rank(r))
                 .unwrap_or("");
             let key = entity_key(&g.name);
+            // Short forms of a person taken into its full name.
+            if g.entity_type == "PERSON" && g.name.split_whitespace().count() > 1 {
+                w.merges += forms
+                    .iter()
+                    .filter(|f| f.split_whitespace().count() == 1)
+                    .count() as u64;
+            }
             let scope = crate::linkcache::scope(role, &site, &top_topic);
             // A Wikidata id settles it by the rules; the cache is for
             // names alone.
@@ -2372,6 +2477,7 @@ impl SqliteStore {
                 if role == "author" {
                     writers.push((f, g.name.clone()));
                 }
+                kinds.insert(f, g.entity_type.clone());
                 let l = links.entry(f).or_default();
                 for e in &members {
                     l.1 += Ord::max(e.mentions, 1);
@@ -2430,7 +2536,7 @@ impl SqliteStore {
                             .unwrap_or_default()
                             .to_string()
                     };
-                    entity::ActiveModel {
+                    let new = entity::ActiveModel {
                         entity_type: Set(g.entity_type.clone()),
                         key: Set(entity_key(&g.name)),
                         name: Set(g.name.clone()),
@@ -2446,17 +2552,28 @@ impl SqliteStore {
                     }
                     .insert(db)
                     .await?
-                    .id
+                    .id;
+                    w.created.push(g.entity_type.clone());
+                    new
                 }
             };
             add_forms(db, id, g).await?;
             if cacheable && wikidata.is_none() {
-                links_cache.put(&g.entity_type, &key, &scope, id, &forms);
+                // Into the cache once the transaction commits: a new id
+                // rolled back must not be linked from it.
+                w.cache.push((
+                    g.entity_type.clone(),
+                    key.clone(),
+                    scope.clone(),
+                    id,
+                    forms.clone(),
+                ));
             }
             resolved.push(id);
             if role == "author" {
                 writers.push((id, g.name.clone()));
             }
+            kinds.insert(id, g.entity_type.clone());
             let l = links.entry(id).or_default();
             for e in &members {
                 l.1 += Ord::max(e.mentions, 1);
@@ -2464,6 +2581,14 @@ impl SqliteStore {
                     l.0 = e.role.clone();
                 }
             }
+        }
+        w.articles += 1;
+        w.linked += u64::from(!links.is_empty());
+        w.from_cache += fresh.len() as u64;
+        w.authors += u64::from(links.values().any(|(r, _)| r == "author"));
+        w.publishers += u64::from(links.values().any(|(r, _)| r == "publisher"));
+        for id in links.keys() {
+            w.found.push(kinds.get(id).cloned().unwrap_or_default());
         }
         for (&entity_id, (role, mentions)) in &links {
             article_entity::ActiveModel {
@@ -2676,11 +2801,14 @@ async fn put_article(
             saved_at: chrono::Utc::now().to_rfc3339(),
         });
     let mut data = data;
-    if kept && let Some(o) = data.as_object_mut() {
-        for k in ["text", "html", "article_html"] {
-            o.remove(k);
-        }
+    if let Some(o) = data.as_object_mut() {
+        // Its length, whichever way its text is kept.
         o.insert("words".into(), a.text.split_whitespace().count().into());
+        if kept {
+            for k in ["text", "html", "article_html"] {
+                o.remove(k);
+            }
+        }
     }
     let mut m = article::ActiveModel {
         url: Set(a.url.clone()),
@@ -2692,8 +2820,8 @@ async fn put_article(
         images: Set(json_list(a.images.iter().cloned())),
         article_score: Set(a.article_score),
         data: Set(data),
-        // The page is in the download cache, not here.
-        html_gz: Set(None),
+        // Pages are no longer stored (the download cache has them); a row
+        // that has one keeps it.
         publisher: Set(crate::insight::publisher_of(a)),
         updated_at: Set(now),
         ..Default::default()
@@ -2831,6 +2959,9 @@ impl Store for SqliteStore {
                 article::Column::Title
                     .contains(w)
                     .or(article::Column::Description.contains(w))
+                    .or(article::Column::Summary.contains(w))
+                    .or(article::Column::Keywords.contains(w))
+                    // Texts kept in the cache leave this column empty.
                     .or(article::Column::Text.contains(w)),
             );
         }
@@ -2876,19 +3007,19 @@ impl Store for SqliteStore {
     }
 
     fn delete(&self, id: i64) -> Result<bool> {
-        // Its text kept in the cache goes with it.
-        if crate::textcache::dir().is_some()
-            && let Some(url) = self.block(
+        // Its text kept in the cache goes with it, once the row is gone.
+        let url = if crate::textcache::dir().is_some() {
+            self.block(
                 article::Entity::find_by_id(id)
                     .select_only()
                     .column(article::Column::Url)
                     .into_tuple::<String>()
                     .one(&self.db),
             )?
-        {
-            crate::textcache::remove(&url);
-        }
-        Ok(self
+        } else {
+            None
+        };
+        let gone = self
             .block(async {
                 revision::Entity::delete_many()
                     .filter(revision::Column::ArticleId.eq(id))
@@ -2923,7 +3054,11 @@ impl Store for SqliteStore {
                 article::Entity::delete_by_id(id).exec(&self.db).await
             })?
             .rows_affected
-            > 0)
+            > 0;
+        if gone && let Some(url) = url {
+            crate::textcache::remove(&url);
+        }
+        Ok(gone)
     }
 
     fn review_queue(&self, limit: u64) -> Result<Vec<StoredArticle>> {
@@ -3448,12 +3583,15 @@ impl Store for SqliteStore {
 
     fn set_article_entities(&self, article_id: i64, entities: &[NamedEntity]) -> Result<()> {
         let prepared = self.prepare_entities(entities)?;
+        let mut w = Written::default();
         self.block(async {
             // One commit for the article's links, not one per row.
             let txn = self.db.begin().await?;
-            self.write_entities(&txn, article_id, &prepared).await?;
+            self.write_entities(&txn, article_id, &prepared, &mut w)
+                .await?;
             txn.commit().await
         })?;
+        self.committed(w);
         Ok(())
     }
 

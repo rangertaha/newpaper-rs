@@ -539,12 +539,13 @@ impl Weights {
     /// item ([`FUSE_PASSED`]), after [`WARMUP`] outcomes, into a node that
     /// is quick ([`FUSE_MS`] an item) and fed by it alone, is fused, so the
     /// two run as one; it comes apart when that no longer holds. `nodes`
-    /// gives each node's mean service time and in-edges. Gives the fused
-    /// edges' count.
-    pub fn compress(&self, nodes: &HashMap<String, (f64, usize)>) -> usize {
+    /// gives each node's mean service time, in-edges, and whether it may
+    /// run inline (not a batching node, nor one held to one replica).
+    /// Gives the fused edges' count.
+    pub fn compress(&self, nodes: &HashMap<String, (f64, usize, bool)>) -> usize {
         let mut fused = 0;
         for e in lock(&self.edges).iter_mut() {
-            let (ms, ins) = nodes.get(&e.to).copied().unwrap_or((f64::MAX, 0));
+            let (ms, ins, inline) = nodes.get(&e.to).copied().unwrap_or((f64::MAX, 0, false));
             if ms.is_finite() {
                 e.cost_ms = ms;
             }
@@ -553,7 +554,8 @@ impl Weights {
                 && e.passed >= FUSE_PASSED
                 && e.loss <= FUSE_LOSS
                 && ms <= FUSE_MS
-                && ins == 1;
+                && ins == 1
+                && inline;
             fused += usize::from(e.fused);
         }
         fused
@@ -633,7 +635,15 @@ fn normal() -> f64 {
 /// A number in 0..1 from a cheap generator: enough for exploring.
 fn fastrand_f32() -> f32 {
     use std::cell::Cell;
-    thread_local!(static S: Cell<u64> = Cell::new(0x9e37_79b9_7f4a_7c15 ^ std::process::id() as u64));
+    // Seeded per thread (its stack address and the clock), so replicas do
+    // not all draw the same numbers.
+    thread_local!(static S: Cell<u64> = Cell::new({
+        let here = 0u8;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos() as u64);
+        (0x9e37_79b9_7f4a_7c15 ^ (&here as *const u8 as u64) ^ (nanos << 20)) | 1
+    }));
     S.with(|s| {
         let mut x = s.get();
         x ^= x << 13;
@@ -752,14 +762,17 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
 
     fn spawn(&self, s: &Arc<Stage<T>>) {
         s.live.fetch_add(1, Ordering::SeqCst);
+        let s2 = Arc::clone(s);
         let (s, stop) = (Arc::clone(s), Arc::clone(&self.stop));
         let name = format!("flow-{}", s.name);
         let started = std::thread::Builder::new().name(name).spawn(move || {
             worker(&s, &stop);
         });
-        if started.is_err() {
-            // No thread to be had: run with fewer replicas.
-            log::warn!("flow: cannot start a worker");
+        if let Err(e) = started {
+            // No thread to be had: run with fewer replicas, and count only
+            // those running.
+            s2.live.fetch_sub(1, Ordering::SeqCst);
+            log::warn!("flow: cannot start a worker: {e}");
         }
     }
 
@@ -949,12 +962,19 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
                 *ins.entry(o.name.clone()).or_default() += 1;
             }
         }
-        let nodes: HashMap<String, (f64, usize)> = self
+        // A batching node, or one held to a single replica (a writer),
+        // keeps its own workers: run inline, every caller would be one.
+        let inline: HashMap<String, bool> = stages
+            .iter()
+            .map(|s| (s.name.clone(), s.batch <= 1 && s.bounds.max != 1))
+            .collect();
+        let nodes: HashMap<String, (f64, usize, bool)> = self
             .snapshot()
             .into_iter()
             .map(|n| {
                 let i = ins.get(&n.name).copied().unwrap_or(0);
-                (n.name, (n.service_ms, i))
+                let ok = inline.get(&n.name).copied().unwrap_or(false);
+                (n.name, (n.service_ms, i, ok))
             })
             .collect();
         let fused = self.weights.compress(&nodes);
@@ -1523,10 +1543,10 @@ mod tests {
             w.add("a", "slow", cfg),
         );
         let mut nodes = HashMap::new();
-        nodes.insert("good".to_string(), (1.0, 1));
-        nodes.insert("bad".to_string(), (1.0, 1));
+        nodes.insert("good".to_string(), (1.0, 1, true));
+        nodes.insert("bad".to_string(), (1.0, 1, true));
         // As good as `good`, at fifty times the work.
-        nodes.insert("slow".to_string(), (500.0, 1));
+        nodes.insert("slow".to_string(), (500.0, 1, true));
         w.compress(&nodes);
         for _ in 0..300 {
             for (e, y) in [(good, 0.9), (bad, 0.2), (slow, 0.9)] {
@@ -1546,7 +1566,7 @@ mod tests {
         let w = Weights::default();
         let e = w.add("a", "b", EdgeConfig::default());
         let mut nodes = HashMap::new();
-        nodes.insert("b".to_string(), (0.5, 1));
+        nodes.insert("b".to_string(), (0.5, 1, true));
         for _ in 0..WARMUP {
             let (x, p, _) = w.forward(e, &[1.0], 0.5);
             w.backprop(&[Hit { edge: e, x, p }], 1.0);
@@ -1558,13 +1578,16 @@ mod tests {
         assert_eq!(w.compress(&nodes), 1);
         assert!(w.fused(e));
         // A slow node, or a second way in, keeps them apart.
-        nodes.insert("b".to_string(), (50.0, 1));
+        nodes.insert("b".to_string(), (50.0, 1, true));
         assert_eq!(w.compress(&nodes), 0);
-        nodes.insert("b".to_string(), (0.5, 2));
+        nodes.insert("b".to_string(), (0.5, 2, true));
+        assert_eq!(w.compress(&nodes), 0);
+        // Never into a batching or single-replica node.
+        nodes.insert("b".to_string(), (0.5, 1, false));
         assert_eq!(w.compress(&nodes), 0);
         // Unseen outcomes: its loss rises and it comes apart (until it
         // has learned them too).
-        nodes.insert("b".to_string(), (0.5, 1));
+        nodes.insert("b".to_string(), (0.5, 1, true));
         for _ in 0..40 {
             let (x, p, _) = w.forward(e, &[1.0], 0.5);
             w.backprop(&[Hit { edge: e, x, p }], 0.0);

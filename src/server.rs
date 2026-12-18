@@ -255,7 +255,7 @@ pub fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
         crate::paths::cache_dir().display()
     );
     // Articles' texts are kept in the cache, the database keeps metadata.
-    crate::textcache::enable(crate::paths::cache_dir().join("articles"));
+    crate::textcache::enable(crate::textcache::dir_for(&s.db));
     let d = Daemon::new(s, c)?;
     if file.learning_enabled() {
         let l = std::sync::Arc::new(crate::learn::Learner::new(
