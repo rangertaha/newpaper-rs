@@ -287,6 +287,22 @@ All notable changes to this project are kept here. The format follows
 
 ### Added
 
+- MCP tools under the Go port's names, on a local database or a server's
+  (through a new `CallTool` RPC, so results are the same either way):
+  `find_entities` (with `review: true` for those worth checking),
+  `get_entity`, `update_entity`, `delete_entity`, `merge_entities`,
+  `search_stories`, `update_story`, `delete_story`, `delete_article`,
+  `list_sites`, `list_runs`, `list_feeds`, `add_feed`, `remove_feed`; and
+  `search_saved_articles`, `get_saved_article`, `list_watches`,
+  `get_config`, `update_config`, `collect_articles` for tools named
+  otherwise here. Each entity carries `review`: why it is worth a look
+  (`two_types`, `misc`, `short_person`, `one_article`).
+- Connected agents are invited to help, never required: the server's
+  instructions ask them to fix entities and stories they notice are wrong,
+  prompts `review_entities` and `review_stories` walk them through a
+  batch, and `next_steps` in results says when something is worth a look.
+  Corrections are labels: `meta.checked`, `checked_by` and `type_was`.
+
 - Rules shared by scope (`rules` table, the Go port's schema): an
   extraction or URL rule (CSS, XPath, regex, URL pattern) is stored once
   for `global`, a publishing platform (`cms:wordpress`, `cms:blox`,

@@ -182,6 +182,12 @@ pub fn output_schema(tool: &str) -> Value {
             "What was learned about a site.",
         ),
         "db_stats" => object(json!({}), "Counts of stored articles, reviews and crawls."),
+        "find_entities" | "entities_to_review" => object(
+            json!({"entities": {"type": "array", "items": {"type": "object"}},
+                   "next_steps": {"type": "array", "items": {"type": "string"}}}),
+            "Named entities.",
+        ),
+        "search_stories" => list("stories", json!({"type": "object"}), "Stories."),
         _ => json!({"type": "object"}),
     }
 }
@@ -204,6 +210,13 @@ pub fn annotations(tool: &str) -> Value {
             | "list_settings"
             | "quality_report"
             | "news_sites"
+            | "find_entities"
+            | "get_entity"
+            | "entities_to_review"
+            | "search_stories"
+            | "list_sites"
+            | "list_runs"
+            | "list_feeds"
     );
     // Tools that reach the web rather than only stored data.
     let open_world = matches!(
@@ -212,7 +225,10 @@ pub fn annotations(tool: &str) -> Value {
     );
     json!({
         "readOnlyHint": read_only || matches!(tool, "build_source"),
-        "destructiveHint": false,
+        "destructiveHint": matches!(
+            tool,
+            "delete_entity" | "merge_entities" | "delete_story" | "delete_article" | "remove_feed"
+        ),
         "idempotentHint": read_only
             || matches!(tool, "add_source" | "submit_review" | "add_interest" | "remove_interest"),
         "openWorldHint": open_world,
@@ -365,6 +381,29 @@ struct Prompt {
 }
 
 const PROMPTS: &[Prompt] = &[
+    Prompt {
+        name: "review_entities",
+        title: "Review named entities",
+        about: "Check the entities this server is least sure of and correct the wrong ones; corrections train the entity typing.",
+        args: &[
+            ("limit", "How many entities to check (default 10).", false),
+            (
+                "type",
+                "Only this type (PERSON, ORG, LOCATION, EVENT, MISC).",
+                false,
+            ),
+        ],
+        text: "Help this news server get its named entities right.\n\n1. Call find_entities with review true, limit {limit} (and type {type} if given). Each entity's review field says why it is listed.\n2. For each entity, look at its name, type, aliases and, when unsure, a few of its articles (search_articles with entity set to its name).\n3. Fix only what you are sure of:\n   - wrong type (a company typed PERSON, a city typed ORG): update_entity with the right type;\n   - wrong or partial name (\"Smith of Acme\"): update_entity with the right name;\n   - the same thing as another entity (\"Biden\" and \"Joe Biden\"): find_entities for the other, then merge_entities keeping the fuller one;\n   - not a name at all (a headline fragment, a common word): delete_entity;\n   - right as it is: update_entity with meta {\"checked_by\": \"agent\"}, so it is not listed again.\n5. Report in a few lines how many you checked and what you changed.",
+        needs_db: true,
+    },
+    Prompt {
+        name: "review_stories",
+        title: "Review stories",
+        about: "Check the newest stories for mixed events and poor titles.",
+        args: &[("limit", "How many stories to check (default 10).", false)],
+        text: "Help this news server keep its stories clean.\n\n1. Call search_stories with limit {limit}.\n2. Open each with get_story and read its sources' titles.\n3. A story whose sources are about different events: delete_story (its articles can form new stories). A title that misstates the event: update_story with a short, factual title.\n4. Leave good stories alone and report what you changed.",
+        needs_db: true,
+    },
     Prompt {
         name: "review_article",
         title: "Review an extracted article",

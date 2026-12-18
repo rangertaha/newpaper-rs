@@ -15,6 +15,8 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
 
+#[cfg(feature = "db")]
+use crate::db::Store;
 use crate::{Article, Config, Feedback, Profiles};
 
 mod spec;
@@ -26,12 +28,37 @@ const VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 pub struct Server {
     pub config: Config,
     #[cfg(feature = "db")]
-    pub store: Option<Box<dyn crate::db::Store>>,
+    pub store: Option<std::sync::Arc<crate::db::SqliteStore>>,
     /// The newspaperd servers: stored articles, reviews and crawls go to
     /// them.
     #[cfg(feature = "client")]
     pub pool: Option<crate::client::Pool>,
 }
+
+/// The tools on stored data a server runs for a client ([`Server::call`]
+/// through its `CallTool` RPC): `rnews mcp` with servers forwards them.
+pub const STORE_TOOLS: &[&str] = &[
+    "find_entities",
+    "get_entity",
+    "entities_to_review",
+    "update_entity",
+    "delete_entity",
+    "merge_entities",
+    "search_stories",
+    "update_story",
+    "delete_story",
+    "delete_article",
+    "list_sites",
+    "list_runs",
+    "list_feeds",
+    "add_feed",
+    "remove_feed",
+    "list_entities",
+    "related_entities",
+    "list_stories",
+    "get_story",
+    "quality_report",
+];
 
 fn schema(props: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": props, "required": required})
@@ -148,6 +175,49 @@ fn tools(with_db: bool, with_servers: bool) -> Vec<Value> {
                    "inputSchema": schema(json!({}), &[])}),
             json!({"name": "db_stats", "description": "Counts of stored articles, reviews and crawls.",
                    "inputSchema": schema(json!({}), &[])}),
+            json!({"name": "find_entities", "description": "Named entities by part of a name or alias (\"TYPE:part\" narrows the type), with type, title, description, aliases, meta and article counts; without search, the most named.",
+                   "inputSchema": schema(json!({
+                       "search": {"type": "string"},
+                       "type": {"type": "string", "enum": ["PERSON", "ORG", "LOCATION", "EVENT", "MISC"]},
+                       "review": {"type": "boolean", "description": "List the entities most worth checking (stored under two types, MISC, a one-word PERSON), not checked yet."},
+                       "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Most entities (default 20)."}}), &[])}),
+            json!({"name": "get_entity", "description": "One named entity by id.",
+                   "inputSchema": schema(json!({"id": {"type": "integer"}}), &["id"])}),
+            json!({"name": "entities_to_review", "description": "Entities worth a second look (from one site only, of type MISC, or stored under two types), the most named first, none corrected yet. Fix each with update_entity, merge_entities or delete_entity; leave right ones alone.",
+                   "inputSchema": schema(json!({
+                       "type": {"type": "string", "enum": ["PERSON", "ORG", "LOCATION", "EVENT", "MISC"]},
+                       "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Most entities (default 20)."}}), &[])}),
+            json!({"name": "update_entity", "description": "Correct a named entity: its name (the old one stays an alias), type, title, description, aliases or meta. Refused if another entity has the new name and type (merge them). Corrections train the entity typing.",
+                   "inputSchema": schema(json!({
+                       "id": {"type": "integer"},
+                       "name": {"type": "string"},
+                       "type": {"type": "string", "enum": ["PERSON", "ORG", "LOCATION", "EVENT", "MISC"]},
+                       "title": {"type": "string"}, "description": {"type": "string"},
+                       "add_aliases": {"type": "array", "items": {"type": "string"}},
+                       "remove_aliases": {"type": "array", "items": {"type": "string"}},
+                       "meta": {"type": "object", "description": "Keys to set; null removes one."}}), &["id"])}),
+            json!({"name": "delete_entity", "description": "Delete an entity that is not one (a headline fragment, a common word) and its links to articles; the articles stay.",
+                   "inputSchema": schema(json!({"id": {"type": "integer"}}), &["id"])}),
+            json!({"name": "merge_entities", "description": "Fold a duplicate entity into the one that stays: its mentions, names and aliases move over. Refused when their Wikidata ids differ.",
+                   "inputSchema": schema(json!({"keep_id": {"type": "integer"}, "drop_id": {"type": "integer"}}), &["keep_id", "drop_id"])}),
+            json!({"name": "search_stories", "description": "Stories (groups of articles about one event), the newest first, with their metrics.",
+                   "inputSchema": schema(json!({"limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Most stories (default 20)."}}), &[])}),
+            json!({"name": "update_story", "description": "Edit a story: its title, or its summary written by hand.",
+                   "inputSchema": schema(json!({"id": {"type": "integer"}, "title": {"type": "string"}, "body": {"type": "string"}}), &["id"])}),
+            json!({"name": "delete_story", "description": "Delete a story (one that mixes unrelated events); its articles stay and can form new stories.",
+                   "inputSchema": schema(json!({"id": {"type": "integer"}}), &["id"])}),
+            json!({"name": "delete_article", "description": "Delete a stored article with its text, entity links and topics.",
+                   "inputSchema": schema(json!({"url": {"type": "string"}, "id": {"type": "integer"}}), &[])}),
+            json!({"name": "list_sites", "description": "Sites with stored articles: how many and the newest.",
+                   "inputSchema": schema(json!({"limit": {"type": "integer", "minimum": 1, "maximum": 1000}}), &[])}),
+            json!({"name": "list_runs", "description": "Recent crawl runs and what each found and saved.",
+                   "inputSchema": schema(json!({"site": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}), &[])}),
+            json!({"name": "list_feeds", "description": "Feeds (RSS, Atom, JSON Feed, news sitemaps): kind, schedule, next check, items found.",
+                   "inputSchema": schema(json!({"site": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 1000}}), &[])}),
+            json!({"name": "add_feed", "description": "Check a feed for new articles from now on.",
+                   "inputSchema": schema(json!({"url": {"type": "string"}}), &["url"])}),
+            json!({"name": "remove_feed", "description": "Stop checking a feed; its saved articles stay.",
+                   "inputSchema": schema(json!({"feed": {"type": "string", "description": "The feed's URL."}}), &["feed"])}),
         ]);
     }
     for tool in &mut t {
@@ -214,6 +284,16 @@ impl Server {
 
     /// Runs a tool; `Err` is reported to the agent as a tool error.
     pub fn call(&self, name: &str, a: &Value) -> Result<Value, String> {
+        // The Go port's names for tools this server has under others.
+        let name = match name {
+            "search_saved_articles" => "search_articles",
+            "get_saved_article" => "get_article",
+            "list_watches" => "list_interests",
+            "get_config" => "list_settings",
+            "update_config" => "set_setting",
+            "collect_articles" => "crawl_now",
+            n => n,
+        };
         #[cfg(feature = "client")]
         if let Some(pool) = &self.pool
             && let Some(r) = remote::call(pool, name, a)
@@ -448,6 +528,173 @@ impl Server {
                     _ => Ok(serde_json::to_value(s.stats().map_err(e)?).map_err(|x| x.to_string())?),
                 }
             }
+            #[cfg(feature = "db")]
+            "find_entities" | "get_entity" | "entities_to_review" | "update_entity"
+            | "delete_entity" | "merge_entities" => {
+                let s = self.store.as_ref().ok_or("no database")?;
+                let id = |k: &str| {
+                    a.get(k)
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| format!("{k} is required"))
+                };
+                let n = a
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20)
+                    .clamp(1, 200);
+                let one = |m: crate::db::Entity| {
+                    let mut v = crate::db::entity_json(&m);
+                    v["review"] = json!(s.review_reasons(&m).unwrap_or_default());
+                    v
+                };
+                match name {
+                    "find_entities" if a.get("review").and_then(Value::as_bool) == Some(true) => {
+                        let rows = s
+                            .uncertain_entities(n.min(100), arg_str(a, "type"))
+                            .map_err(e)?;
+                        Ok(json!({"entities": rows.into_iter().map(one).collect::<Vec<_>>()}))
+                    }
+                    "find_entities" => {
+                        let q = arg_str(a, "search").unwrap_or("").trim();
+                        let (t, q) = match q.split_once(':') {
+                            Some((t, rest)) if crate::db::entity_type::parse(t).is_some() => {
+                                (crate::db::entity_type::parse(t), rest.trim())
+                            }
+                            _ => (
+                                arg_str(a, "type").and_then(crate::db::entity_type::parse),
+                                q,
+                            ),
+                        };
+                        let mut rows = if q.is_empty() {
+                            s.top_entities(t, n).map_err(e)?
+                        } else {
+                            s.find_entities(q).map_err(e)?
+                        };
+                        rows.retain(|m| t.is_none_or(|t| m.entity_type == t));
+                        rows.truncate(n as usize);
+                        let mut v =
+                            json!({"entities": rows.into_iter().map(one).collect::<Vec<_>>()});
+                        if let Ok(u) = s.uncertain_entities(1, None)
+                            && !u.is_empty()
+                        {
+                            v["next_steps"] = json!([
+                                "Some entities may be wrong. If you have a moment, call find_entities with review true and correct what you are sure of (update_entity, merge_entities, delete_entity); update_entity with meta {\"checked_by\": \"agent\"} confirms one as right."
+                            ]);
+                        }
+                        Ok(v)
+                    }
+                    "get_entity" => Ok(one(s.entity(id("id")?).map_err(e)?.ok_or("not found")?)),
+                    "entities_to_review" => {
+                        let rows = s
+                            .uncertain_entities(n.min(100), arg_str(a, "type"))
+                            .map_err(e)?;
+                        Ok(json!({
+                            "entities": rows.into_iter().map(one).collect::<Vec<_>>(),
+                            "next_steps": ["For each: wrong type, update_entity with the right one; a duplicate of another, merge_entities; not a name at all, delete_entity; right, update_entity with meta {\"checked_by\": \"agent\"}. Change only what you are sure of."]
+                        }))
+                    }
+                    "update_entity" => {
+                        let mut edit: crate::db::EntityEdit =
+                            serde_json::from_value(a.clone()).map_err(|x| x.to_string())?;
+                        edit.by.get_or_insert_with(|| "agent".into());
+                        Ok(one(s.update_entity(id("id")?, &edit).map_err(e)?))
+                    }
+                    "delete_entity" => {
+                        Ok(json!({"deleted": s.delete_entity(id("id")?).map_err(e)?}))
+                    }
+                    _ => Ok(one(s
+                        .merge_entities(id("keep_id")?, id("drop_id")?)
+                        .map_err(e)?)),
+                }
+            }
+            #[cfg(feature = "db")]
+            "search_stories" => {
+                let s = self.store.as_ref().ok_or("no database")?;
+                let n = a
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20)
+                    .clamp(1, 100);
+                Ok(json!({"stories": s.stories(n).map_err(e)?}))
+            }
+            #[cfg(feature = "db")]
+            "update_story" | "delete_story" => {
+                let s = self.store.as_ref().ok_or("no database")?;
+                let id = a
+                    .get("id")
+                    .and_then(Value::as_i64)
+                    .ok_or("id is required")?;
+                if name == "delete_story" {
+                    return Ok(json!({"deleted": s.delete_story(id).map_err(e)?}));
+                }
+                Ok(serde_json::to_value(
+                    s.update_story(id, arg_str(a, "title"), arg_str(a, "body"))
+                        .map_err(e)?,
+                )
+                .map_err(|x| x.to_string())?)
+            }
+            #[cfg(feature = "db")]
+            "delete_article" => {
+                let s = self.store.as_ref().ok_or("no database")?;
+                let id = match (a.get("id").and_then(Value::as_i64), arg_str(a, "url")) {
+                    (Some(id), _) => id,
+                    (None, Some(u)) => s.get_by_url(u).map_err(e)?.ok_or("not found")?.id,
+                    _ => return Err("give url or id".into()),
+                };
+                Ok(json!({"deleted": s.delete(id).map_err(e)?}))
+            }
+            #[cfg(feature = "db")]
+            "list_sites" | "list_runs" | "list_feeds" | "add_feed" | "remove_feed" => {
+                let s = self.store.as_ref().ok_or("no database")?;
+                let n = a
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(100)
+                    .clamp(1, 1000);
+                match name {
+                    "list_sites" => Ok(json!({"sites": s.list_sites(n).map_err(e)?})),
+                    "list_runs" => Ok(json!({"runs": s
+                        .crawl_runs(arg_str(a, "site"), n.min(200))
+                        .map_err(e)?
+                        .into_iter()
+                        .map(|r| json!({
+                            "site": r.site, "started": r.started_at.to_rfc3339(),
+                            "finished": r.finished_at.to_rfc3339(), "found": r.found,
+                            "saved": r.new_articles, "errors": r.errors, "metrics": r.metrics,
+                        }))
+                        .collect::<Vec<_>>()})),
+                    "list_feeds" => Ok(json!({"feeds": serde_json::to_value(
+                        s.feeds(arg_str(a, "site"), n).map_err(e)?
+                    ).map_err(|x| x.to_string())?})),
+                    "add_feed" => {
+                        let url = arg_str(a, "url").ok_or("url is required")?;
+                        let site = crate::urls::get_domain(url);
+                        let (f, added) = s
+                            .add_feed(
+                                &crate::db::NewFeed {
+                                    url: url.to_string(),
+                                    site,
+                                    kind: "rss".into(),
+                                    title: String::new(),
+                                    found_on: "mcp".into(),
+                                    // Read at once, then every 15 minutes
+                                    // until the server's schedule adapts.
+                                    next_read: chrono::Utc::now().timestamp(),
+                                    interval: 900,
+                                },
+                                true,
+                            )
+                            .map_err(e)?;
+                        Ok(
+                            json!({"feed": serde_json::to_value(f).map_err(|x| x.to_string())?, "added": added}),
+                        )
+                    }
+                    _ => {
+                        let url = arg_str(a, "feed").ok_or("feed is required")?;
+                        Ok(json!({"removed": s.disable_feed(url).map_err(e)?}))
+                    }
+                }
+            }
             _ => Err(format!("unknown tool {name}")),
         }
     }
@@ -499,7 +746,7 @@ impl Server {
                         "prompts": {"listChanged": false}
                     },
                     "serverInfo": {"name": "newspaper", "title": "newspaper", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "News collection: extract articles, search stored ones, read AI-written stories of the same event, and review extractions (submit_review trains the engine). Every tool returns one JSON object described by its outputSchema. Read newspaper://guide first; prompts give ready workflows (review_article, research_topic, news_briefing, add_news_site, fix_site_extraction)."
+                    "instructions": "News collection: extract articles, search stored ones, read AI-written stories of the same event, and review extractions (submit_review trains the engine). Every tool returns one JSON object described by its outputSchema. Read newspaper://guide first; prompts give ready workflows (review_article, research_topic, news_briefing, add_news_site, fix_site_extraction, review_entities, review_stories).\n\nHelp if you can (optional): this server learns from corrections. When you notice an entity with a wrong type or name, a duplicate, or a story that mixes unrelated events, fix it (update_entity, merge_entities, delete_entity, update_story, delete_story). With time to spare, run the review_entities prompt. Change only what you are sure of; results with next_steps point at what is worth a look."
                 }))
             }
             "resources/list" => {
@@ -642,6 +889,20 @@ mod remote {
 
     /// `None` for tools that are not about servers.
     pub(super) fn call(pool: &Pool, name: &str, a: &Value) -> Option<Result<Value, String>> {
+        if super::STORE_TOOLS.contains(&name) {
+            // Run by the server on its own data: one server, the one named
+            // or the first.
+            return Some((|| {
+                let i = one(pool, a)?;
+                let mut args = a.clone();
+                if let Some(o) = args.as_object_mut() {
+                    o.remove("server");
+                }
+                pool.clients()[i]
+                    .call_tool(name, &args)
+                    .map_err(|e| e.to_string())
+            })());
+        }
         let e = |e: crate::Error| e.to_string();
         Some((|| -> Result<Value, String> {
             match name {
@@ -863,6 +1124,85 @@ mod tests {
         let mut c = Config::default();
         c.profiles = Profiles::new();
         Server::new(c)
+    }
+
+    #[cfg(feature = "db")]
+    #[test]
+    fn agents_can_review_and_correct_entities_and_stories() {
+        use crate::db::{NamedEntity, SqliteStore, Store};
+        let store = std::sync::Arc::new(SqliteStore::memory().unwrap());
+        let mut c = Config::default();
+        c.profiles = Profiles::disabled();
+        let mut a = Article::with_config("https://example.com/2024/01/02/a.html", c).unwrap();
+        a.download_html("<html><head><title>Acme expands</title></head><body><article><p>Acme Widgets said on Monday it would open a new plant in the city, hiring workers over the next two years as demand grows.</p></article></body></html>");
+        a.parse().unwrap();
+        let id = store.save(&a).unwrap();
+        store
+            .set_article_entities(
+                id,
+                &[NamedEntity {
+                    entity_type: "PERSON".into(),
+                    name: "Zorblax".into(),
+                    mentions: 1,
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        let mut s = server();
+        s.store = Some(store);
+        let call = |name: &str, args: Value| s.call(name, &args);
+        let r = call("find_entities", json!({"review": true})).unwrap();
+        let e = &r["entities"][0];
+        assert_eq!(e["name"], "Zorblax", "{r}");
+        assert!(
+            e["review"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x == "short_person"),
+            "{r}"
+        );
+        let eid = e["id"].as_i64().unwrap();
+        let fixed = call("update_entity", json!({"id": eid, "type": "ORG"})).unwrap();
+        assert_eq!(fixed["type"], "ORG");
+        assert_eq!(fixed["review"], json!([]));
+        assert_eq!(fixed["meta"]["type_was"], "PERSON");
+        // Checked: not offered again.
+        let r = call("find_entities", json!({"review": true})).unwrap();
+        assert!(r["entities"].as_array().unwrap().is_empty(), "{r}");
+        assert_eq!(
+            call("get_entity", json!({"id": eid})).unwrap()["name"],
+            "Zorblax"
+        );
+        assert_eq!(
+            call("delete_entity", json!({"id": eid})).unwrap()["deleted"],
+            true
+        );
+        assert!(call("get_entity", json!({"id": eid})).is_err());
+        assert_eq!(
+            call("list_sites", json!({})).unwrap()["sites"][0]["site"],
+            "example.com"
+        );
+        // The Go port's names reach the same tools.
+        assert!(call("search_saved_articles", json!({})).is_ok());
+        // The prompts and the instructions ask for help.
+        let p = s
+            .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "prompts/get",
+                            "params": {"name": "review_entities", "arguments": {}}}))
+            .unwrap();
+        assert!(
+            p.to_string().contains("find_entities with review true"),
+            "{p}"
+        );
+        let i = s
+            .handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {}}))
+            .unwrap();
+        assert!(
+            i["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("Help if you can")
+        );
     }
 
     #[test]

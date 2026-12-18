@@ -22,7 +22,9 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod crud;
 mod migrate;
+pub use crud::EntityEdit;
 
 use crate::Article;
 use crate::classifier::PageKind;
@@ -2743,26 +2745,7 @@ impl SqliteStore {
             let txn = self.db.begin().await?;
             let mut winners = Vec::new();
             for (l, w, wt) in &plan {
-                // Ids are integers and the type comes from the table.
-                let wt = wt.replace('\'', "''");
-                txn.execute_unprepared(&format!(
-                    "INSERT INTO mentions(article, entity, role, count) \
-                     SELECT article, {w}, role, count FROM mentions WHERE entity = {l} \
-                     ON CONFLICT(article, entity) DO UPDATE SET count = count + excluded.count; \
-                     DELETE FROM mentions WHERE entity = {l}; \
-                     INSERT INTO names(name, entity, type, weight, articles) \
-                     SELECT name, {w}, '{wt}', weight, articles FROM names WHERE entity = {l} \
-                     ON CONFLICT(name, entity) DO UPDATE SET articles = articles + excluded.articles, \
-                     weight = max(weight, excluded.weight); \
-                     DELETE FROM names WHERE entity = {l}; \
-                     INSERT INTO rosters(site, entity, name, role, articles, first, last, url) \
-                     SELECT site, {w}, name, role, articles, first, last, url FROM rosters WHERE entity = {l} \
-                     ON CONFLICT(site, entity) DO UPDATE SET articles = articles + excluded.articles, \
-                     first = min(first, excluded.first), last = max(last, excluded.last); \
-                     DELETE FROM rosters WHERE entity = {l}; \
-                     DELETE FROM entities WHERE id = {l};"
-                ))
-                .await?;
+                txn.execute_unprepared(&crud::fold_sql(*l, *w, wt)).await?;
                 winners.push(*w);
             }
             recount_entities(&txn, &winners).await?;
@@ -4151,6 +4134,11 @@ impl Store for SqliteStore {
 mod tests {
     use super::*;
     use crate::Config;
+
+    /// A parsed article at `url`, for other modules' tests.
+    pub(super) fn parsed_for_tests(url: &str) -> Article {
+        parsed(url, HTML)
+    }
 
     fn parsed(url: &str, html: &str) -> Article {
         let mut c = Config::default();

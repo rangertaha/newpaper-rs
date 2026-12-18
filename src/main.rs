@@ -2193,7 +2193,7 @@ fn mcp(g: &Global, profiles: &Profiles) -> Res<()> {
     }
     #[cfg(all(feature = "db", not(feature = "client")))]
     {
-        server.store = Some(Box::new(store(g)?));
+        server.store = Some(std::sync::Arc::new(store(g)?));
     }
     let _ = g;
     server.serve(std::io::stdin().lock(), std::io::stdout().lock())?;

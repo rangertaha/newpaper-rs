@@ -633,6 +633,25 @@ impl Client {
         Ok(serde_json::from_str(&r.json).unwrap_or_default())
     }
 
+    /// Runs one of the server's MCP tools on its stored data.
+    pub fn call_tool(
+        &self,
+        name: &str,
+        arguments: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let q = pb::CallToolRequest {
+            name: name.to_string(),
+            arguments: arguments.to_string(),
+        };
+        let r: pb::CallToolReply =
+            self.call(
+                "CallTool",
+                q,
+                |mut c, q| async move { c.call_tool(q).await },
+            )?;
+        Ok(serde_json::from_str(&r.result)?)
+    }
+
     /// Stops watching for an interest; true if the server had it.
     pub fn remove_interest(&self, id: i64) -> Result<bool> {
         let q = pb::RemoveInterestRequest { id };
