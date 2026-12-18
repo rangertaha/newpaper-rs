@@ -260,45 +260,46 @@ names the tool stored: entities found per article, the share of articles
 with an author, names stored more than once (under two types, or spelt
 alike), and people stored both under a full name and a lone surname.
 Round 26 has no result, and the experiment was stopped during round 38.
+Each round links to its report.
 
 | Round | Go articles | Rust articles | Go sites | Rust sites | Entities per article (Go / Rust) | Authors found (Go / Rust) | Duplicate entities (Go / Rust) | People split in two (Go / Rust) |
 |---|--:|--:|--:|--:|---|---|---|---|
-| 1 | 1,715 | **3,480** | 146 | **261** | – | – | – | – |
-| 2 | **6,099** | 2,427 | **351** | 147 | – | – | – | – |
-| 3 | 572 | **2,176** | 18 | **118** | – | – | – | – |
-| 4 | **5,245** | 2,487 | **310** | 128 | – | – | – | – |
-| 5 | **6,247** | 4,848 | **369** | 322 | – | – | – | – |
-| 6 | **2,749** | 2,501 | **289** | 211 | – | – | – | – |
-| 7 | 4,515 | **4,767** | **381** | 330 | – | – | – | – |
-| 8 | 7,204 | **7,431** | 492 | **550** | – | – | – | – |
-| 9 | **7,265** | 6,613 | **497** | 460 | – | – | – | – |
-| 10 | **7,280** | 7,083 | 459 | **489** | – | – | – | – |
-| 11 | **8,014** | 6,801 | **502** | 457 | – | – | – | – |
-| 12 | 7,010 | **8,738** | 428 | **614** | – | – | – | – |
-| 13 | **7,511** | 7,046 | 437 | **457** | – | – | – | – |
-| 14 | **7,139** | 7,079 | 412 | **494** | – | – | – | – |
-| 15 | 4,714 | **7,303** | 214 | **532** | – | – | – | – |
-| 16 | **14,858** | 12,722 | 621 | **948** | – | – | – | – |
-| 17 | **14,167** | 13,322 | 603 | **1,007** | – | – | – | – |
-| 18 | **21,868** | 9,674 | **1,070** | 691 | – | – | – | – |
-| 19 | **19,081** | 10,017 | **1,086** | 683 | – | – | – | – |
-| 20 | **30,600** | 9,611 | **2,178** | 637 | – | – | – | – |
-| 21 | 12,432 | **17,496** | 1,009 | **1,484** | – | – | – | – |
-| 22 | 15,902 | **21,294** | 1,182 | **1,704** | – | – | – | – |
-| 23 | 16,484 | **21,379** | 1,255 | **1,773** | – | – | – | – |
-| 24 | 13,646 | **18,039** | 1,041 | **1,518** | 15.5 / 0.08 | 83% / 0.4% | 0.1% / 0.0% | 203 / 1 |
-| 25 | 1,493 | **2,993** | 286 | **315** | 13.8 / 0.78 | 80% / 3.6% | 0.0% / 0.0% | 2 / 1 |
-| 27 | **21,002** | 5,803 | **1,446** | 522 | 14.68 / 19.53 | 83% / 76% | 0.1% / 0.5% | 234 / 390 |
-| 28 | **33,090** | 16,379 | **1,816** | 1,173 | 16.14 / 20.17 | 83% / 77% | 0.1% / 0.6% | 387 / 998 |
-| 29 | **40,531** | 10,416 | **2,240** | 912 | 16.09 / 15.46 | 83% / 60% | 0.1% / 0.5% | 479 / 285 |
-| 30 | **26,409** | 7,537 | **1,539** | 665 | 15.52 / 19.37 | 82% / 76% | 0.1% / 0.5% | 261 / 247 |
-| 31 | **25,861** | 6,112 | **1,620** | 571 | 15.94 / 6.74 | 83% / 32% | 0.1% / 0.6% | 507 / 269 |
-| 32 | **26,858** | 3,685 | **1,711** | 390 | 16.08 / 4.08 | 82% / 18% | 0.1% / 0.3% | 684 / 281 |
-| 33 | **22,277** | 21,133 | 1,298 | **1,569** | 15.83 / 20.27 | 85% / 77% | 0.1% / 3.8% | 829 / 903 |
-| 34 | **24,910** | 17,029 | **1,607** | 1,308 | 15.99 / 20.44 | 84% / 77% | 0.1% / 0.3% | 893 / 1056 |
-| 35 | **24,414** | 18,255 | **1,442** | 1,238 | 15.96 / 21.15 | 84% / 75% | 0.1% / 0.7% | 1027 / 1287 |
-| 36 | 12,987 | **15,438** | 958 | **1,117** | 15.0 / 19.73 | 83% / 77% | 0.1% / 0.8% | 1062 / 1337 |
-| 37 | **20,509** | 13,003 | **1,371** | 992 | 15.45 / 21.02 | 82% / 76% | 0.1% / 0.3% | 1122 / 1337 |
+| [1](https://rangertaha.github.io/rnews/competition/rounds/round-01.html) | 1,715 | **3,480** | 146 | **261** | – | – | – | – |
+| [2](https://rangertaha.github.io/rnews/competition/rounds/round-02.html) | **6,099** | 2,427 | **351** | 147 | – | – | – | – |
+| [3](https://rangertaha.github.io/rnews/competition/rounds/round-03.html) | 572 | **2,176** | 18 | **118** | – | – | – | – |
+| [4](https://rangertaha.github.io/rnews/competition/rounds/round-04.html) | **5,245** | 2,487 | **310** | 128 | – | – | – | – |
+| [5](https://rangertaha.github.io/rnews/competition/rounds/round-05.html) | **6,247** | 4,848 | **369** | 322 | – | – | – | – |
+| [6](https://rangertaha.github.io/rnews/competition/rounds/round-06.html) | **2,749** | 2,501 | **289** | 211 | – | – | – | – |
+| [7](https://rangertaha.github.io/rnews/competition/rounds/round-07.html) | 4,515 | **4,767** | **381** | 330 | – | – | – | – |
+| [8](https://rangertaha.github.io/rnews/competition/rounds/round-08.html) | 7,204 | **7,431** | 492 | **550** | – | – | – | – |
+| [9](https://rangertaha.github.io/rnews/competition/rounds/round-09.html) | **7,265** | 6,613 | **497** | 460 | – | – | – | – |
+| [10](https://rangertaha.github.io/rnews/competition/rounds/round-10.html) | **7,280** | 7,083 | 459 | **489** | – | – | – | – |
+| [11](https://rangertaha.github.io/rnews/competition/rounds/round-11.html) | **8,014** | 6,801 | **502** | 457 | – | – | – | – |
+| [12](https://rangertaha.github.io/rnews/competition/rounds/round-12.html) | 7,010 | **8,738** | 428 | **614** | – | – | – | – |
+| [13](https://rangertaha.github.io/rnews/competition/rounds/round-13.html) | **7,511** | 7,046 | 437 | **457** | – | – | – | – |
+| [14](https://rangertaha.github.io/rnews/competition/rounds/round-14.html) | **7,139** | 7,079 | 412 | **494** | – | – | – | – |
+| [15](https://rangertaha.github.io/rnews/competition/rounds/round-15.html) | 4,714 | **7,303** | 214 | **532** | – | – | – | – |
+| [16](https://rangertaha.github.io/rnews/competition/rounds/round-16.html) | **14,858** | 12,722 | 621 | **948** | – | – | – | – |
+| [17](https://rangertaha.github.io/rnews/competition/rounds/round-17.html) | **14,167** | 13,322 | 603 | **1,007** | – | – | – | – |
+| [18](https://rangertaha.github.io/rnews/competition/rounds/round-18.html) | **21,868** | 9,674 | **1,070** | 691 | – | – | – | – |
+| [19](https://rangertaha.github.io/rnews/competition/rounds/round-19.html) | **19,081** | 10,017 | **1,086** | 683 | – | – | – | – |
+| [20](https://rangertaha.github.io/rnews/competition/rounds/round-20.html) | **30,600** | 9,611 | **2,178** | 637 | – | – | – | – |
+| [21](https://rangertaha.github.io/rnews/competition/rounds/round-21.html) | 12,432 | **17,496** | 1,009 | **1,484** | – | – | – | – |
+| [22](https://rangertaha.github.io/rnews/competition/rounds/round-22.html) | 15,902 | **21,294** | 1,182 | **1,704** | – | – | – | – |
+| [23](https://rangertaha.github.io/rnews/competition/rounds/round-23.html) | 16,484 | **21,379** | 1,255 | **1,773** | – | – | – | – |
+| [24](https://rangertaha.github.io/rnews/competition/rounds/round-24.html) | 13,646 | **18,039** | 1,041 | **1,518** | 15.5 / 0.08 | 83% / 0.4% | 0.1% / 0.0% | 203 / 1 |
+| [25](https://rangertaha.github.io/rnews/competition/rounds/round-25.html) | 1,493 | **2,993** | 286 | **315** | 13.8 / 0.78 | 80% / 3.6% | 0.0% / 0.0% | 2 / 1 |
+| [27](https://rangertaha.github.io/rnews/competition/rounds/round-27.html) | **21,002** | 5,803 | **1,446** | 522 | 14.68 / 19.53 | 83% / 76% | 0.1% / 0.5% | 234 / 390 |
+| [28](https://rangertaha.github.io/rnews/competition/rounds/round-28.html) | **33,090** | 16,379 | **1,816** | 1,173 | 16.14 / 20.17 | 83% / 77% | 0.1% / 0.6% | 387 / 998 |
+| [29](https://rangertaha.github.io/rnews/competition/rounds/round-29.html) | **40,531** | 10,416 | **2,240** | 912 | 16.09 / 15.46 | 83% / 60% | 0.1% / 0.5% | 479 / 285 |
+| [30](https://rangertaha.github.io/rnews/competition/rounds/round-30.html) | **26,409** | 7,537 | **1,539** | 665 | 15.52 / 19.37 | 82% / 76% | 0.1% / 0.5% | 261 / 247 |
+| [31](https://rangertaha.github.io/rnews/competition/rounds/round-31.html) | **25,861** | 6,112 | **1,620** | 571 | 15.94 / 6.74 | 83% / 32% | 0.1% / 0.6% | 507 / 269 |
+| [32](https://rangertaha.github.io/rnews/competition/rounds/round-32.html) | **26,858** | 3,685 | **1,711** | 390 | 16.08 / 4.08 | 82% / 18% | 0.1% / 0.3% | 684 / 281 |
+| [33](https://rangertaha.github.io/rnews/competition/rounds/round-33.html) | **22,277** | 21,133 | 1,298 | **1,569** | 15.83 / 20.27 | 85% / 77% | 0.1% / 3.8% | 829 / 903 |
+| [34](https://rangertaha.github.io/rnews/competition/rounds/round-34.html) | **24,910** | 17,029 | **1,607** | 1,308 | 15.99 / 20.44 | 84% / 77% | 0.1% / 0.3% | 893 / 1056 |
+| [35](https://rangertaha.github.io/rnews/competition/rounds/round-35.html) | **24,414** | 18,255 | **1,442** | 1,238 | 15.96 / 21.15 | 84% / 75% | 0.1% / 0.7% | 1027 / 1287 |
+| [36](https://rangertaha.github.io/rnews/competition/rounds/round-36.html) | 12,987 | **15,438** | 958 | **1,117** | 15.0 / 19.73 | 83% / 77% | 0.1% / 0.8% | 1062 / 1337 |
+| [37](https://rangertaha.github.io/rnews/competition/rounds/round-37.html) | **20,509** | 13,003 | **1,371** | 992 | 15.45 / 21.02 | 82% / 76% | 0.1% / 0.3% | 1122 / 1337 |
 
 Over 36 scored rounds Go saved more articles in 24 and Rust in 12, and
 more sites in 19 against 17: 522,658 articles in all against 352,117. Rust
@@ -307,7 +308,19 @@ stores fewer duplicate and split names. Rust's fixes for duplicates, split
 names and its database writer (December 18) came after round 37 and are
 not in these results.
 
-Every round's report, the charts and the findings are in
+Some findings:
+
+- In rounds 31 and 32 a slow count of entities, run every minute on
+  Rust's one database connection, stalled its writes: it saved 6,112 and
+  3,685 articles, with entities on 38% and 20% of them. Fixed from round
+  33.
+- Both were held back by SQLite's single writer. Go's CPU limit also held
+  back the stages that only wait for the database (fixed from round 37);
+  Rust's article and entity writes waited on each other (fixed after
+  round 37, never scored).
+
+What changed between rounds and why, the charts, live-or-dead accuracy,
+text quality and entity accuracy are in
 [docs/competition.md](docs/competition.md).
 
 ## Benchmark
