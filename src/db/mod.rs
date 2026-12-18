@@ -1416,6 +1416,8 @@ struct Written {
     cache: Vec<(String, String, String, i64, Vec<String>)>,
     /// Types of the entities created.
     created: Vec<String>,
+    /// Keys of the people created, for the surname counts.
+    people: Vec<String>,
     /// Types of the entities linked.
     found: Vec<String>,
     articles: u64,
@@ -1679,6 +1681,10 @@ pub struct SqliteStore {
     rt: tokio::runtime::Runtime,
     /// Which entity a name means, known without reading the database.
     links: crate::linkcache::LinkCache,
+    /// How many stored people have each surname (the last word of their
+    /// key), read once: [`Store::one_person_named`] without scanning every
+    /// entity for `LIKE '% surname'`. Counted once the insert commits.
+    surnames: std::sync::Mutex<Option<std::collections::HashMap<String, u32>>>,
 }
 
 impl std::fmt::Debug for SqliteStore {
@@ -1708,17 +1714,40 @@ impl SqliteStore {
     /// Whether exactly one PERSON entity has `surname` (a key) as the last
     /// word of a longer name.
     fn one_person_named(&self, surname: &str) -> Result<bool> {
-        let like = format!("% {surname}");
-        self.block(async {
-            let n = entity::Entity::find()
-                .filter(entity::Column::EntityType.eq(entity_type::PERSON))
-                .filter(entity::Column::Key.like(like))
-                .limit(2)
-                .all(&self.db)
-                .await?
-                .len();
-            Ok(n == 1)
-        })
+        let mut g = self.surnames.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            let keys: Vec<String> = self.block(
+                entity::Entity::find()
+                    .select_only()
+                    .column(entity::Column::Key)
+                    .filter(entity::Column::EntityType.eq(entity_type::PERSON))
+                    .into_tuple::<String>()
+                    .all(&self.db),
+            )?;
+            let mut m = std::collections::HashMap::new();
+            for k in keys {
+                if let Some((_, last)) = k.rsplit_once(' ') {
+                    *m.entry(last.to_string()).or_insert(0u32) += 1;
+                }
+            }
+            *g = Some(m);
+        }
+        Ok(g.as_ref()
+            .and_then(|m| m.get(surname))
+            .is_some_and(|n| *n == 1))
+    }
+
+    /// Counts a person just stored under its surname.
+    fn person_added(&self, key: &str) {
+        if let Some(m) = self
+            .surnames
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            && let Some((_, last)) = key.rsplit_once(' ')
+        {
+            *m.entry(last.to_string()).or_insert(0) += 1;
+        }
     }
 
     /// The first column of the first row of `sql`, as a number (0 if
@@ -1917,6 +1946,7 @@ impl SqliteStore {
             db,
             rt,
             links: crate::linkcache::LinkCache::new(),
+            surnames: std::sync::Mutex::new(None),
         })
     }
 
@@ -2317,6 +2347,9 @@ impl SqliteStore {
         for (t, key, scope, id, forms) in &w.cache {
             self.links.put(t, key, scope, *id, forms);
         }
+        for k in &w.people {
+            self.person_added(k);
+        }
         // Named as the Go port names them, so both are read alike.
         use crate::metrics::add;
         add("entity.articles{has=\"entities\"}", w.linked);
@@ -2554,6 +2587,9 @@ impl SqliteStore {
                     .await?
                     .id;
                     w.created.push(g.entity_type.clone());
+                    if g.entity_type == entity_type::PERSON {
+                        w.people.push(entity_key(&g.name));
+                    }
                     new
                 }
             };

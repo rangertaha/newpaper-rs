@@ -153,6 +153,16 @@ pub(crate) fn build(d: &Arc<Daemon>) -> Arc<Graph<Task>> {
             if let Err(e) = d.learn_rules() {
                 log::warn!("cannot learn rules: {e}");
             }
+            // The types names ending with a word have had.
+            if let Err(e) = crate::typeprior::learn(&d.store) {
+                log::warn!("cannot learn type priors: {e}");
+            }
+            // First names from the bylines kept: who is a person.
+            match crate::givennames::learn(&d.store) {
+                Ok(n) if n > 0 => log::info!("learned {n} given names"),
+                Ok(_) => {}
+                Err(e) => log::warn!("cannot learn given names: {e}"),
+            }
             d.save_edges();
         }),
     );

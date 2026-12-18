@@ -35,6 +35,7 @@ pub mod feedback;
 pub mod feeds;
 pub mod flow;
 pub mod frontier;
+pub mod givennames;
 pub mod help;
 pub mod http_cache;
 #[cfg(feature = "db")]
@@ -73,6 +74,8 @@ pub mod source;
 pub mod spans;
 pub mod text;
 pub mod textcache;
+#[cfg(feature = "db")]
+pub mod typeprior;
 pub mod urls;
 pub mod watch;
 #[cfg(feature = "daemon")]

@@ -669,6 +669,49 @@ const PERSON_TITLES: &[&str] = &[
     "deputy",
     "former",
     "late",
+    "cfo",
+    "cto",
+    "coroner",
+    "sheriff",
+    "sergeant",
+    "lieutenant",
+    "det",
+    "constable",
+    "trooper",
+    "attorney",
+    "councilmember",
+    "councilman",
+    "councilwoman",
+    "councillor",
+    "councilor",
+    "superintendent",
+    "trustee",
+    "alderman",
+    "supervisor",
+    "presidente",
+    "presidenta",
+    "ministro",
+    "ministra",
+    "alcalde",
+    "alcaldesa",
+    "secretario",
+    "secretaria",
+    "diputado",
+    "diputada",
+    "senador",
+    "senadora",
+    "gobernador",
+    "gobernadora",
+    "ministre",
+    "président",
+    "présidente",
+    "maire",
+    "député",
+    "députée",
+    "bundeskanzler",
+    "bundeskanzlerin",
+    "senatore",
+    "sindaco",
 ];
 
 const PERSON_VERBS: &[&str] = &[
@@ -1042,6 +1085,15 @@ const LEADING: &[&str] = &[
     "view",
     "explore",
     "advertisement",
+    "hey",
+    "january",
+    "february",
+    "march",
+    "july",
+    "september",
+    "october",
+    "november",
+    "december",
 ];
 
 /// Cue words kept as names on their own.
@@ -1542,6 +1594,8 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
             }
         }
         let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+        // Typed by the learned prior alone: a weak vote.
+        let mut prior_typed = false;
         let last = lower.last().map(String::as_str).unwrap_or("");
         let acronym = words.len() == 1
             && (2..=6).contains(&name.len())
@@ -1644,9 +1698,17 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
             && words
                 .iter()
                 .all(|w| w.chars().skip(1).any(char::is_lowercase) || w.len() <= 2)
+            // Begun by someone's first name: "Funko Pops", "Seagrove
+            // Beach" and "Willy Wonka Experience" are not people (a
+            // title or a speech verb names one without it, above).
+            && crate::givennames::is_given(&words[0])
+            // Unless names ending so are mostly something else.
+            && crate::typeprior::of_last(&lower[lower.len() - 1])
+                .is_none_or(|t| t == entity_type::PERSON)
         {
-            // Two or three plain capitalized words: most often a person;
-            // a weak vote, outweighed by any cue elsewhere.
+            // Two or three plain capitalized words begun by a given name:
+            // most often a person; a weak vote, outweighed by any cue
+            // elsewhere.
             *votes
                 .entry(key.clone())
                 .or_default()
@@ -1655,6 +1717,12 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
             names.entry(key.clone()).or_insert(name);
             *counts.entry(key).or_default() += 1;
             continue;
+        } else if words.len() > 1
+            && let Some(t) = crate::typeprior::of_last(&lower[lower.len() - 1])
+        {
+            // No cue: what names ending so have mostly been, a weak vote.
+            prior_typed = true;
+            t
         } else {
             entity_type::MISC
         };
@@ -1667,7 +1735,11 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
         {
             continue;
         }
-        let w = if t == entity_type::MISC { 1 } else { 3 };
+        let w = if t == entity_type::MISC || prior_typed {
+            1
+        } else {
+            3
+        };
         *votes.entry(key.clone()).or_default().entry(t).or_default() += w;
         names.entry(key.clone()).or_insert(name);
         *counts.entry(key).or_default() += 1;
