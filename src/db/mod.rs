@@ -2866,12 +2866,45 @@ impl SqliteStore {
             recount_entities(&txn, &winners).await?;
             txn.commit().await
         })?;
-        for (l, _, _) in &plan {
-            self.links.forget(*l);
-        }
+        self.links
+            .forget_all(&plan.iter().map(|p| p.0).collect::<Vec<_>>());
         *self.surnames.lock().unwrap_or_else(|e| e.into_inner()) = None;
         crate::metrics::add("entity.retyped", plan.len() as u64);
         Ok(plan.len())
+    }
+
+    /// Fills the link cache with the entities seen in at least
+    /// `min_articles` articles, each the meaning of its name in any scope:
+    /// a new run then links the names it already knows without resolving
+    /// them again. Returns how many.
+    pub fn seed_links(&self, min_articles: i64) -> Result<usize> {
+        use sea_orm::{DbBackend, Statement};
+        let rows = self.block(self.db.query_all_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            format!(
+                "SELECT type, key, id, name, aliases FROM entities \
+                 WHERE articles >= {min_articles}"
+            ),
+        )))?;
+        let entries: Vec<(String, String, i64, Vec<String>)> = rows
+            .into_iter()
+            .filter_map(|r| {
+                let t = r.try_get_by_index::<String>(0).ok()?;
+                let key = r.try_get_by_index::<String>(1).ok()?;
+                let id = r.try_get_by_index::<i64>(2).ok()?;
+                let name = r.try_get_by_index::<String>(3).ok()?;
+                let mut forms: Vec<String> = r
+                    .try_get_by_index::<String>(4)
+                    .ok()
+                    .and_then(|a| serde_json::from_str(&a).ok())
+                    .unwrap_or_default();
+                forms.push(name);
+                Some((t, key, id, forms))
+            })
+            .collect();
+        let n = entries.len();
+        self.links.seed(entries);
+        Ok(n)
     }
 
     /// One-word people stored beside full names: joined to the one person
@@ -2957,12 +2990,13 @@ impl SqliteStore {
             recount_entities(&txn, &winners).await?;
             txn.commit().await
         })?;
-        for (l, _) in &join {
-            self.links.forget(*l);
-        }
-        for (id, _) in &misc {
-            self.links.forget(*id);
-        }
+        self.links.forget_all(
+            &join
+                .iter()
+                .map(|j| j.0)
+                .chain(misc.iter().map(|m| m.0))
+                .collect::<Vec<_>>(),
+        );
         *self.surnames.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let n = join.len() + misc.len();
         crate::metrics::add("entity.lone_people_repaired", n as u64);
@@ -3034,9 +3068,8 @@ impl SqliteStore {
             recount_entities(&txn, &winners).await?;
             txn.commit().await
         })?;
-        for (id, _) in &plan {
-            self.links.forget(*id);
-        }
+        self.links
+            .forget_all(&plan.iter().map(|p| p.0).collect::<Vec<_>>());
         *self.surnames.lock().unwrap_or_else(|e| e.into_inner()) = None;
         crate::metrics::add("entity.misc_people_repaired", plan.len() as u64);
         Ok(plan.len())

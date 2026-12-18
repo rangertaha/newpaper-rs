@@ -10,7 +10,10 @@
 //!   same person);
 //! - any other name in an article about a broad topic: the article's IPTC
 //!   top-level topic (`jordan` in sport is not `jordan` in politics);
-//! - the name alone, when one entity has taken nearly all of its uses.
+//! - the name alone, when one entity has taken nearly all of its uses;
+//!   at start the entities seen in a few articles are counted so, from
+//!   the database ([`LinkCache::seed`]), so a new run does not resolve
+//!   every known name again.
 //!
 //! One hit in [`RECHECK_EVERY`] is resolved again anyway and compared:
 //! the cache measures its own error rate (`linkcache_recheck_disagree`)
@@ -27,7 +30,7 @@ pub const RECHECK_EVERY: u64 = 100;
 /// Share of a name's uses one entity must hold to be its meaning in any
 /// scope, and the uses needed before that counts.
 const DOMINANT_SHARE: f64 = 0.9;
-const DOMINANT_USES: u32 = 5;
+const DOMINANT_USES: u32 = 2;
 /// Entries held at most; past it the least used half goes.
 const MAX_ENTRIES: usize = 500_000;
 
@@ -49,6 +52,8 @@ struct Inner {
     exact: HashMap<Key, Linked>,
     /// Uses of each entity per (type, key), over every scope.
     senses: HashMap<(String, String), HashMap<i64, u32>>,
+    /// Name forms stored for each entity, over every scope.
+    forms: HashMap<i64, HashSet<String>>,
 }
 
 /// The cache.
@@ -88,10 +93,9 @@ impl LinkCache {
             .or_else(|| {
                 dominant(&inner, t, key).map(|id| {
                     let known = inner
-                        .exact
-                        .iter()
-                        .find(|(kk, l)| kk.0 == t && kk.1 == key && l.id == id)
-                        .is_some_and(|(_, l)| forms.iter().all(|f| l.forms.contains(f)));
+                        .forms
+                        .get(&id)
+                        .is_some_and(|k| forms.iter().all(|f| k.contains(f)));
                     (id, known)
                 })
             });
@@ -132,6 +136,11 @@ impl LinkCache {
         }
         e.uses = e.uses.saturating_add(1);
         e.forms.extend(forms.iter().cloned());
+        inner
+            .forms
+            .entry(id)
+            .or_default()
+            .extend(forms.iter().cloned());
         *inner
             .senses
             .entry((t.to_string(), key.to_string()))
@@ -150,13 +159,43 @@ impl LinkCache {
         });
     }
 
+    /// Counts each stored entity as the meaning of its name in any scope,
+    /// with its stored forms: (type, key, id, forms), from the database
+    /// at start.
+    pub fn seed(&self, entries: impl IntoIterator<Item = (String, String, i64, Vec<String>)>) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut n = 0u64;
+        for (t, key, id, forms) in entries {
+            inner
+                .senses
+                .entry((t, key))
+                .or_default()
+                .insert(id, DOMINANT_USES);
+            inner.forms.entry(id).or_default().extend(forms);
+            n += 1;
+        }
+        metrics::add("linkcache.seeded", n);
+    }
+
     /// Forgets an entity (merged into another, or deleted).
     pub fn forget(&self, id: i64) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.exact.retain(|_, l| l.id != id);
-        for s in inner.senses.values_mut() {
-            s.remove(&id);
+        self.forget_all(&[id]);
+    }
+
+    /// Forgets entities, in one pass over the cache: a repair joins
+    /// thousands at once, and one pass each held the lock for minutes.
+    pub fn forget_all(&self, ids: &[i64]) {
+        if ids.is_empty() {
+            return;
         }
+        let ids: HashSet<i64> = ids.iter().copied().collect();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.exact.retain(|_, l| !ids.contains(&l.id));
+        inner.senses.retain(|_, s| {
+            s.retain(|id, _| !ids.contains(id));
+            !s.is_empty()
+        });
+        inner.forms.retain(|id, _| !ids.contains(id));
     }
 
     pub fn len(&self) -> usize {
@@ -284,6 +323,34 @@ mod tests {
             c.get("PERSON", "jane doe", "site:a.example", &[]),
             Lookup::Miss
         );
+    }
+
+    #[test]
+    fn seeded_names_are_known_in_any_scope() {
+        let c = LinkCache::new();
+        c.seed([(
+            "ORG".to_string(),
+            "usa today".to_string(),
+            4,
+            forms(&["USA Today", "USA TODAY"]),
+        )]);
+        assert_eq!(
+            c.get("ORG", "usa today", "topic:04000000", &forms(&["USA Today"])),
+            Lookup::Hit {
+                id: 4,
+                known_forms: true
+            }
+        );
+        // A second meaning used as often: no longer settled.
+        c.put("ORG", "usa today", "topic:04000000", 8, &[]);
+        c.put("ORG", "usa today", "topic:04000000", 8, &[]);
+        assert_eq!(
+            c.get("ORG", "usa today", "topic:15000000", &[]),
+            Lookup::Miss
+        );
+        c.forget_all(&[4, 8]);
+        assert!(c.is_empty());
+        assert_eq!(c.get("ORG", "usa today", "", &[]), Lookup::Miss);
     }
 
     #[test]

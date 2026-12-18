@@ -286,6 +286,9 @@ impl Default for Settings {
 }
 
 /// Section pages a crawl downloads, the most productive first.
+/// Articles an entity needs to be linked from the cache at start.
+const SEED_LINKS_ARTICLES: i64 = 2;
+
 const MAX_SECTIONS_PER_CRAWL: usize = 10;
 /// Feed candidates a crawl downloads to check.
 const MAX_FEEDS_PER_CRAWL: usize = 6;
@@ -990,6 +993,11 @@ impl Daemon {
         crate::load::report("feeds", self.settings().workers.max(1));
         crate::load::report("per_host", self.config().max_per_site);
         crate::frontier::install(self.settings().fetchers);
+        // The names already known, linked without a database read.
+        match self.store.seed_links(SEED_LINKS_ARTICLES) {
+            Ok(n) => log::info!("link cache seeded with {n} entities"),
+            Err(e) => log::warn!("cannot seed the link cache: {e}"),
+        }
         // Everything else runs as nodes of the control graph.
         let _ = self.control.set(control::build(self));
     }

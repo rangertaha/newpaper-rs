@@ -13,6 +13,13 @@ All notable changes to this project are kept here. The format follows
   tarball's installer, a command table, the file locations, the competition.
 
 ### Fixed
+- Entity writing, the database's busiest work: the link cache starts with
+  the entities seen in 2 or more articles, each the meaning of its name
+  in any scope, and a name used twice for one entity counts so too.
+  Replaying 300 articles of round 37 on a copy: 168 ms an article before,
+  67 ms after. Forgetting entities from the cache is one pass for a
+  whole repair; it was a pass over the cache for each entity, under its
+  lock, and a scan of the cache for each name it knew in any scope.
 - Duplicate entities: a name tagged with another type now joins a stored
   entity found in 3 or more articles ("USA Today" the organisation, not a
   new person from a byline). The pass that joins names stored under two
