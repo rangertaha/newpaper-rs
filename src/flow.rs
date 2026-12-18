@@ -276,6 +276,8 @@ struct Stage<T> {
     /// Most replicas now: `bounds.max`, or less while a limit holds (see
     /// [`Graph::limit`]).
     max: AtomicUsize,
+    /// Fewest replicas now: `bounds.min`, or more while a floor holds.
+    min: AtomicUsize,
     live: AtomicUsize,
     stats: Stats,
     /// The supervisor's last look: (time, arrived, done, busy_us), and
@@ -698,6 +700,7 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
             batch: batch.max(1),
             target: AtomicUsize::new(bounds.min.max(1)),
             max: AtomicUsize::new(bounds.max.max(1)),
+            min: AtomicUsize::new(bounds.min.max(1)),
             live: AtomicUsize::new(0),
             stats: Stats::default(),
             last: Mutex::new((Instant::now(), 0, 0, 0)),
@@ -819,6 +822,28 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
         s.max.store(max, Ordering::SeqCst);
         if s.target.load(Ordering::SeqCst) > max {
             s.target.store(max, Ordering::SeqCst);
+        }
+    }
+
+    /// Sets a node's fewest and most replicas now: for workers that wait
+    /// on the network, sized by the load's share rather than by their
+    /// service time. The supervisor keeps them within it.
+    pub fn size(&self, name: &str, min: usize, max: usize) {
+        let s = self.stage(name);
+        let max = max.max(1);
+        s.max.store(max, Ordering::SeqCst);
+        s.min.store(min.clamp(1, max), Ordering::SeqCst);
+        // Start the floor's replicas now.
+        let mut live = s.live.load(Ordering::SeqCst);
+        s.target.store(
+            s.target
+                .load(Ordering::SeqCst)
+                .clamp(min.clamp(1, max), max),
+            Ordering::SeqCst,
+        );
+        while live < min.min(max) {
+            self.spawn(&s);
+            live += 1;
         }
     }
 
@@ -973,7 +998,8 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
             let cur = s.target.load(Ordering::SeqCst);
             let need = demand(rate, service, backlog);
             let most = s.max.load(Ordering::SeqCst).max(1);
-            let need = need.clamp(s.bounds.min.max(1).min(most), most);
+            let least = s.min.load(Ordering::SeqCst).clamp(1, most);
+            let need = need.clamp(least, most);
             let step = if need > cur {
                 cur + (need - cur).div_ceil(2)
             } else if backlog > cur {
@@ -982,14 +1008,17 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
             } else {
                 cur - (cur - need).div_ceil(2)
             };
-            want.push(step.max(s.bounds.min.max(1)));
+            want.push(step.max(s.min.load(Ordering::SeqCst).max(1)));
         }
         // Over the budget: every node keeps its minimum, and the rest go
         // one at a time to the node with the most work per replica (the
         // bottleneck), up to what it wants.
         let total: usize = want.iter().sum();
         if total > budget {
-            let mut got: Vec<usize> = stages.iter().map(|s| s.bounds.min.max(1)).collect();
+            let mut got: Vec<usize> = stages
+                .iter()
+                .map(|s| s.min.load(Ordering::SeqCst).max(1))
+                .collect();
             let mut room = budget.saturating_sub(got.iter().sum());
             while room > 0 {
                 let best = (0..stages.len())

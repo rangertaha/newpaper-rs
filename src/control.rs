@@ -98,14 +98,12 @@ pub(crate) fn build(d: &Arc<Daemon>) -> Arc<Graph<Task>> {
         g.source(
             "discover/probe",
             most_fetchers,
-            || Duration::from_millis(500),
+            || Duration::from_secs(1),
             move || {
-                let more = w.upgrade().is_some_and(|d| d.probes_wanted());
-                if more {
-                    vec![Task::Probe; most_fetchers]
-                } else {
-                    Vec::new()
-                }
+                // One probe for each site waiting for one, as many as the
+                // fetchers at most (the queue holds that many).
+                let n = w.upgrade().map_or(0, |d| d.probes_wanted());
+                vec![Task::Probe; n.min(most_fetchers)]
             },
         );
     }
@@ -231,15 +229,17 @@ pub(crate) fn build(d: &Arc<Daemon>) -> Arc<Graph<Task>> {
         g.edge("maintain/stories_tick", "maintain/stories");
     }
 
-    // Workers within the load governor's share.
-    let budget = most_workers * 2 + most_fetchers + 8;
+    // Workers wait on the network: as many as the load governor's share
+    // of sites and requests, crawls and feeds kept at it, probes up to it.
     g.supervisor(
         Duration::from_secs(1),
-        move || budget,
+        move || crate::load::net_slots(workers) * 2 + crate::load::net_slots(fetchers) + 16,
         move |g| {
-            g.limit("collect/crawl", crate::load::net_slots(workers));
-            g.limit("collect/feed", crate::load::net_slots(workers));
-            g.limit("collect/probe", crate::load::net_slots(fetchers));
+            let sites = crate::load::net_slots(workers);
+            // A few kept ready; the supervisor adds more while sites wait.
+            g.size("collect/crawl", sites.min(8), sites);
+            g.size("collect/feed", 1, sites);
+            g.size("collect/probe", 1, crate::load::net_slots(fetchers));
         },
     );
     g

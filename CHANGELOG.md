@@ -101,6 +101,10 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- Network workers (crawls, feeds, probes) are sized by the load
+  governor's share, not by their service time; a site is probed once,
+  not once per idle fetcher.
+
 - Articles' texts are kept in the cache, not the database: one gzipped
   JSON file per article (`articles/<2 hex>/<62 hex>.json.gz` under the
   cache directory, named by the SHA-256 of its URL, with its URL, title,

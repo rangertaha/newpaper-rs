@@ -961,15 +961,16 @@ impl Daemon {
         let _ = self.control.set(control::build(self));
     }
 
-    /// Whether some site waits for its first probe.
-    pub(crate) fn probes_wanted(&self) -> bool {
+    /// How many sites wait for their first probe.
+    pub(crate) fn probes_wanted(&self) -> usize {
         let st = lock(&self.state);
-        !st.stop
-            && !st.paused
-            && st
-                .sources
-                .values()
-                .any(|s| !s.paused && !s.probing && s.crawls == 0 && s.probed == 0)
+        if st.stop || st.paused {
+            return 0;
+        }
+        st.sources
+            .values()
+            .filter(|s| !s.paused && !s.probing && s.crawls == 0 && s.probed == 0)
+            .count()
     }
 
     /// Entities to look up on Wikidata this round: a sixth of the hourly
