@@ -224,7 +224,7 @@ pub fn from_stored(m: &crate::db::StoredArticle, html: Option<String>) -> Result
             .unwrap_or_default()
     };
     a.title = m.title.clone();
-    a.text = m.text.clone();
+    a.text = m.body();
     a.meta_description = m.description.clone();
     a.authors = list(&m.authors);
     a.keywords = list(&m.keywords);

@@ -81,6 +81,10 @@ pub struct SiteProfile {
     pub url_patterns: BTreeMap<String, Yield>,
     /// Times each element signature held the text of a valid article.
     pub body_signatures: BTreeMap<String, u64>,
+    /// The publishing platform its pages show ([`crate::rules::family_of`]),
+    /// empty if none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub family: String,
     /// Whether the meta image ended up as the top image.
     pub meta_image_wins: Yield,
     /// Articles parsed and how many were valid.
@@ -431,15 +435,24 @@ pub struct ArticleOutcome {
     /// `Some(true)` if the top image is the meta image, `None` if images
     /// were not checked.
     pub meta_image_won: Option<bool>,
+    /// The publishing platform the page shows.
+    pub family: Option<&'static str>,
 }
 
 const MAX_CRAWL_HISTORY: usize = 20;
 const MIN_SAMPLES: u64 = 5;
 
+/// "site", "cms" or "global": a rule scope without its name, for metrics.
+fn scope_kind(scope: &str) -> &str {
+    scope.split(':').next().unwrap_or(scope)
+}
+
 /// Shared, thread-safe set of [`SiteProfile`]s.
 #[derive(Debug, Clone, Default)]
 pub struct Profiles {
     inner: Arc<RwLock<BTreeMap<String, SiteProfile>>>,
+    /// The stored rules ([`crate::rules`]), loaded by the learner.
+    rules: Arc<RwLock<Vec<crate::rules::Rule>>>,
     model: Arc<RwLock<Model>>,
     path: Option<Arc<PathBuf>>,
     disabled: bool,
@@ -495,6 +508,7 @@ impl Profiles {
         };
         Ok(Profiles {
             inner: Arc::new(RwLock::new(saved.sites)),
+            rules: Arc::default(),
             model: Arc::new(RwLock::new(saved.model)),
             path: Some(Arc::new(path)),
             disabled: false,
@@ -785,7 +799,56 @@ impl Profiles {
             if let Some(won) = o.meta_image_won {
                 p.meta_image_wins.record(won);
             }
+            if let Some(f) = o.family {
+                p.family = f.to_string();
+            }
         });
+    }
+
+    // ----- rules -----
+
+    /// Replaces the stored rules the profiles use.
+    pub fn set_rules(&self, rules: Vec<crate::rules::Rule>) {
+        *self.rules.write().unwrap_or_else(|e| e.into_inner()) = rules;
+    }
+
+    /// Each site's platform, for promoting rules.
+    pub fn families(&self) -> std::collections::HashMap<String, String> {
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        g.iter()
+            .filter(|(_, p)| !p.family.is_empty())
+            .map(|(s, p)| (s.clone(), p.family.clone()))
+            .collect()
+    }
+
+    /// Rules learned from the profiles: a site's body is in the element
+    /// that held the text of most of its valid articles (`share`), after
+    /// at least [`crate::rules::LEARN_PAGES`] of them. As (site, field,
+    /// selector, share, pages).
+    pub fn learned_rules(&self) -> Vec<(String, String, String, f64, i64)> {
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        for (site, p) in g.iter() {
+            let valid = p.articles.hits;
+            if valid < crate::rules::LEARN_PAGES {
+                continue;
+            }
+            if let Some((sig, n)) = p.body_signatures.iter().max_by_key(|(_, n)| **n)
+                && crate::rules::specific(sig)
+            {
+                let share = *n as f64 / valid as f64;
+                if share >= crate::rules::MIN_SCORE {
+                    out.push((
+                        site.clone(),
+                        "body".into(),
+                        sig.clone(),
+                        share.min(1.0),
+                        valid as i64,
+                    ));
+                }
+            }
+        }
+        out
     }
 
     // ----- traversal -----
@@ -824,8 +887,32 @@ impl Profiles {
     /// The selector for a field of the site's articles, if one was given or
     /// learned.
     pub fn selector(&self, site: &str, field: &str) -> Option<String> {
-        self.read(site, |p| p.selectors.get(field).cloned())
+        if let Some(s) = self
+            .read(site, |p| p.selectors.get(field).cloned())
             .flatten()
+        {
+            return Some(s);
+        }
+        // A stored rule of the site, its platform or all sites, good enough
+        // to go straight to the element.
+        let rules = self.rules.read().unwrap_or_else(|e| e.into_inner());
+        if rules.is_empty() {
+            return None;
+        }
+        let family = self.read(site, |p| p.family.clone()).unwrap_or_default();
+        let family = (!family.is_empty()).then_some(family.as_str());
+        crate::rules::effective(&rules, site, family)
+            .into_iter()
+            .find(|r| {
+                r.field == field
+                    && r.kind == "css"
+                    && r.score >= crate::rules::FAST_SCORE
+                    && r.pages >= crate::rules::FAST_PAGES
+            })
+            .map(|r| {
+                crate::metrics::incr(&format!("rules.used{{scope=\"{}\"}}", scope_kind(&r.scope)));
+                r.pattern
+            })
     }
 
     /// Stores a selector for a field of the site's articles.
@@ -1217,6 +1304,7 @@ mod tests {
                 text_len: 1000,
                 body_signature: Some("div#story".into()),
                 meta_image_won: Some(true),
+                family: None,
             });
         }
         assert_eq!(p.body_hints("a.com"), vec!["div#story"]);

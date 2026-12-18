@@ -101,6 +101,98 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- Network workers (crawls, feeds, probes) are sized by the load
+  governor's share, not by their service time; a site is probed once,
+  not once per idle fetcher.
+
+- Articles' texts are kept in the cache, not the database: one gzipped
+  JSON file per article (`articles/<2 hex>/<62 hex>.json.gz` under the
+  cache directory, named by the SHA-256 of its URL, with its URL, title,
+  text, authors, date, description, language, image and keywords), the
+  layout the Go port uses too. Rows keep the metadata and the text's
+  word count; the page's HTML is no longer stored (the download cache
+  has it). Search matches titles, descriptions and keywords.
+- More of each node on `/metrics`: its replica cap, queue capacity and
+  fill, smoothed arrival rate, recent and mean service time, mean wait,
+  utilization, batch size and items passed on per item; for each edge,
+  its mean weight, the outcomes of what it carried and the cost of where
+  it leads.
+
+- The server's loops and thread pools are nodes of a second graph on the
+  same kernel, in groups: `discover/schedule`, `discover/probe` and
+  `discover/feeds` are sources on timers; `collect/crawl`,
+  `collect/probe` and `collect/feed` are their workers, their replicas
+  capped by the load governor and scaled by the supervisor;
+  `learn/tick` → `learn/rules` (which saves the edges);
+  `enrich/due` → `enrich/profile`; `maintain/tick` → `maintain/expire`,
+  and `maintain/stories`. The kernel gained sources (`Graph::source`,
+  `Graph::wake`), caps on replicas (`Graph::limit`) and a supervisor
+  any graph can start (`Graph::supervisor`).
+
+- The crawl graph is groups of small nodes, one function each:
+  `collect/parse`; `extract/…`, one node per pipeline step with
+  `extract/listing` before the body and `extract/finish`;
+  `keep/validate`; `understand/enrich`; `keep/store`. Metrics are per
+  node and per group (`flow_group_replicas`, `flow_group_queued`,
+  `flow_group_service_ms`, `flow_group_compressed`).
+- The graph compresses as it learns, and expands for what it has not
+  seen. An edge that lets on nearly every item into a quick node fed by
+  it alone, with low loss after its warm-up, is fused: confident items
+  run that node inline, with no queue between them, and a group whose
+  edges are all fused runs as one node. Unfamiliar items still take the
+  queues, edges marked `novel` carry only them (a branch to learn from),
+  and an edge whose outcomes surprise it comes apart.
+- The graph grows by trial: edges from one node with the same `alt`
+  group are alternatives, and each item takes one, picked by Thompson
+  sampling on its outcomes per unit of the work it leads to.
+
+- Every edge between the server's crawl nodes has a weight and a bias.
+  An item's weight on an edge is `sigmoid(w·x + b)` over a few of its
+  features (the page address's depth, date, slug and id; then its title,
+  writers, date and length as nodes find them) and its weight on the edge
+  before. It orders the next node's queue, heaviest first, and once an
+  edge has learned from 500 outcomes it may hold back items below its
+  threshold (none by default; a share are explored anyway). When an item
+  leaves the graph its outcome (stored with entities 1, stored 0.7, a
+  duplicate 0.2, rejected 0) is sent back along the edges it crossed:
+  backpropagation through the chain, each edge's learning rate settable
+  and 0 to freeze it. Weights are kept in `edges.json` beside the
+  profiles and shown as `flow_edge_bias`, `flow_edge_loss`,
+  `flow_edge_learned` and `flow_edge_weight_norm`.
+
+- The server writes articles' topics, publisher and entities in batches
+  of up to 64, one transaction each (`daemon_enrich_batch`), where it
+  wrote one article at a time in three transactions, each queued behind
+  the crawl's own writes: 21 s an article on a busy server, against
+  0.16 s alone, so the queue filled and in one run 99% of articles were
+  left without entities. An article queued twice keeps its last
+  enrichment; articles of one batch naming one new entity share it.
+- Rules are learned and promoted only for elements a selector names (a
+  class, an id or an attribute): a bare `div` held the text of a quarter
+  of the sites' articles in one run.
+
+- Entity linking keeps a cache of the names it resolved
+  (`linkcache`): an author's byline per site, other names per top-level
+  IPTC subject of the article, and a name one entity holds nearly all
+  uses of in any scope. A name seen before is linked with no database
+  reads, and with no write to the entity when nothing about it is new.
+  Only decisions that do not depend on the article are cached (the same
+  name and type, the same Wikidata id, a first sighting), and one hit in
+  100 is resolved again and compared (`linkcache_recheck_agree`,
+  `linkcache_recheck_disagree`), so the cache measures its own errors.
+
+- A crawl's pages go through more graph nodes: `dom` (the page parsed
+  once), `meta` (the pipeline's steps before `body`), `gate` (section and
+  listing pages are dropped before the body work: `gate_rejected`,
+  `gate_passed`), `body` (the rest of the pipeline; the parsed tree is let
+  go after it, which held most of the memory of waiting articles) and
+  `check` (validation, duplicates), each with its own queue, replicas,
+  metrics and spans. `Article::begin_parse`, `run_steps` and
+  `finish_parse` run `parse` in parts; `Pipeline::split_at` names them.
+- The supervisor counts time a node spends handing items on to a full
+  queue as blocked (`flow_blocked`), not as work: a node held up by a
+  full `store` looked slow and took replicas from the real bottleneck.
+
 - The server runs 128 fetchers and 64 crawl workers by default (was 16
   and 8). With 8 crawls at two requests per site, at most 16 pages were
   downloading for 14,344 sites, and each crawl held its worker while its
@@ -147,6 +239,41 @@ All notable changes to this project are kept here. The format follows
 - Search providers: `rnews discover`, `rnews providers`, the MCP `discover` tool, `Client::add_leads` and `[[providers]]` (still read in older files, and ignored). Servers still take articles a client sends (`AddArticles`) and crawl their sites.
 
 ### Added
+
+- Rules shared by scope (`rules` table, the Go port's schema): an
+  extraction or URL rule (CSS, XPath, regex, URL pattern) is stored once
+  for `global`, a publishing platform (`cms:wordpress`, `cms:blox`,
+  `cms:arc`, ...) or one site (`site:<domain>`). A page uses its site's
+  rule, else its platform's, else the global one. The same rule winning on
+  three sites of a platform becomes the platform's, and on three
+  platforms global, and the copies go. Platforms are told from the
+  generator tag and asset paths.
+- Rules are learned as the server runs (`rules` thread, every 10
+  minutes): a site whose valid articles' text was in one element at least
+  80% of the time after 10 of them gets that element as its body rule;
+  rules shared by a platform's sites are promoted, and extraction uses
+  them. A rule scoring 0.9 or more over 10 pages or more goes straight to
+  its element, skipping the general extractor, so a new site of a known
+  platform is read that way from its first page (`rules_used`,
+  `rules_stored`, `rules_promoted`).
+- Related entities: the entities named with one more often than chance
+  in its latest 500 articles, scored by articles together times their
+  pointwise mutual information (a publisher every article names is not
+  related to everything), or with a role the writers covering it. MCP
+  `related_entities`, `rnews db related <id> [--role author]`.
+- Entity profiles from Wikidata (`profiles` thread): entities named by 3
+  articles or more are looked up, the most named first, and get their
+  Wikidata item (`meta.wikidata`, which linking trusts), description,
+  aliases and an image URL (a photo, or an organization's logo; never
+  downloaded) in `meta.profile = {source, asof, image}`. Only an
+  unambiguous match is kept: the name is the item's label or an alias,
+  its kind agrees (a human for a person, coordinates for a place, neither
+  for an organization) and exactly one result passes; an item another
+  entity has is not given twice. `daemon.profile_lookups_per_hour`
+  (default 120, live; 0: none). Requests name a generic client.
+- Site rosters (`rosters` table): each author saved with an article is
+  added to its site's roster, with their article count and first and
+  last seen.
 
 - `flow`: a small streaming engine for the pipeline. Nodes are joined by
   bounded queues into chains or graphs (fan-out to branches, fan-in to one

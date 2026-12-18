@@ -714,6 +714,18 @@ enum DbCmd {
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
     },
+    /// Entities associated with one: named with it more often than chance,
+    /// or (--role author) the writers covering it.
+    Related {
+        /// The entity's id (see `db entities --format json`).
+        id: i64,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
     /// Backfill jobs, the newest first.
     Backfills {
         #[arg(short = 'n', long, default_value_t = 20)]
@@ -782,6 +794,8 @@ fn main() {
             return;
         }
     }
+    // The local database's texts are where the server keeps them.
+    newspaper::textcache::enable(newspaper::paths::cache_dir().join("articles"));
     let cli: Cli = newspaper::help::parse(std::env::args_os());
     let level = match cli.global.verbose {
         0 => "warn",
@@ -1935,6 +1949,34 @@ fn db_cmd(c: DbCmd, g: &Global) -> Res<()> {
                     format!(" ({})", e.title)
                 };
                 println!("{:>6}  {:<8} {}{title}", e.articles, e.entity_type, e.name);
+            }
+            Ok(())
+        }
+        DbCmd::Related {
+            id,
+            role,
+            limit,
+            format,
+        } => {
+            let rows = s.related_entities(id, role.as_deref(), limit)?;
+            if format == Format::Json {
+                let v: Vec<_> = rows
+                    .iter()
+                    .map(|(e, together, score)| {
+                        let mut j = newspaper::db::entity_json(e);
+                        j["together"] = (*together).into();
+                        j["score"] = (*score).into();
+                        j
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(());
+            }
+            for (e, together, score) in rows {
+                println!(
+                    "{score:>7.1} {together:>5}  {:<8} {}",
+                    e.entity_type, e.name
+                );
             }
             Ok(())
         }

@@ -19,6 +19,27 @@ use crate::stories::{Ollama, cosine};
 /// code, parent, label, definition; tab-separated, `#` comments.
 pub const VOCABULARY: &str = include_str!("../resources/iptc/mediatopic.tsv");
 
+/// The top-level topic (one of the 17 IPTC subjects) a topic code falls
+/// under; the code itself for a top-level one, empty for an unknown one.
+pub fn top_level(code: &str) -> String {
+    static PARENT: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
+    let parent = PARENT.get_or_init(|| {
+        vocabulary()
+            .into_iter()
+            .map(|t| (t.code, t.parent))
+            .collect()
+    });
+    let mut c = code;
+    for _ in 0..10 {
+        match parent.get(c) {
+            Some(p) if !p.is_empty() => c = p,
+            Some(_) => return c.to_string(),
+            None => return String::new(),
+        }
+    }
+    String::new()
+}
+
 /// The IPTC Media Topics, without vectors.
 pub fn vocabulary() -> Vec<Topic> {
     let rows: Vec<(&str, &str, &str, &str)> = VOCABULARY

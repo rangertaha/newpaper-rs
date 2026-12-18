@@ -134,7 +134,8 @@ impl Pipeline {
         self.steps.iter().map(|s| s.name()).collect()
     }
 
-    fn position(&self, name: &str) -> Option<usize> {
+    /// Where the step `name` is, if the pipeline has it.
+    pub fn position(&self, name: &str) -> Option<usize> {
         self.steps.iter().position(|s| s.name() == name)
     }
 
@@ -182,7 +183,25 @@ impl Pipeline {
     /// Runs every step. A failing step is logged and counted, and the
     /// others still run.
     pub fn run(&self, article: &mut Article, state: &mut ParseState) {
-        for step in &self.steps {
+        self.run_steps(article, state, 0..self.steps.len());
+    }
+
+    /// The steps before `name`, and from it on: the two halves a graph
+    /// runs in two nodes. Without a step `name`, every step is before.
+    pub fn split_at(&self, name: &str) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+        let i = self.position(name).unwrap_or(self.steps.len());
+        (0..i, i..self.steps.len())
+    }
+
+    /// Runs the steps in `range`, as [`Pipeline::run`] does.
+    pub fn run_steps(
+        &self,
+        article: &mut Article,
+        state: &mut ParseState,
+        range: std::ops::Range<usize>,
+    ) {
+        let range = range.start.min(self.steps.len())..range.end.min(self.steps.len());
+        for step in &self.steps[range] {
             let name = step.name().to_string();
             let t = metrics::Timer::new(format!("extract.{name}"));
             let r = step.extract(article, state);

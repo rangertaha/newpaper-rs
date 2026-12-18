@@ -43,6 +43,8 @@ pub mod insight;
 pub mod interests;
 pub mod languages;
 pub mod learn;
+#[cfg(feature = "db")]
+pub mod linkcache;
 pub mod load;
 pub mod mcp;
 pub mod metrics;
@@ -56,9 +58,12 @@ pub mod parsers;
 pub mod paths;
 pub mod pipeline;
 #[cfg(feature = "db")]
+pub mod profiles;
+#[cfg(feature = "db")]
 pub mod quality;
 #[cfg(feature = "db")]
 pub mod resolve;
+pub mod rules;
 pub mod selector;
 #[cfg(feature = "daemon")]
 pub mod server;
@@ -67,6 +72,7 @@ pub mod sites;
 pub mod source;
 pub mod spans;
 pub mod text;
+pub mod textcache;
 pub mod urls;
 pub mod watch;
 #[cfg(feature = "daemon")]

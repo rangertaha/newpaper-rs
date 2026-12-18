@@ -665,6 +665,67 @@ pub mod name_form {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// Extraction and URL rules, stored once per scope (see
+/// [`crate::rules`]). The Go port's `rules` table.
+pub mod rule {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "rules")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        /// `global`, `cms:<family>` or `site:<domain>`.
+        #[sea_orm(indexed)]
+        pub scope: String,
+        /// title, authors, published, body or links.
+        pub field: String,
+        /// css, xpath, regex or url.
+        pub kind: String,
+        pub pattern: String,
+        pub version: i64,
+        /// Held-out F1.
+        pub score: f64,
+        pub pages: i64,
+        pub created: String,
+        pub updated: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// A site's writers: each byline seen on the site and the entity it is.
+/// The Go port's `rosters` table.
+pub mod roster {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "rosters")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub site: String,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub entity: i64,
+        /// The byline as the site writes it.
+        pub name: String,
+        /// "author".
+        pub role: String,
+        pub articles: i64,
+        pub first: String,
+        pub last: String,
+        /// The writer's page on the site, if it links one.
+        pub url: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 /// Which entities an article names, and how often.
 pub mod article_entity {
     use sea_orm::entity::prelude::*;
@@ -790,6 +851,10 @@ fn stamp() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// Latest articles of an entity its associations are counted over: older
+/// ones fade out as new ones come.
+pub const RELATED_WINDOW: usize = 500;
+
 /// Latest articles of a candidate entity its co-occurrence is counted
 /// over.
 const COOCCURRENCE_SAMPLE: usize = 200;
@@ -802,7 +867,7 @@ async fn resolve_group(
     wikidata: Option<&str>,
     article_topics: &[(String, f64)],
     others: &[i64],
-) -> std::result::Result<Option<i64>, sea_orm::DbErr> {
+) -> std::result::Result<Resolved, sea_orm::DbErr> {
     use crate::resolve::{self, Candidate};
     let forms: Vec<String> = g.forms.iter().map(|(f, _)| f.clone()).collect();
     // The best weight of the group's forms naming each entity: the form's
@@ -835,7 +900,10 @@ async fn resolve_group(
         });
     }
     if weight.is_empty() {
-        return Ok(None);
+        return Ok(Resolved {
+            id: None,
+            by_context: false,
+        });
     }
     let ids: Vec<i64> = weight.keys().copied().collect();
     let found = entity::Entity::find()
@@ -865,7 +933,14 @@ async fn resolve_group(
     }
     if let Some(id) = resolve::by_rules(g, wikidata, &cands) {
         crate::metrics::incr("resolve.by_rules");
-        return Ok(Some(id));
+        // A lone surname is the one person with it only until a second
+        // one is stored: cached are the same name and the same Wikidata
+        // id, which stay true.
+        let same_name = cands.iter().any(|c| c.id == id && c.key == g.key);
+        return Ok(Resolved {
+            id: Some(id),
+            by_context: !(same_name || wikidata.is_some()),
+        });
     }
     // Only scoring reads the context.
     for c in &mut cands {
@@ -926,7 +1001,27 @@ async fn resolve_group(
         c.topics = topics;
     }
     crate::metrics::incr("resolve.scored");
-    Ok(resolve::decide(g, wikidata, &cands))
+    Ok(Resolved {
+        id: resolve::decide(g, wikidata, &cands),
+        by_context: true,
+    })
+}
+
+/// An article's entities ready to link: cleaned names and their types,
+/// which given entity each is, and the groups of one entity's names.
+struct PreparedEntities<'a> {
+    named: Vec<(String, String)>,
+    given: Vec<&'a NamedEntity>,
+    groups: Vec<crate::resolve::Group>,
+}
+
+/// What [`resolve_group`] found, and whether the article's context
+/// decided it: a name decided by its context (a lone surname shared by
+/// two people) may mean another entity in the next article, so it is not
+/// cached.
+struct Resolved {
+    id: Option<i64>,
+    by_context: bool,
 }
 
 /// Stores a group's forms for an entity: new ones at their weight, and
@@ -1283,10 +1378,32 @@ impl From<&StoredArticle> for StoredArticleView {
             review_status: m.review_status.clone(),
             article_score: m.article_score,
             summary: m.summary.clone(),
-            text: m.text.clone(),
+            text: m.body(),
             top_image: m.top_image.clone(),
             language: m.language.clone(),
             updated_at: m.updated_at.to_rfc3339(),
+        }
+    }
+}
+
+impl article::Model {
+    /// The article's text: in the row, or kept in the cache
+    /// ([`crate::textcache`]) when the server keeps texts there.
+    pub fn body(&self) -> String {
+        if self.text.is_empty() {
+            crate::textcache::text(&self.url).unwrap_or_default()
+        } else {
+            self.text.clone()
+        }
+    }
+
+    /// Words of its text, without reading it from the cache: counted when
+    /// it was stored.
+    pub fn words(&self) -> u32 {
+        if self.text.is_empty() {
+            self.data.get("words").and_then(|w| w.as_u64()).unwrap_or(0) as u32
+        } else {
+            self.text.split_whitespace().count() as u32
         }
     }
 }
@@ -1403,6 +1520,18 @@ pub trait Store: Send + Sync {
     fn article_entities(&self, article_id: i64) -> Result<Vec<(Entity, i64)>>;
     /// Entities (of one type) named by the most articles.
     fn top_entities(&self, entity_type: Option<&str>, limit: u64) -> Result<Vec<Entity>>;
+
+    /// The entities most associated with `id`, and in how many recent
+    /// articles together, with their score; see
+    /// [`SqliteStore`]'s implementation.
+    fn related_entities(
+        &self,
+        _id: i64,
+        _role: Option<&str>,
+        _limit: usize,
+    ) -> Result<Vec<(Entity, i64, f64)>> {
+        Ok(Vec::new())
+    }
     /// Entities a query names: "John Thune" or "PERSON:John Thune", by key
     /// or alias, case ignored.
     fn find_entities(&self, query: &str) -> Result<Vec<Entity>>;
@@ -1449,21 +1578,12 @@ pub trait Store: Send + Sync {
     fn stats(&self) -> Result<Stats>;
     /// The page HTML stored with the article.
     fn html(&self, id: i64) -> Result<Option<String>> {
-        Ok(self
-            .get(id)?
-            .and_then(|m| m.html_gz)
-            .and_then(|b| gunzip(&b)))
+        Ok(self.get(id)?.and_then(|m| {
+            m.html_gz
+                .and_then(|b| gunzip(&b))
+                .or_else(|| crate::textcache::html(&m.url))
+        }))
     }
-}
-
-fn gzip(s: &str) -> Option<Vec<u8>> {
-    use std::io::Write;
-    if s.is_empty() {
-        return None;
-    }
-    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    e.write_all(s.as_bytes()).ok()?;
-    e.finish().ok()
 }
 
 fn gunzip(b: &[u8]) -> Option<String> {
@@ -1524,6 +1644,8 @@ pub fn submit(store: &dyn Store, config: &crate::Config, fb: &Feedback) -> Resul
 pub struct SqliteStore {
     db: DatabaseConnection,
     rt: tokio::runtime::Runtime,
+    /// Which entity a name means, known without reading the database.
+    links: crate::linkcache::LinkCache,
 }
 
 impl std::fmt::Debug for SqliteStore {
@@ -1736,6 +1858,14 @@ impl SqliteStore {
             table!(entity::Entity);
             table!(article_entity::Entity);
             table!(name_form::Entity);
+            table!(rule::Entity);
+            table!(roster::Entity);
+            // One copy of a rule per scope, as in the Go port.
+            db.execute_unprepared(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_rules_unique \
+                 ON rules(scope, field, kind, pattern)",
+            )
+            .await?;
             // UNIQUE(type, key), as in the Go port's schema.
             db.execute_unprepared(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_entities_type_key ON entities(type, key)",
@@ -1750,7 +1880,644 @@ impl SqliteStore {
             migrate::after(&db).await?;
             Ok::<_, sea_orm::DbErr>(db)
         })?;
-        Ok(SqliteStore { db, rt })
+        Ok(SqliteStore {
+            db,
+            rt,
+            links: crate::linkcache::LinkCache::new(),
+        })
+    }
+
+    /// Stores a rule, or its new score if the scope has it already.
+    /// Returns its id.
+    pub fn put_rule(
+        &self,
+        scope: &str,
+        field: &str,
+        kind: &str,
+        pattern: &str,
+        score: f64,
+        pages: i64,
+    ) -> Result<i64> {
+        Ok(self.block(async {
+            let now = stamp();
+            let old = rule::Entity::find()
+                .filter(rule::Column::Scope.eq(scope))
+                .filter(rule::Column::Field.eq(field))
+                .filter(rule::Column::Kind.eq(kind))
+                .filter(rule::Column::Pattern.eq(pattern))
+                .one(&self.db)
+                .await?;
+            Ok::<_, sea_orm::DbErr>(match old {
+                Some(m) => {
+                    let id = m.id;
+                    let mut a = rule::ActiveModel::from(m.clone());
+                    a.score = Set(score);
+                    a.pages = Set(pages);
+                    a.version = Set(m.version + 1);
+                    a.updated = Set(now);
+                    a.update(&self.db).await?;
+                    id
+                }
+                None => {
+                    rule::ActiveModel {
+                        scope: Set(scope.into()),
+                        field: Set(field.into()),
+                        kind: Set(kind.into()),
+                        pattern: Set(pattern.into()),
+                        version: Set(1),
+                        score: Set(score),
+                        pages: Set(pages),
+                        created: Set(now.clone()),
+                        updated: Set(now),
+                        ..Default::default()
+                    }
+                    .insert(&self.db)
+                    .await?
+                    .id
+                }
+            })
+        })?)
+    }
+
+    /// The rules of the given scopes; all of them for none.
+    pub fn rules(&self, scopes: &[String]) -> Result<Vec<crate::rules::Rule>> {
+        let mut q = rule::Entity::find();
+        if !scopes.is_empty() {
+            q = q.filter(rule::Column::Scope.is_in(scopes.to_vec()));
+        }
+        Ok(self
+            .block(q.all(&self.db))?
+            .into_iter()
+            .map(|m| crate::rules::Rule {
+                id: m.id,
+                scope: m.scope,
+                field: m.field,
+                kind: m.kind,
+                pattern: m.pattern,
+                version: m.version,
+                score: m.score,
+                pages: m.pages,
+            })
+            .collect())
+    }
+
+    /// Makes the changes [`crate::rules::promotions`] calls for, in one
+    /// transaction.
+    pub fn apply_rule_changes(&self, changes: &[crate::rules::Change]) -> Result<()> {
+        use crate::rules::Change;
+        for c in changes {
+            if let Change::Promote {
+                scope,
+                field,
+                kind,
+                pattern,
+                score,
+                pages,
+            } = c
+            {
+                self.put_rule(scope, field, kind, pattern, *score, *pages)?;
+            }
+        }
+        let gone: Vec<i64> = changes
+            .iter()
+            .filter_map(|c| match c {
+                Change::Remove(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        if !gone.is_empty() {
+            self.block(
+                rule::Entity::delete_many()
+                    .filter(rule::Column::Id.is_in(gone))
+                    .exec(&self.db),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Adds an article to a writer of a site's roster.
+    pub fn roster_add(&self, site: &str, entity: i64, name: &str, url: &str) -> Result<()> {
+        self.block(async {
+            let now = stamp();
+            match roster::Entity::find_by_id((site.to_string(), entity))
+                .one(&self.db)
+                .await?
+            {
+                Some(m) => {
+                    let mut a = roster::ActiveModel::from(m.clone());
+                    a.articles = Set(m.articles + 1);
+                    a.last = Set(now);
+                    if m.url.is_empty() && !url.is_empty() {
+                        a.url = Set(url.into());
+                    }
+                    a.update(&self.db).await?;
+                }
+                None => {
+                    roster::ActiveModel {
+                        site: Set(site.into()),
+                        entity: Set(entity),
+                        name: Set(name.into()),
+                        role: Set("author".into()),
+                        articles: Set(1),
+                        first: Set(now.clone()),
+                        last: Set(now),
+                        url: Set(url.into()),
+                    }
+                    .insert(&self.db)
+                    .await?;
+                }
+            }
+            Ok::<_, sea_orm::DbErr>(())
+        })?;
+        Ok(())
+    }
+
+    /// A site's writers, the most published first: (entity, name,
+    /// articles, url).
+    pub fn roster(&self, site: &str) -> Result<Vec<(i64, String, i64, String)>> {
+        Ok(self
+            .block(
+                roster::Entity::find()
+                    .filter(roster::Column::Site.eq(site))
+                    .order_by_desc(roster::Column::Articles)
+                    .all(&self.db),
+            )?
+            .into_iter()
+            .map(|m| (m.entity, m.name, m.articles, m.url))
+            .collect())
+    }
+
+    /// The entities most associated with `id`: named with it in its latest
+    /// [`RELATED_WINDOW`] articles at least twice, scored by how often
+    /// times how much more than chance (pointwise mutual information over
+    /// the stored articles), so a publisher every article names does not
+    /// come first. `role` keeps only links of that role ("author" for the
+    /// writers covering it). As (entity, articles together, score).
+    fn related(
+        &self,
+        id: i64,
+        role: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(Entity, i64, f64)>> {
+        let role_filter = match role {
+            // A role is one of a few words: kept to letters, nothing to
+            // escape.
+            Some(r) if r.chars().all(|c| c.is_ascii_alphabetic()) => {
+                format!("AND b.role = '{r}'")
+            }
+            Some(_) => return Ok(Vec::new()),
+            None => String::new(),
+        };
+        let sql = format!(
+            "SELECT b.entity AS entity, COUNT(*) AS n FROM \
+                 (SELECT article FROM mentions WHERE entity = {id} \
+                  ORDER BY article DESC LIMIT {RELATED_WINDOW}) a \
+             CROSS JOIN mentions b ON b.article = a.article \
+             WHERE b.entity <> {id} {role_filter} \
+             GROUP BY b.entity HAVING n >= 2 ORDER BY n DESC LIMIT 500"
+        );
+        let rows = self.block(self.db.query_all_raw(sea_orm::Statement::from_string(
+            self.db.get_database_backend(),
+            sql,
+        )))?;
+        let pairs: Vec<(i64, i64)> = rows
+            .iter()
+            .filter_map(|r| {
+                Some((
+                    r.try_get::<i64>("", "entity").ok()?,
+                    r.try_get::<i64>("", "n").ok()?,
+                ))
+            })
+            .collect();
+        if pairs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let total = Ord::max(self.block(article::Entity::find().count(&self.db))?, 1) as f64;
+        let Some(me) = self.block(entity::Entity::find_by_id(id).one(&self.db))? else {
+            return Ok(Vec::new());
+        };
+        let ids: Vec<i64> = pairs.iter().map(|p| p.0).collect();
+        let others: std::collections::HashMap<i64, Entity> = self
+            .block(
+                entity::Entity::find()
+                    .filter(entity::Column::Id.is_in(ids))
+                    .all(&self.db),
+            )?
+            .into_iter()
+            .map(|e| (e.id, e))
+            .collect();
+        // Within the window: my articles there, not all of them.
+        let mine = Ord::max(Ord::min(me.articles, RELATED_WINDOW as i64), 1) as f64;
+        let mut out: Vec<(Entity, i64, f64)> = pairs
+            .into_iter()
+            .filter_map(|(o, n)| {
+                let e = others.get(&o)?.clone();
+                let p_joint = n as f64 / mine;
+                let p_other = (Ord::max(e.articles, 1) as f64 / total).min(1.0);
+                let pmi = (p_joint / p_other).ln();
+                (pmi > 0.0).then_some((e, n, n as f64 * pmi))
+            })
+            .collect();
+        out.sort_by(|a, b| b.2.total_cmp(&a.2));
+        out.truncate(limit);
+        crate::metrics::incr("associations.related");
+        Ok(out)
+    }
+
+    /// Entities named by at least `min_articles` articles that have no
+    /// profile and were not looked up in the last week, the most named
+    /// first.
+    pub fn entities_without_profile(&self, min_articles: i64, limit: u64) -> Result<Vec<Entity>> {
+        let week_ago = (Utc::now() - chrono::Duration::days(7))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        Ok(self.block(
+            entity::Entity::find()
+                .filter(entity::Column::Articles.gte(min_articles))
+                .filter(entity::Column::EntityType.is_in([
+                    entity_type::PERSON,
+                    entity_type::ORG,
+                    entity_type::LOCATION,
+                ]))
+                .filter(Expr::cust("json_extract(meta, '$.profile') IS NULL"))
+                .filter(Expr::cust_with_values(
+                    "COALESCE(json_extract(meta, '$.profile_tried'), '') < ?",
+                    [week_ago],
+                ))
+                .order_by_desc(entity::Column::Articles)
+                .limit(limit)
+                .all(&self.db),
+        )?)
+    }
+
+    /// Stores what a lookup found for entity `id`: its Wikidata item,
+    /// description (if it had none), aliases and image; or, for nothing,
+    /// when it was looked up. An item another entity has already is not
+    /// given twice. Returns true if the profile was stored.
+    pub fn set_profile(&self, id: i64, found: Option<&crate::profiles::Profile>) -> Result<bool> {
+        Ok(self.block(async {
+            let Some(m) = entity::Entity::find_by_id(id).one(&self.db).await? else {
+                return Ok::<_, sea_orm::DbErr>(false);
+            };
+            let now = stamp();
+            let mut meta: Value = serde_json::from_str(&m.meta).unwrap_or(json!({}));
+            let taken = match found {
+                Some(p) => entity::Entity::find()
+                    .filter(entity::Column::Id.ne(id))
+                    .filter(Expr::cust_with_values(
+                        "json_extract(meta, '$.wikidata') = ?",
+                        [p.wikidata.clone()],
+                    ))
+                    .one(&self.db)
+                    .await?
+                    .is_some(),
+                None => false,
+            };
+            let mut a = entity::ActiveModel::from(m.clone());
+            let stored = match found {
+                Some(p) if !taken => {
+                    meta["wikidata"] = json!(p.wikidata);
+                    meta["profile"] = json!({"source": "wikidata", "asof": now, "image": p.image});
+                    if m.description.trim().is_empty() && !p.description.is_empty() {
+                        a.description = Set(p.description.clone());
+                    }
+                    let mut aliases: Vec<String> =
+                        serde_json::from_str(&m.aliases).unwrap_or_default();
+                    let mut new = p.aliases.clone();
+                    new.push(p.label.clone());
+                    merge_aliases(&mut aliases, &m.name, &new);
+                    a.aliases = Set(json!(aliases).to_string());
+                    true
+                }
+                _ => {
+                    meta["profile_tried"] = json!(now);
+                    false
+                }
+            };
+            a.meta = Set(meta.to_string());
+            a.update(&self.db).await?;
+            Ok(stored)
+        })?)
+    }
+
+    /// Writes the enrichments of many articles (topics, publisher,
+    /// entities) in one transaction: one wait for the connection and one
+    /// commit for the batch, where one article at a time took three each
+    /// and queued behind the crawl's own writes (21 s an article on a busy
+    /// server, 0.16 s alone). An article given twice keeps its last.
+    pub fn apply_enrichments(&self, jobs: &[(i64, &crate::insight::Enrichment)]) -> Result<()> {
+        // The last of each article, in the order first given.
+        let mut last: std::collections::HashMap<i64, usize> = Default::default();
+        for (i, (id, _)) in jobs.iter().enumerate() {
+            last.insert(*id, i);
+        }
+        let jobs: Vec<&(i64, &crate::insight::Enrichment)> = jobs
+            .iter()
+            .enumerate()
+            .filter(|(i, (id, _))| last.get(id) == Some(i))
+            .map(|(_, j)| j)
+            .collect();
+        let prepared: Vec<PreparedEntities<'_>> = jobs
+            .iter()
+            .map(|(_, e)| self.prepare_entities(&e.entities))
+            .collect::<Result<_>>()?;
+        self.block(async {
+            use sea_orm::TransactionTrait;
+            let txn = self.db.begin().await?;
+            for ((id, e), p) in jobs.iter().zip(&prepared) {
+                set_tags(&txn, kind::ARTICLE, *id, &e.topics, "lexical").await?;
+                article::Entity::update_many()
+                    .col_expr(article::Column::Publisher, Expr::value(e.publisher.clone()))
+                    .filter(article::Column::Id.eq(*id))
+                    .exec(&txn)
+                    .await?;
+                self.write_entities(&txn, *id, p).await?;
+            }
+            txn.commit().await
+        })?;
+        Ok(())
+    }
+
+    /// The cleaned names of an article's entities, grouped: what
+    /// [`SqliteStore::write_entities`] links. Reads the database, so it is
+    /// done before a write transaction.
+    fn prepare_entities<'a>(&self, entities: &'a [NamedEntity]) -> Result<PreparedEntities<'a>> {
+        // Cleaned names, their types, and which given entity each is.
+        let mut named: Vec<(String, String)> = Vec::new();
+        let mut given: Vec<&NamedEntity> = Vec::new();
+        for e in entities {
+            let mut t = entity_type::parse(&e.entity_type).unwrap_or(entity_type::MISC);
+            // A lone word cleaning would drop ("Trump") is the person when
+            // exactly one stored person has it for a surname.
+            if t == entity_type::MISC && !e.name.trim().contains(char::is_whitespace) {
+                let key = entity_key(&e.name);
+                if key.chars().count() >= 3 && self.one_person_named(&key)? {
+                    t = entity_type::PERSON;
+                }
+            }
+            if let Some(name) = clean_entity_name(t, &e.name) {
+                named.push((t.to_string(), name));
+                given.push(e);
+            }
+        }
+        let groups = crate::resolve::group(&named);
+        Ok(PreparedEntities {
+            named,
+            given,
+            groups,
+        })
+    }
+
+    /// Links an article to its prepared entities in transaction `db`:
+    /// [`Store::set_article_entities`] without its own commit, so a batch
+    /// of articles can share one.
+    async fn write_entities(
+        &self,
+        db: &sea_orm::DatabaseTransaction,
+        article_id: i64,
+        p: &PreparedEntities<'_>,
+    ) -> std::result::Result<(), sea_orm::DbErr> {
+        let (named, given, groups) = (&p.named, &p.given, &p.groups);
+        let links_cache = &self.links;
+        let mut touched: Vec<i64> = article_entity::Entity::find()
+            .filter(article_entity::Column::ArticleId.eq(article_id))
+            .all(db)
+            .await?
+            .iter()
+            .map(|l| l.entity_id)
+            .collect();
+        article_entity::Entity::delete_many()
+            .filter(article_entity::Column::ArticleId.eq(article_id))
+            .exec(db)
+            .await?;
+        let topics: Vec<(String, f64)> = tag::Entity::find()
+            .filter(tag::Column::Kind.eq(kind::ARTICLE))
+            .filter(tag::Column::Owner.eq(article_id))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|t| (t.code, t.score))
+            .collect();
+        // The cache's scopes: the article's site, for its authors, and
+        // the top-level subject of its strongest topic.
+        let site = article::Entity::find_by_id(article_id)
+            .one(db)
+            .await?
+            .map(|a| crate::feedback::site_of(&a.url))
+            .unwrap_or_default();
+        let top_topic = topics
+            .iter()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|t| crate::topics::top_level(&t.0))
+            .unwrap_or_default();
+        let mut fresh: Vec<i64> = Vec::new();
+        // The article's writers, for its site's roster.
+        let mut writers: Vec<(i64, String)> = Vec::new();
+        // Mentions per entity, its role the strongest given (author,
+        // publisher, none).
+        let mut links: std::collections::BTreeMap<i64, (String, i64)> = Default::default();
+        let mut resolved: Vec<i64> = Vec::new();
+        for g in groups.iter() {
+            let members: Vec<&NamedEntity> = g.members.iter().map(|&i| given[i]).collect();
+            let wikidata = members
+                .iter()
+                .find_map(|e| e.meta.get("wikidata").and_then(Value::as_str))
+                .map(str::to_string);
+            let forms: Vec<String> = g.members.iter().map(|&i| named[i].1.clone()).collect();
+            let role = members
+                .iter()
+                .map(|e| e.role.as_str())
+                .max_by_key(|r| role_rank(r))
+                .unwrap_or("");
+            let key = entity_key(&g.name);
+            let scope = crate::linkcache::scope(role, &site, &top_topic);
+            // A Wikidata id settles it by the rules; the cache is for
+            // names alone.
+            let cached = if wikidata.is_some() {
+                crate::linkcache::Lookup::Miss
+            } else {
+                links_cache.get(&g.entity_type, &key, &scope, &forms)
+            };
+            let (found, cacheable) = match cached {
+                crate::linkcache::Lookup::Hit { id, .. } => (Some(id), true),
+                crate::linkcache::Lookup::Recheck(id) => {
+                    let r = resolve_group(db, g, wikidata.as_deref(), &topics, &resolved).await?;
+                    links_cache.rechecked(id, r.id.unwrap_or(-1));
+                    (r.id, !r.by_context)
+                }
+                crate::linkcache::Lookup::Miss => {
+                    let r = resolve_group(db, g, wikidata.as_deref(), &topics, &resolved).await?;
+                    (r.id, !r.by_context)
+                }
+            };
+            // Nothing new to add to an entity the cache knows with these
+            // forms: no read, no write, only its link.
+            if let (
+                crate::linkcache::Lookup::Hit {
+                    id,
+                    known_forms: true,
+                },
+                Some(f),
+            ) = (&cached, found)
+                && *id == f
+                && members.iter().all(|e| {
+                    e.aliases.is_empty()
+                        && e.title.trim().is_empty()
+                        && e.description.trim().is_empty()
+                        && e.meta.as_object().is_none_or(|m| m.is_empty())
+                })
+            {
+                fresh.push(f);
+                resolved.push(f);
+                if role == "author" {
+                    writers.push((f, g.name.clone()));
+                }
+                let l = links.entry(f).or_default();
+                for e in &members {
+                    l.1 += Ord::max(e.mentions, 1);
+                    if role_rank(&e.role) > role_rank(&l.0) {
+                        l.0 = e.role.clone();
+                    }
+                }
+                continue;
+            }
+            let now = stamp();
+            let id = match found {
+                Some(id) => {
+                    let Some(m) = entity::Entity::find_by_id(id).one(db).await? else {
+                        continue;
+                    };
+                    // What is new about it is added: aliases, a title or
+                    // description it lacked, meta keys.
+                    let mut aliases: Vec<String> =
+                        serde_json::from_str(&m.aliases).unwrap_or_default();
+                    let mut meta: Value = serde_json::from_str(&m.meta).unwrap_or(json!({}));
+                    let mut a = entity::ActiveModel::from(m.clone());
+                    for &i in &g.members {
+                        merge_aliases(&mut aliases, &m.name, &[named[i].1.clone()]);
+                    }
+                    for e in &members {
+                        merge_aliases(&mut aliases, &m.name, &e.aliases);
+                        merge_meta(&mut meta, &e.meta);
+                        if m.title.is_empty() && !e.title.trim().is_empty() {
+                            a.title = Set(e.title.trim().to_string());
+                        }
+                        if m.description.is_empty() && !e.description.trim().is_empty() {
+                            a.description = Set(e.description.trim().to_string());
+                        }
+                    }
+                    a.aliases = Set(json!(aliases).to_string());
+                    a.meta = Set(meta.to_string());
+                    a.last_seen = Set(now);
+                    a.update(db).await?;
+                    id
+                }
+                None => {
+                    let mut aliases = Vec::new();
+                    let mut meta = json!({});
+                    for &i in &g.members {
+                        merge_aliases(&mut aliases, &g.name, &[named[i].1.clone()]);
+                    }
+                    for e in &members {
+                        merge_aliases(&mut aliases, &g.name, &e.aliases);
+                        merge_meta(&mut meta, &e.meta);
+                    }
+                    let first = |f: fn(&NamedEntity) -> &str| {
+                        members
+                            .iter()
+                            .map(|e| f(e).trim())
+                            .find(|s| !s.is_empty())
+                            .unwrap_or_default()
+                            .to_string()
+                    };
+                    entity::ActiveModel {
+                        entity_type: Set(g.entity_type.clone()),
+                        key: Set(entity_key(&g.name)),
+                        name: Set(g.name.clone()),
+                        title: Set(first(|e| &e.title)),
+                        description: Set(first(|e| &e.description)),
+                        aliases: Set(json!(aliases).to_string()),
+                        meta: Set(meta.to_string()),
+                        articles: Set(0),
+                        mentions: Set(0),
+                        first_seen: Set(now.clone()),
+                        last_seen: Set(now),
+                        ..Default::default()
+                    }
+                    .insert(db)
+                    .await?
+                    .id
+                }
+            };
+            add_forms(db, id, g).await?;
+            if cacheable && wikidata.is_none() {
+                links_cache.put(&g.entity_type, &key, &scope, id, &forms);
+            }
+            resolved.push(id);
+            if role == "author" {
+                writers.push((id, g.name.clone()));
+            }
+            let l = links.entry(id).or_default();
+            for e in &members {
+                l.1 += Ord::max(e.mentions, 1);
+                if role_rank(&e.role) > role_rank(&l.0) {
+                    l.0 = e.role.clone();
+                }
+            }
+        }
+        for (&entity_id, (role, mentions)) in &links {
+            article_entity::ActiveModel {
+                article_id: Set(article_id),
+                entity_id: Set(entity_id),
+                role: Set(role.clone()),
+                mentions: Set(*mentions),
+            }
+            .insert(db)
+            .await?;
+            touched.push(entity_id);
+        }
+        if !fresh.is_empty() {
+            let ids: Vec<String> = fresh.iter().map(i64::to_string).collect();
+            // Integers and a stamp of digits and separators: nothing to
+            // escape.
+            db.execute_unprepared(&format!(
+                "UPDATE entities SET last = '{}' WHERE id IN ({})",
+                stamp(),
+                ids.join(",")
+            ))
+            .await?;
+        }
+        if !site.is_empty() {
+            let now = stamp();
+            for (id, name) in &writers {
+                roster::Entity::insert(roster::ActiveModel {
+                    site: Set(site.clone()),
+                    entity: Set(*id),
+                    name: Set(name.clone()),
+                    role: Set("author".into()),
+                    articles: Set(1),
+                    first: Set(now.clone()),
+                    last: Set(now.clone()),
+                    url: Set(String::new()),
+                })
+                .on_conflict(
+                    sea_orm::sea_query::OnConflict::columns([
+                        roster::Column::Site,
+                        roster::Column::Entity,
+                    ])
+                    .value(
+                        roster::Column::Articles,
+                        Expr::col(roster::Column::Articles).add(1),
+                    )
+                    .update_column(roster::Column::Last)
+                    .to_owned(),
+                )
+                .exec(db)
+                .await?;
+            }
+        }
+        recount_entities(db, &touched).await?;
+        Ok(())
     }
 
     /// Runs SQL statements, panicking on failure: for tests.
@@ -1890,6 +2657,31 @@ async fn put_article(
         .filter(article::Column::Url.eq(a.url.as_str()))
         .one(db)
         .await?;
+    let reviewed = existing
+        .as_ref()
+        .is_some_and(|e| e.review_status != status::PENDING);
+    // With the texts kept in the cache, the row keeps the metadata: the
+    // text leaves the text column and the JSON, which keeps its length.
+    let kept = !reviewed
+        && crate::textcache::put(&crate::textcache::Doc {
+            url: a.url.clone(),
+            title: a.title.clone(),
+            text: a.text.clone(),
+            authors: a.authors.clone(),
+            publish_date: a.publish_date.as_ref().map(|d| d.to_iso()),
+            description: a.meta_description.clone(),
+            language: a.meta_lang.clone(),
+            top_image: a.top_image.clone(),
+            keywords: a.keywords.clone(),
+            saved_at: chrono::Utc::now().to_rfc3339(),
+        });
+    let mut data = data;
+    if kept && let Some(o) = data.as_object_mut() {
+        for k in ["text", "html", "article_html"] {
+            o.remove(k);
+        }
+        o.insert("words".into(), a.text.split_whitespace().count().into());
+    }
     let mut m = article::ActiveModel {
         url: Set(a.url.clone()),
         canonical_url: Set(a.canonical_link.clone()),
@@ -1900,19 +2692,17 @@ async fn put_article(
         images: Set(json_list(a.images.iter().cloned())),
         article_score: Set(a.article_score),
         data: Set(data),
-        html_gz: Set(gzip(&a.html)),
+        // The page is in the download cache, not here.
+        html_gz: Set(None),
         publisher: Set(crate::insight::publisher_of(a)),
         updated_at: Set(now),
         ..Default::default()
     };
-    let reviewed = existing
-        .as_ref()
-        .is_some_and(|e| e.review_status != status::PENDING);
     if !reviewed {
         m.title = Set(a.title.clone());
         m.description = Set(a.meta_description.clone());
         m.authors = Set(json_list(a.authors.iter().cloned()));
-        m.text = Set(a.text.clone());
+        m.text = Set(if kept { String::new() } else { a.text.clone() });
         m.top_image = Set(a.top_image.clone());
         m.language = Set(a.config.language().to_string());
         m.publish_date = Set(a.publish_date.map(|d| d.to_iso()));
@@ -2086,6 +2876,18 @@ impl Store for SqliteStore {
     }
 
     fn delete(&self, id: i64) -> Result<bool> {
+        // Its text kept in the cache goes with it.
+        if crate::textcache::dir().is_some()
+            && let Some(url) = self.block(
+                article::Entity::find_by_id(id)
+                    .select_only()
+                    .column(article::Column::Url)
+                    .into_tuple::<String>()
+                    .one(&self.db),
+            )?
+        {
+            crate::textcache::remove(&url);
+        }
         Ok(self
             .block(async {
                 revision::Entity::delete_many()
@@ -2645,150 +3447,11 @@ impl Store for SqliteStore {
     }
 
     fn set_article_entities(&self, article_id: i64, entities: &[NamedEntity]) -> Result<()> {
-        use crate::resolve;
-        // Cleaned names, their types, and which given entity each is.
-        let mut named: Vec<(String, String)> = Vec::new();
-        let mut given: Vec<&NamedEntity> = Vec::new();
-        for e in entities {
-            let mut t = entity_type::parse(&e.entity_type).unwrap_or(entity_type::MISC);
-            // A lone word cleaning would drop ("Trump") is the person when
-            // exactly one stored person has it for a surname.
-            if t == entity_type::MISC && !e.name.trim().contains(char::is_whitespace) {
-                let key = entity_key(&e.name);
-                if key.chars().count() >= 3 && self.one_person_named(&key)? {
-                    t = entity_type::PERSON;
-                }
-            }
-            if let Some(name) = clean_entity_name(t, &e.name) {
-                named.push((t.to_string(), name));
-                given.push(e);
-            }
-        }
-        let groups = resolve::group(&named);
+        let prepared = self.prepare_entities(entities)?;
         self.block(async {
             // One commit for the article's links, not one per row.
             let txn = self.db.begin().await?;
-            let db = &txn;
-            let mut touched: Vec<i64> = article_entity::Entity::find()
-                .filter(article_entity::Column::ArticleId.eq(article_id))
-                .all(db)
-                .await?
-                .iter()
-                .map(|l| l.entity_id)
-                .collect();
-            article_entity::Entity::delete_many()
-                .filter(article_entity::Column::ArticleId.eq(article_id))
-                .exec(db)
-                .await?;
-            let topics: Vec<(String, f64)> = tag::Entity::find()
-                .filter(tag::Column::Kind.eq(kind::ARTICLE))
-                .filter(tag::Column::Owner.eq(article_id))
-                .all(db)
-                .await?
-                .into_iter()
-                .map(|t| (t.code, t.score))
-                .collect();
-            // Mentions per entity, its role the strongest given (author,
-            // publisher, none).
-            let mut links: std::collections::BTreeMap<i64, (String, i64)> = Default::default();
-            let mut resolved: Vec<i64> = Vec::new();
-            for g in &groups {
-                let members: Vec<&NamedEntity> = g.members.iter().map(|&i| given[i]).collect();
-                let wikidata = members
-                    .iter()
-                    .find_map(|e| e.meta.get("wikidata").and_then(Value::as_str))
-                    .map(str::to_string);
-                let found = resolve_group(db, g, wikidata.as_deref(), &topics, &resolved).await?;
-                let now = stamp();
-                let id = match found {
-                    Some(id) => {
-                        let Some(m) = entity::Entity::find_by_id(id).one(db).await? else {
-                            continue;
-                        };
-                        // What is new about it is added: aliases, a title or
-                        // description it lacked, meta keys.
-                        let mut aliases: Vec<String> =
-                            serde_json::from_str(&m.aliases).unwrap_or_default();
-                        let mut meta: Value = serde_json::from_str(&m.meta).unwrap_or(json!({}));
-                        let mut a = entity::ActiveModel::from(m.clone());
-                        for &i in &g.members {
-                            merge_aliases(&mut aliases, &m.name, &[named[i].1.clone()]);
-                        }
-                        for e in &members {
-                            merge_aliases(&mut aliases, &m.name, &e.aliases);
-                            merge_meta(&mut meta, &e.meta);
-                            if m.title.is_empty() && !e.title.trim().is_empty() {
-                                a.title = Set(e.title.trim().to_string());
-                            }
-                            if m.description.is_empty() && !e.description.trim().is_empty() {
-                                a.description = Set(e.description.trim().to_string());
-                            }
-                        }
-                        a.aliases = Set(json!(aliases).to_string());
-                        a.meta = Set(meta.to_string());
-                        a.last_seen = Set(now);
-                        a.update(db).await?;
-                        id
-                    }
-                    None => {
-                        let mut aliases = Vec::new();
-                        let mut meta = json!({});
-                        for &i in &g.members {
-                            merge_aliases(&mut aliases, &g.name, &[named[i].1.clone()]);
-                        }
-                        for e in &members {
-                            merge_aliases(&mut aliases, &g.name, &e.aliases);
-                            merge_meta(&mut meta, &e.meta);
-                        }
-                        let first = |f: fn(&NamedEntity) -> &str| {
-                            members
-                                .iter()
-                                .map(|e| f(e).trim())
-                                .find(|s| !s.is_empty())
-                                .unwrap_or_default()
-                                .to_string()
-                        };
-                        entity::ActiveModel {
-                            entity_type: Set(g.entity_type.clone()),
-                            key: Set(entity_key(&g.name)),
-                            name: Set(g.name.clone()),
-                            title: Set(first(|e| &e.title)),
-                            description: Set(first(|e| &e.description)),
-                            aliases: Set(json!(aliases).to_string()),
-                            meta: Set(meta.to_string()),
-                            articles: Set(0),
-                            mentions: Set(0),
-                            first_seen: Set(now.clone()),
-                            last_seen: Set(now),
-                            ..Default::default()
-                        }
-                        .insert(db)
-                        .await?
-                        .id
-                    }
-                };
-                add_forms(db, id, g).await?;
-                resolved.push(id);
-                let l = links.entry(id).or_default();
-                for e in &members {
-                    l.1 += Ord::max(e.mentions, 1);
-                    if role_rank(&e.role) > role_rank(&l.0) {
-                        l.0 = e.role.clone();
-                    }
-                }
-            }
-            for (&entity_id, (role, mentions)) in &links {
-                article_entity::ActiveModel {
-                    article_id: Set(article_id),
-                    entity_id: Set(entity_id),
-                    role: Set(role.clone()),
-                    mentions: Set(*mentions),
-                }
-                .insert(db)
-                .await?;
-                touched.push(entity_id);
-            }
-            recount_entities(db, &touched).await?;
+            self.write_entities(&txn, article_id, &prepared).await?;
             txn.commit().await
         })?;
         Ok(())
@@ -2812,6 +3475,15 @@ impl Store for SqliteStore {
             out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name.cmp(&b.0.name)));
             Ok::<_, sea_orm::DbErr>(out)
         })?)
+    }
+
+    fn related_entities(
+        &self,
+        id: i64,
+        role: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(Entity, i64, f64)>> {
+        self.related(id, role, limit)
     }
 
     fn top_entities(&self, entity_type: Option<&str>, limit: u64) -> Result<Vec<Entity>> {
@@ -3529,6 +4201,209 @@ mod tests {
     }
 
     #[test]
+    fn rules_are_stored_once_and_promoted() {
+        let s = SqliteStore::memory().unwrap();
+        for d in ["a", "b", "c"] {
+            s.put_rule(
+                &format!("site:{d}.example"),
+                "body",
+                "css",
+                ".entry-content",
+                0.9,
+                10,
+            )
+            .unwrap();
+        }
+        // The same again: a new score, not a second copy.
+        let id = s
+            .put_rule("site:a.example", "body", "css", ".entry-content", 0.95, 12)
+            .unwrap();
+        let all = s.rules(&[]).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all.iter().find(|r| r.id == id).unwrap().version, 2);
+        let family = ["a", "b", "c"]
+            .iter()
+            .map(|d| (format!("{d}.example"), "wordpress".to_string()))
+            .collect();
+        s.apply_rule_changes(&crate::rules::promotions(&all, &family))
+            .unwrap();
+        let all = s.rules(&[]).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].scope, "cms:wordpress");
+        assert_eq!(all[0].pages, 32);
+    }
+
+    #[test]
+    fn a_platforms_rule_is_learned_from_its_sites_and_used_on_a_new_one() {
+        use crate::feedback::{ArticleOutcome, Profiles};
+        let s = SqliteStore::memory().unwrap();
+        let p = Profiles::default();
+        let outcome = |site: &str, i: usize| ArticleOutcome {
+            url: format!("https://{site}/2026/12/17/story-{i}/"),
+            valid: true,
+            text_len: 2000,
+            body_signature: Some("div.entry-content".into()),
+            meta_image_won: None,
+            family: Some("wordpress"),
+        };
+        for site in ["a.example", "b.example", "c.example"] {
+            for i in 0..12 {
+                p.record_article(&outcome(site, i));
+            }
+        }
+        // A new WordPress site: one page seen, nothing learned of its own.
+        p.record_article(&outcome("d.example", 0));
+        assert_eq!(p.selector("d.example", "body"), None);
+        for (site, field, pattern, score, pages) in p.learned_rules() {
+            s.put_rule(
+                &crate::rules::site_scope(&site),
+                &field,
+                "css",
+                &pattern,
+                score,
+                pages,
+            )
+            .unwrap();
+        }
+        let all = s.rules(&[]).unwrap();
+        assert_eq!(all.len(), 3);
+        s.apply_rule_changes(&crate::rules::promotions(&all, &p.families()))
+            .unwrap();
+        let all = s.rules(&[]).unwrap();
+        assert_eq!(all.len(), 1);
+        p.set_rules(all);
+        assert_eq!(
+            p.selector("d.example", "body").as_deref(),
+            Some("div.entry-content")
+        );
+        // Not a WordPress site: no rule.
+        assert_eq!(p.selector("e.example", "body"), None);
+    }
+
+    #[test]
+    fn related_entities_are_scored_above_chance() {
+        let s = SqliteStore::memory().unwrap();
+        // A publisher named by every article, a pair named together, and a
+        // writer covering one of them.
+        for i in 0..6 {
+            let mut names = vec![("ORG", "Daily Example", "publisher")];
+            if i < 3 {
+                names.push(("PERSON", "Ada Lovelace", ""));
+                names.push(("ORG", "Analytical Engine Society", ""));
+                names.push(("PERSON", "Charles Babbage", "author"));
+            } else {
+                names.push(("LOCATION", "Somewhere", ""));
+            }
+            with_names(&s, 100 + i, &names);
+        }
+        let ada = s
+            .top_entities(Some("PERSON"), 10)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.name == "Ada Lovelace")
+            .unwrap()
+            .id;
+        let rel = s.related_entities(ada, None, 10).unwrap();
+        let names: Vec<&str> = rel.iter().map(|r| r.0.name.as_str()).collect();
+        assert!(names.contains(&"Analytical Engine Society"), "{names:?}");
+        // Named by every article: no more with Ada than without.
+        assert!(!names.contains(&"Daily Example"), "{names:?}");
+        let writers = s.related_entities(ada, Some("author"), 10).unwrap();
+        assert_eq!(writers.len(), 1);
+        assert_eq!(writers[0].0.name, "Charles Babbage");
+    }
+
+    #[test]
+    fn profiles_fill_entities_once() {
+        let s = SqliteStore::memory().unwrap();
+        for i in 0..3 {
+            with_names(&s, 200 + i, &[("PERSON", "Ada Lovelace", "")]);
+        }
+        with_names(&s, 210, &[("PERSON", "Ada King", "")]);
+        let todo = s.entities_without_profile(2, 10).unwrap();
+        assert_eq!(todo.len(), 1);
+        let ada = todo[0].id;
+        let p = crate::profiles::Profile {
+            wikidata: "Q7259".into(),
+            label: "Ada Lovelace".into(),
+            description: "English mathematician".into(),
+            aliases: vec!["Augusta Ada King".into()],
+            image: "https://commons.wikimedia.org/wiki/Special:FilePath/Ada.jpg".into(),
+        };
+        assert!(s.set_profile(ada, Some(&p)).unwrap());
+        let e = s
+            .top_entities(Some("PERSON"), 10)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == ada)
+            .unwrap();
+        assert_eq!(e.description, "English mathematician");
+        assert!(e.aliases.contains("Augusta Ada King"));
+        let meta: Value = serde_json::from_str(&e.meta).unwrap();
+        assert_eq!(meta["wikidata"], "Q7259");
+        assert_eq!(meta["profile"]["image"], p.image);
+        assert!(s.entities_without_profile(2, 10).unwrap().is_empty());
+        // The same item for another entity: not given twice.
+        let other = s
+            .top_entities(Some("PERSON"), 10)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.name == "Ada King")
+            .unwrap()
+            .id;
+        assert!(!s.set_profile(other, Some(&p)).unwrap());
+        // Nothing found: not looked up again for a week.
+        assert!(!s.set_profile(other, None).unwrap());
+        assert!(s.entities_without_profile(1, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_sites_writers_are_its_roster() {
+        let s = SqliteStore::memory().unwrap();
+        s.roster_add("a.example", 7, "Jane Doe", "").unwrap();
+        s.roster_add(
+            "a.example",
+            7,
+            "Jane Doe",
+            "https://a.example/author/jane-doe/",
+        )
+        .unwrap();
+        s.roster_add("a.example", 8, "John Roe", "").unwrap();
+        // Saving an article's authors adds them to its site's roster.
+        with_names(&s, 1, &[("PERSON", "Mary Major", "author")]);
+        with_names(&s, 2, &[("PERSON", "Mary Major", "author")]);
+        let w = s.roster("example.com").unwrap();
+        assert_eq!((w[0].1.as_str(), w[0].2), ("Mary Major", 2));
+        let r = s.roster("a.example").unwrap();
+        assert_eq!(
+            r[0],
+            (
+                7,
+                "Jane Doe".into(),
+                2,
+                "https://a.example/author/jane-doe/".into()
+            )
+        );
+        assert_eq!(r.len(), 2);
+        assert!(s.roster("b.example").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_name_seen_before_is_linked_from_the_cache() {
+        let s = SqliteStore::memory().unwrap();
+        let a = with_names(&s, 1, &[("PERSON", "Ada Lovelace", "")]);
+        let ada = entity_of(&s, a, "ada lovelace");
+        assert_eq!(s.links.len(), 1);
+        // Again and again: the same entity, its counts kept.
+        for i in 2..6 {
+            let b = with_names(&s, i, &[("PERSON", "Ada Lovelace", "")]);
+            assert_eq!(entity_of(&s, b, "ada lovelace"), ada);
+        }
+        let e = s.article_entities(a).unwrap().into_iter().next().unwrap().0;
+        assert_eq!(e.articles, 5);
+    }
+
+    #[test]
     fn a_surname_alone_is_the_one_person_with_it() {
         // Shared cases 13-15 with the Go port.
         let s = SqliteStore::memory().unwrap();
@@ -3722,7 +4597,10 @@ mod tests {
             (st.articles, st.reviewed, st.feedback, st.sites),
             (1, 1, 1, 1)
         );
-        assert!(s.html(id).unwrap().unwrap().contains("Thousands of homes"));
+        // The page is not kept in the database (the download cache has
+        // pages fetched; this one never was).
+        assert!(s.get(id).unwrap().unwrap().html_gz.is_none());
+        assert!(s.html(id).unwrap().is_none());
         assert!(s.delete(id).unwrap());
         assert!(s.get(id).unwrap().is_none());
     }
