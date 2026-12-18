@@ -101,6 +101,19 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- Articles' texts are kept in the cache, not the database: one gzipped
+  JSON file per article (`articles/<2 hex>/<62 hex>.json.gz` under the
+  cache directory, named by the SHA-256 of its URL, with its URL, title,
+  text, authors, date, description, language, image and keywords), the
+  layout the Go port uses too. Rows keep the metadata and the text's
+  word count; the page's HTML is no longer stored (the download cache
+  has it). Search matches titles, descriptions and keywords.
+- More of each node on `/metrics`: its replica cap, queue capacity and
+  fill, smoothed arrival rate, recent and mean service time, mean wait,
+  utilization, batch size and items passed on per item; for each edge,
+  its mean weight, the outcomes of what it carried and the cost of where
+  it leads.
+
 - The server's loops and thread pools are nodes of a second graph on the
   same kernel, in groups: `discover/schedule`, `discover/probe` and
   `discover/feeds` are sources on timers; `collect/crawl`,

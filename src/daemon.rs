@@ -2595,14 +2595,10 @@ pub fn article_message(m: &crate::db::StoredArticle, with_text: bool) -> pb::Art
         review_status: m.review_status.clone(),
         article_score: m.article_score,
         summary: m.summary.clone(),
-        text: if with_text {
-            m.text.clone()
-        } else {
-            String::new()
-        },
+        text: if with_text { m.body() } else { String::new() },
         top_image: m.top_image.clone(),
         language: m.language.clone(),
-        words: m.text.split_whitespace().count() as u32,
+        words: m.words(),
         updated_at: m.updated_at.timestamp(),
     }
 }

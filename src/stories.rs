@@ -130,7 +130,7 @@ fn strip_thinking(answer: &str) -> &str {
 /// The text an article is embedded by: its title and lead.
 fn embed_text(a: &StoredArticle) -> String {
     let lead: String = if a.description.trim().is_empty() {
-        a.text.chars().take(600).collect()
+        a.body().chars().take(600).collect()
     } else {
         a.description.clone()
     };
@@ -232,7 +232,7 @@ fn prompt(sources: &[&StoredArticle]) -> String {
          article in 2 to 5 short paragraphs.\n\nSources:\n",
     );
     for (i, a) in sources.iter().enumerate() {
-        let text: String = a.text.chars().take(1500).collect();
+        let text: String = a.body().chars().take(1500).collect();
         p.push_str(&format!(
             "\n[{}] {} ({}{})\n{}\n",
             i + 1,

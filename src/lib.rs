@@ -72,6 +72,7 @@ pub mod sites;
 pub mod source;
 pub mod spans;
 pub mod text;
+pub mod textcache;
 pub mod urls;
 pub mod watch;
 #[cfg(feature = "daemon")]

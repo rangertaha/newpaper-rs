@@ -239,6 +239,21 @@ pub struct Snapshot {
     pub service_ms: f64,
     /// Mean wait in the queue per item, in ms.
     pub wait_ms: f64,
+    /// Most replicas now (its bound, or the load's cap), and its queue's
+    /// capacity.
+    pub max: usize,
+    pub capacity: usize,
+    /// Items a worker takes at once, at most.
+    pub batch: usize,
+    /// Smoothed arrivals (items/s) and service time (ms an item) the
+    /// supervisor sizes it by.
+    pub rate: f64,
+    pub recent_service_ms: f64,
+    /// Share of its replicas' time busy: rate × service ÷ replicas.
+    pub utilization: f64,
+    /// Items it passed on per item it took (1 for a filter that drops
+    /// none, more for a node that fans out).
+    pub yield_ratio: f64,
 }
 
 struct Stage<T> {
@@ -347,6 +362,9 @@ pub struct EdgeState {
     /// (see [`Weights::compress`]).
     #[serde(default)]
     pub passed: f32,
+    /// Smoothed weight of the items it carried.
+    #[serde(default)]
+    pub weight: f32,
     #[serde(default)]
     pub fused: bool,
     /// Items it carried that ended, and their outcomes added: what an
@@ -400,6 +418,7 @@ impl Weights {
             learned: 0,
             loss: 0.0,
             passed: 1.0,
+            weight: 0.5,
             fused: false,
             tries: 0,
             wins: 0.0,
@@ -427,6 +446,7 @@ impl Weights {
             || p >= edge.config.threshold
             || fastrand_f32() < edge.config.explore;
         edge.passed = 0.999 * edge.passed + 0.001 * f32::from(pass);
+        edge.weight = 0.99 * edge.weight + 0.01 * p;
         (x, p, pass)
     }
 
@@ -587,6 +607,15 @@ impl Weights {
             let norm: f32 = e.w.iter().map(|w| w * w).sum::<f32>().sqrt();
             crate::metrics::set_gauge(&format!("flow.edge_weight_norm{l}"), norm as f64);
             crate::metrics::set_gauge(&format!("flow.edge_passed{l}"), e.passed as f64);
+            crate::metrics::set_gauge(&format!("flow.edge_weight{l}"), e.weight as f64);
+            crate::metrics::set_gauge(&format!("flow.edge_tries{l}"), e.tries as f64);
+            let mean = if e.tries == 0 {
+                0.0
+            } else {
+                e.wins / e.tries as f64
+            };
+            crate::metrics::set_gauge(&format!("flow.edge_outcome{l}"), mean);
+            crate::metrics::set_gauge(&format!("flow.edge_cost_ms{l}"), e.cost_ms);
             crate::metrics::set_gauge(&format!("flow.edge_fused{l}"), f64::from(u8::from(e.fused)));
         }
     }
@@ -737,6 +766,9 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
             .iter()
             .map(|s| {
                 let done = s.stats.done.load(Ordering::Relaxed);
+                // Read once: a second lock in the same expression would
+                // wait on the first.
+                let (rate, service) = *lock(&s.rate);
                 let per = |us: u64| {
                     if done == 0 {
                         0.0
@@ -755,6 +787,20 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
                     emitted: s.stats.emitted.load(Ordering::Relaxed),
                     service_ms: per(s.stats.busy_us.load(Ordering::Relaxed)),
                     wait_ms: per(s.stats.wait_us.load(Ordering::Relaxed)),
+                    max: s.max.load(Ordering::SeqCst),
+                    capacity: s.input.capacity(),
+                    batch: s.batch,
+                    rate,
+                    recent_service_ms: service * 1000.0,
+                    utilization: {
+                        let live = s.live.load(Ordering::SeqCst).max(1) as f64;
+                        (rate * service / live).min(1.0)
+                    },
+                    yield_ratio: if done == 0 {
+                        0.0
+                    } else {
+                        s.stats.emitted.load(Ordering::Relaxed) as f64 / done as f64
+                    },
                 }
             })
             .collect()
@@ -998,13 +1044,28 @@ impl<T: Clone + Send + Traced + 'static> Graph<T> {
         }
         for n in nodes {
             let l = format!("{{node=\"{}\",group=\"{}\"}}", n.name, n.group);
+            let fill = if n.capacity == 0 {
+                0.0
+            } else {
+                n.queued as f64 / n.capacity as f64
+            };
             for (k, v) in [
                 ("replicas", n.replicas as f64),
                 ("target", n.target as f64),
+                ("max_replicas", n.max as f64),
                 ("queued", n.queued as f64),
+                ("queue_capacity", n.capacity as f64),
+                ("queue_fill", fill),
                 ("arrived", n.arrived as f64),
                 ("done", n.done as f64),
                 ("emitted", n.emitted as f64),
+                ("yield_ratio", n.yield_ratio),
+                ("rate", n.rate),
+                ("service_ms", n.recent_service_ms),
+                ("mean_service_ms", n.service_ms),
+                ("mean_wait_ms", n.wait_ms),
+                ("utilization", n.utilization),
+                ("batch", n.batch as f64),
             ] {
                 crate::metrics::set_gauge(&format!("flow.{k}{l}"), v);
             }

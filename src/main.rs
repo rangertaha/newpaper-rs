@@ -794,6 +794,8 @@ fn main() {
             return;
         }
     }
+    // The local database's texts are where the server keeps them.
+    newspaper::textcache::enable(newspaper::paths::cache_dir().join("articles"));
     let cli: Cli = newspaper::help::parse(std::env::args_os());
     let level = match cli.global.verbose {
         0 => "warn",

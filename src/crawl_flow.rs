@@ -309,29 +309,17 @@ pub(crate) fn build(d: Weak<Daemon>) -> Arc<Graph<Item>> {
     for w in path.windows(2) {
         g.edge(&w[0], &w[1]);
     }
-    let w = Arc::downgrade(&g);
-    let started = std::thread::Builder::new()
-        .name("flow-supervisor".into())
-        .spawn(move || {
-            loop {
-                std::thread::sleep(SUPERVISE);
-                let Some(g) = w.upgrade() else { break };
-                // Parsing and enriching are CPU work: past their one
-                // replica each, they share the machine's CPU share, but
-                // never less than half the cores. On a busy machine the
-                // share falls to its floor (the fetchers' CPU counts as
-                // ours), and three replicas for three nodes left parsing
-                // at one with 256 pages waiting while downloads went on.
-                // Storing gets its own on top.
-                let extra = crate::load::slots(cores).max(cores.div_ceil(2));
-                g.supervise(CPU_NODES + extra + STORE_REPLICAS);
-                g.compress();
-                g.weights().export();
-            }
-        });
-    if let Err(e) = started {
-        log::warn!("no flow supervisor ({e}): nodes keep their first replicas");
-    }
+    // Parsing and enriching are CPU work: past their one replica each,
+    // they share the machine's CPU share, but never less than half the
+    // cores. On a busy machine the share falls to its floor (the
+    // fetchers' CPU counts as ours), and three replicas for three nodes
+    // left parsing at one with 256 pages waiting while downloads went on.
+    // Storing gets its own on top.
+    g.supervisor(
+        SUPERVISE,
+        move || CPU_NODES + crate::load::slots(cores).max(cores.div_ceil(2)) + STORE_REPLICAS,
+        |_| {},
+    );
     g
 }
 

@@ -254,6 +254,8 @@ pub fn run(a: Args) -> Result<(), Box<dyn std::error::Error>> {
         profiles_path.display(),
         crate::paths::cache_dir().display()
     );
+    // Articles' texts are kept in the cache, the database keeps metadata.
+    crate::textcache::enable(crate::paths::cache_dir().join("articles"));
     let d = Daemon::new(s, c)?;
     if file.learning_enabled() {
         let l = std::sync::Arc::new(crate::learn::Learner::new(

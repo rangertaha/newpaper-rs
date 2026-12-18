@@ -1378,10 +1378,32 @@ impl From<&StoredArticle> for StoredArticleView {
             review_status: m.review_status.clone(),
             article_score: m.article_score,
             summary: m.summary.clone(),
-            text: m.text.clone(),
+            text: m.body(),
             top_image: m.top_image.clone(),
             language: m.language.clone(),
             updated_at: m.updated_at.to_rfc3339(),
+        }
+    }
+}
+
+impl article::Model {
+    /// The article's text: in the row, or kept in the cache
+    /// ([`crate::textcache`]) when the server keeps texts there.
+    pub fn body(&self) -> String {
+        if self.text.is_empty() {
+            crate::textcache::text(&self.url).unwrap_or_default()
+        } else {
+            self.text.clone()
+        }
+    }
+
+    /// Words of its text, without reading it from the cache: counted when
+    /// it was stored.
+    pub fn words(&self) -> u32 {
+        if self.text.is_empty() {
+            self.data.get("words").and_then(|w| w.as_u64()).unwrap_or(0) as u32
+        } else {
+            self.text.split_whitespace().count() as u32
         }
     }
 }
@@ -1556,21 +1578,12 @@ pub trait Store: Send + Sync {
     fn stats(&self) -> Result<Stats>;
     /// The page HTML stored with the article.
     fn html(&self, id: i64) -> Result<Option<String>> {
-        Ok(self
-            .get(id)?
-            .and_then(|m| m.html_gz)
-            .and_then(|b| gunzip(&b)))
+        Ok(self.get(id)?.and_then(|m| {
+            m.html_gz
+                .and_then(|b| gunzip(&b))
+                .or_else(|| crate::textcache::html(&m.url))
+        }))
     }
-}
-
-fn gzip(s: &str) -> Option<Vec<u8>> {
-    use std::io::Write;
-    if s.is_empty() {
-        return None;
-    }
-    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    e.write_all(s.as_bytes()).ok()?;
-    e.finish().ok()
 }
 
 fn gunzip(b: &[u8]) -> Option<String> {
@@ -2644,6 +2657,31 @@ async fn put_article(
         .filter(article::Column::Url.eq(a.url.as_str()))
         .one(db)
         .await?;
+    let reviewed = existing
+        .as_ref()
+        .is_some_and(|e| e.review_status != status::PENDING);
+    // With the texts kept in the cache, the row keeps the metadata: the
+    // text leaves the text column and the JSON, which keeps its length.
+    let kept = !reviewed
+        && crate::textcache::put(&crate::textcache::Doc {
+            url: a.url.clone(),
+            title: a.title.clone(),
+            text: a.text.clone(),
+            authors: a.authors.clone(),
+            publish_date: a.publish_date.as_ref().map(|d| d.to_iso()),
+            description: a.meta_description.clone(),
+            language: a.meta_lang.clone(),
+            top_image: a.top_image.clone(),
+            keywords: a.keywords.clone(),
+            saved_at: chrono::Utc::now().to_rfc3339(),
+        });
+    let mut data = data;
+    if kept && let Some(o) = data.as_object_mut() {
+        for k in ["text", "html", "article_html"] {
+            o.remove(k);
+        }
+        o.insert("words".into(), a.text.split_whitespace().count().into());
+    }
     let mut m = article::ActiveModel {
         url: Set(a.url.clone()),
         canonical_url: Set(a.canonical_link.clone()),
@@ -2654,19 +2692,17 @@ async fn put_article(
         images: Set(json_list(a.images.iter().cloned())),
         article_score: Set(a.article_score),
         data: Set(data),
-        html_gz: Set(gzip(&a.html)),
+        // The page is in the download cache, not here.
+        html_gz: Set(None),
         publisher: Set(crate::insight::publisher_of(a)),
         updated_at: Set(now),
         ..Default::default()
     };
-    let reviewed = existing
-        .as_ref()
-        .is_some_and(|e| e.review_status != status::PENDING);
     if !reviewed {
         m.title = Set(a.title.clone());
         m.description = Set(a.meta_description.clone());
         m.authors = Set(json_list(a.authors.iter().cloned()));
-        m.text = Set(a.text.clone());
+        m.text = Set(if kept { String::new() } else { a.text.clone() });
         m.top_image = Set(a.top_image.clone());
         m.language = Set(a.config.language().to_string());
         m.publish_date = Set(a.publish_date.map(|d| d.to_iso()));
@@ -2840,6 +2876,18 @@ impl Store for SqliteStore {
     }
 
     fn delete(&self, id: i64) -> Result<bool> {
+        // Its text kept in the cache goes with it.
+        if crate::textcache::dir().is_some()
+            && let Some(url) = self.block(
+                article::Entity::find_by_id(id)
+                    .select_only()
+                    .column(article::Column::Url)
+                    .into_tuple::<String>()
+                    .one(&self.db),
+            )?
+        {
+            crate::textcache::remove(&url);
+        }
         Ok(self
             .block(async {
                 revision::Entity::delete_many()
@@ -4549,7 +4597,10 @@ mod tests {
             (st.articles, st.reviewed, st.feedback, st.sites),
             (1, 1, 1, 1)
         );
-        assert!(s.html(id).unwrap().unwrap().contains("Thousands of homes"));
+        // The page is not kept in the database (the download cache has
+        // pages fetched; this one never was).
+        assert!(s.get(id).unwrap().unwrap().html_gz.is_none());
+        assert!(s.html(id).unwrap().is_none());
         assert!(s.delete(id).unwrap());
         assert!(s.get(id).unwrap().is_none());
     }
