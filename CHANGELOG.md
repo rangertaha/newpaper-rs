@@ -13,6 +13,20 @@ All notable changes to this project are kept here. The format follows
   tarball's installer, a command table, the file locations, the competition.
 
 ### Fixed
+- Duplicate entities: a name tagged with another type now joins a stored
+  entity found in 3 or more articles ("USA Today" the organisation, not a
+  new person from a byline). The pass that joins names stored under two
+  types runs every 3 minutes on its own node, no longer behind rule
+  learning that could wait on the connection for minutes, and joins
+  copies seen in fewer than 3 articles. On the round 35 data, duplicates
+  fall from 0.7% to 0.06%.
+- Split people: a one-word person ("Garcia", "Contributor") is stored only
+  when the lists give it as a person, or when it is a given name or
+  surname that at most one stored person has. A surname that several
+  people share still links to one of them when the article's context
+  decides. Stored one-word people join the one person with that surname,
+  or are typed MISC when the word is no name. On the round 35 data, split
+  people fall from 1,289 to 953.
 
 - Entity typing: the learned last-word prior no longer learns `MISC`. It
   had learned 92 words ("hall", "park", "mary"), and those blocked people

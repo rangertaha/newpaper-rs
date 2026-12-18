@@ -1142,7 +1142,7 @@ mod tests {
                 id,
                 &[NamedEntity {
                     entity_type: "PERSON".into(),
-                    name: "Zorblax".into(),
+                    name: "Kowalski".into(),
                     mentions: 1,
                     ..Default::default()
                 }],
@@ -1153,7 +1153,7 @@ mod tests {
         let call = |name: &str, args: Value| s.call(name, &args);
         let r = call("find_entities", json!({"review": true})).unwrap();
         let e = &r["entities"][0];
-        assert_eq!(e["name"], "Zorblax", "{r}");
+        assert_eq!(e["name"], "Kowalski", "{r}");
         assert!(
             e["review"]
                 .as_array()
@@ -1172,7 +1172,7 @@ mod tests {
         assert!(r["entities"].as_array().unwrap().is_empty(), "{r}");
         assert_eq!(
             call("get_entity", json!({"id": eid})).unwrap()["name"],
-            "Zorblax"
+            "Kowalski"
         );
         assert_eq!(
             call("delete_entity", json!({"id": eid})).unwrap()["deleted"],

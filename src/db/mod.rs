@@ -913,8 +913,20 @@ async fn resolve_group(
         .all(db)
         .await?;
     let mut cands = Vec::new();
+    // The same name stored under another type, in enough articles to be
+    // settled ("USA Today" the ORG, now written as a byline PERSON): the
+    // stored one, not a second entity beside it. A Wikidata id decides by
+    // itself.
+    let mut settled: Option<(i64, i64)> = None;
     for e in found {
         if !resolve::compatible(&g.entity_type, &e.entity_type) {
+            if wikidata.is_none()
+                && e.key == g.key
+                && e.articles >= resolve::SETTLED
+                && settled.is_none_or(|(_, n)| e.articles > n)
+            {
+                settled = Some((e.id, e.articles));
+            }
             continue;
         }
         let meta: Value = serde_json::from_str(&e.meta).unwrap_or(json!({}));
@@ -933,7 +945,18 @@ async fn resolve_group(
             cooccurrence: None,
         });
     }
-    if let Some(id) = resolve::by_rules(g, wikidata, &cands) {
+    let ruled = resolve::by_rules(g, wikidata, &cands);
+    if ruled.is_none()
+        && let Some((id, _)) = settled
+        && !cands.iter().any(|c| c.key == g.key)
+    {
+        crate::metrics::incr("resolve.other_type");
+        return Ok(Resolved {
+            id: Some(id),
+            by_context: false,
+        });
+    }
+    if let Some(id) = ruled {
         crate::metrics::incr("resolve.by_rules");
         // A lone surname is the one person with it only until a second
         // one is stored: cached are the same name and the same Wikidata
@@ -1015,6 +1038,8 @@ struct PreparedEntities<'a> {
     named: Vec<(String, String)>,
     given: Vec<&'a NamedEntity>,
     groups: Vec<crate::resolve::Group>,
+    /// One-word people linked only to a stored entity, never stored new.
+    no_new: std::collections::HashSet<String>,
 }
 
 /// What [`resolve_group`] found, and whether the article's context
@@ -1712,10 +1737,21 @@ fn kind_name(k: PageKind) -> String {
         .unwrap_or_default()
 }
 
+/// The rank in the common-word list above which a word may be a lone
+/// surname: the list, taken from subtitles, has "Kowalski" at 14,851, and
+/// "store" and "report" in the first thousands.
+const COMMON_WORD: usize = 5000;
+
 impl SqliteStore {
     /// Whether exactly one PERSON entity has `surname` (a key) as the last
     /// word of a longer name.
     fn one_person_named(&self, surname: &str) -> Result<bool> {
+        Ok(self.people_named(surname)? == 1)
+    }
+
+    /// How many PERSON entities have `surname` (a key) as the last word of
+    /// a longer name.
+    fn people_named(&self, surname: &str) -> Result<u32> {
         let mut g = self.surnames.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_none() {
             let keys: Vec<String> = self.block(
@@ -1736,7 +1772,28 @@ impl SqliteStore {
         }
         Ok(g.as_ref()
             .and_then(|m| m.get(surname))
-            .is_some_and(|n| *n == 1))
+            .copied()
+            .unwrap_or(0))
+    }
+
+    /// Whether a one-word PERSON name with no full name beside it is worth
+    /// storing: a name the lists give as a person ("Beyoncé"), or a given
+    /// name or surname that at most one stored person has ("Trump").
+    /// Words ("Contributor", "Mansion") and surnames of several people
+    /// ("Garcia") are not: they would sit beside the full names as split
+    /// people nobody can tell apart.
+    fn lone_person(&self, key: &str) -> Result<bool> {
+        if key.chars().count() < 3 {
+            return Ok(false);
+        }
+        if let Some((t, _)) = crate::gazetteer::known(key) {
+            return Ok(t == entity_type::PERSON);
+        }
+        let named = self.people_named(key)?;
+        Ok(named == 1
+            || (named == 0
+                && (crate::givennames::is_given(key) || crate::givennames::is_surname(key))
+                && crate::gazetteer::common_rank(key).is_none_or(|r| r > COMMON_WORD)))
     }
 
     /// Counts a person just stored under its surname.
@@ -2379,8 +2436,24 @@ impl SqliteStore {
         // Cleaned names, their types, and which given entity each is.
         let mut named: Vec<(String, String)> = Vec::new();
         let mut given: Vec<&NamedEntity> = Vec::new();
+        // The surnames of the article's full names: a lone "Garcia" beside
+        // "Robert Garcia" is grouped with it.
+        // One-word people that may link to a stored person but are not
+        // stored as new ones.
+        let mut no_new: std::collections::HashSet<String> = Default::default();
+        let here: std::collections::HashSet<String> = entities
+            .iter()
+            .filter(|e| e.name.trim().contains(char::is_whitespace))
+            .filter_map(|e| entity_key(&e.name).rsplit(' ').next().map(str::to_string))
+            .collect();
         for e in entities {
             let mut t = entity_type::parse(&e.entity_type).unwrap_or(entity_type::MISC);
+            if t == entity_type::PERSON && !e.name.trim().contains(char::is_whitespace) {
+                let key = entity_key(&e.name);
+                if !here.contains(&key) && !self.lone_person(&key)? {
+                    no_new.insert(key);
+                }
+            }
             // A lone word cleaning would drop ("Trump") is the person when
             // exactly one stored person has it for a surname.
             if t == entity_type::MISC && !e.name.trim().contains(char::is_whitespace) {
@@ -2399,6 +2472,7 @@ impl SqliteStore {
             named,
             given,
             groups,
+            no_new,
         })
     }
 
@@ -2524,6 +2598,16 @@ impl SqliteStore {
                         l.0 = e.role.clone();
                     }
                 }
+                continue;
+            }
+            // A lone word nobody stored ("Contributor"), or a surname of
+            // several people the context could not choose between: not a
+            // new person beside the full names.
+            if found.is_none()
+                && g.entity_type == entity_type::PERSON
+                && p.no_new.contains(&entity_key(&g.name))
+            {
+                crate::metrics::incr("entity.lone_person_dropped");
                 continue;
             }
             let now = stamp();
@@ -2740,7 +2824,7 @@ impl SqliteStore {
                     .to_string(),
             )),
         )?;
-        let mut by_key: std::collections::BTreeMap<String, Vec<(i64, String, f64)>> =
+        let mut by_key: std::collections::BTreeMap<String, Vec<(i64, String, f64, i64)>> =
             Default::default();
         for r in rows {
             let (Ok(id), Ok(key), Ok(t), Ok(n)) = (
@@ -2756,14 +2840,15 @@ impl SqliteStore {
             } else {
                 n as f64
             };
-            by_key.entry(key).or_default().push((id, t, score));
+            by_key.entry(key).or_default().push((id, t, score, n));
         }
         let mut plan: Vec<(i64, i64, String)> = Vec::new();
         for (_, mut v) in by_key {
             v.sort_by(|a, b| b.2.total_cmp(&a.2));
-            let (w, wt, ws) = v[0].clone();
-            for (l, _, ls) in &v[1..] {
-                if ws > 0.0 && ls * 2.0 <= ws {
+            let (w, wt, ws, _) = v[0].clone();
+            // Half the main one's articles, or too few to be settled.
+            for (l, _, ls, ln) in &v[1..] {
+                if ws > 0.0 && (ls * 2.0 <= ws || *ln < crate::resolve::SETTLED) {
                     plan.push((*l, w, wt.clone()));
                 }
             }
@@ -2787,6 +2872,101 @@ impl SqliteStore {
         *self.surnames.lock().unwrap_or_else(|e| e.into_inner()) = None;
         crate::metrics::add("entity.retyped", plan.len() as u64);
         Ok(plan.len())
+    }
+
+    /// One-word people stored beside full names: joined to the one person
+    /// with that surname ("Obama" alone, "Barack Obama" the only Obama),
+    /// or typed MISC when the word is no name ("Contributor"). Surnames of
+    /// several people stay as they are. At most `limit` a call. Returns
+    /// how many.
+    pub fn repair_lone_people(&self, limit: usize) -> Result<usize> {
+        use sea_orm::{DbBackend, Statement, TransactionTrait};
+        let rows = self.block(
+            self.db.query_all_raw(Statement::from_string(
+                DbBackend::Sqlite,
+                "SELECT e.id, e.key, (SELECT m.id FROM entities m WHERE m.type = 'MISC' \
+             AND m.key = e.key) FROM entities e WHERE e.type = 'PERSON'"
+                    .to_string(),
+            )),
+        )?;
+        let mut full: std::collections::HashMap<String, Vec<i64>> = Default::default();
+        let mut lone: Vec<(i64, String, Option<i64>)> = Vec::new();
+        for r in rows {
+            let (Ok(id), Ok(key)) = (
+                r.try_get_by_index::<i64>(0),
+                r.try_get_by_index::<String>(1),
+            ) else {
+                continue;
+            };
+            let other = r.try_get_by_index::<Option<i64>>(2).ok().flatten();
+            match key.rsplit_once(' ') {
+                Some((_, last)) => full.entry(last.to_string()).or_default().push(id),
+                None => lone.push((id, key, other)),
+            }
+        }
+        let mut join: Vec<(i64, i64)> = Vec::new();
+        // Typed MISC, or joined to the MISC entity of the same key.
+        let mut misc: Vec<(i64, Option<i64>)> = Vec::new();
+        for (id, key, other) in lone {
+            if join.len() + misc.len() >= limit {
+                break;
+            }
+            if crate::gazetteer::known(&key).is_some_and(|(t, _)| t == entity_type::PERSON) {
+                continue;
+            }
+            match full.get(&key).map(Vec::as_slice) {
+                Some([one]) => join.push((id, *one)),
+                Some(_) => {}
+                None => {
+                    if key.chars().count() < 3
+                        || !(crate::givennames::is_given(&key)
+                            || crate::givennames::is_surname(&key))
+                    {
+                        misc.push((id, other));
+                    }
+                }
+            }
+        }
+        if join.is_empty() && misc.is_empty() {
+            return Ok(0);
+        }
+        self.block(async {
+            let txn = self.db.begin().await?;
+            let mut winners = Vec::new();
+            for (l, w) in &join {
+                txn.execute_unprepared(&crud::fold_sql(*l, *w, entity_type::PERSON))
+                    .await?;
+                winners.push(*w);
+            }
+            for (id, other) in &misc {
+                match other {
+                    Some(m) => {
+                        txn.execute_unprepared(&crud::fold_sql(*id, *m, entity_type::MISC))
+                            .await?;
+                        winners.push(*m);
+                    }
+                    None => {
+                        txn.execute_unprepared(&format!(
+                            "UPDATE entities SET type = 'MISC' WHERE id = {id}; \
+                             UPDATE names SET type = 'MISC' WHERE entity = {id};"
+                        ))
+                        .await?;
+                    }
+                }
+            }
+            recount_entities(&txn, &winners).await?;
+            txn.commit().await
+        })?;
+        for (l, _) in &join {
+            self.links.forget(*l);
+        }
+        for (id, _) in &misc {
+            self.links.forget(*id);
+        }
+        *self.surnames.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let n = join.len() + misc.len();
+        crate::metrics::add("entity.lone_people_repaired", n as u64);
+        Ok(n)
     }
 
     /// People stored as MISC: a name of two or three words, begun by a
@@ -4285,7 +4465,8 @@ mod tests {
             .unwrap();
         s.set_article_entities(id, &[e("PERSON", "Acme Widgets")])
             .unwrap();
-        assert_eq!(s.retype_entities().unwrap(), 1);
+        // Settled in three articles, the ORG takes the PERSON name at once.
+        assert_eq!(s.retype_entities().unwrap(), 0);
         let got = s.article_entities(id).unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].0.entity_type, "ORG");
@@ -4326,6 +4507,123 @@ mod tests {
         assert_ne!(t("Grand Rapids").as_deref(), Some("PERSON"));
         assert_eq!(t("Line Dancing").as_deref(), Some("MISC"));
         assert_eq!(s.repair_misc_people(100).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_settled_name_of_another_type_is_not_stored_twice() {
+        let s = SqliteStore::memory().unwrap();
+        let e = |t: &str, name: &str| NamedEntity {
+            entity_type: t.into(),
+            name: name.into(),
+            mentions: 1,
+            ..Default::default()
+        };
+        for i in 0..crate::resolve::SETTLED {
+            let a = s
+                .save(&parsed(
+                    &format!("https://example.com/2024/01/02/o{i}.html"),
+                    HTML,
+                ))
+                .unwrap();
+            s.set_article_entities(a, &[e("ORG", "USA Today")]).unwrap();
+        }
+        let a = s
+            .save(&parsed("https://example.com/2024/01/02/byline.html", HTML))
+            .unwrap();
+        s.set_article_entities(a, &[e("PERSON", "USA TODAY")])
+            .unwrap();
+        assert_eq!(
+            s.raw_count("SELECT count(*) FROM entities WHERE key = 'usa today'"),
+            1
+        );
+        assert_eq!(
+            s.raw_count("SELECT articles FROM entities WHERE key = 'usa today'"),
+            crate::resolve::SETTLED + 1
+        );
+        // Below the bar a new name keeps its own type.
+        let b = s
+            .save(&parsed("https://example.com/2024/01/02/n.html", HTML))
+            .unwrap();
+        s.set_article_entities(b, &[e("ORG", "Lake Tahoe")])
+            .unwrap();
+        s.set_article_entities(a, &[e("LOCATION", "Lake Tahoe")])
+            .unwrap();
+        assert_eq!(
+            s.raw_count("SELECT count(*) FROM entities WHERE key = 'lake tahoe'"),
+            2
+        );
+    }
+
+    #[test]
+    fn lone_words_are_people_only_when_they_name_one() {
+        let s = SqliteStore::memory().unwrap();
+        let e = |t: &str, name: &str| NamedEntity {
+            entity_type: t.into(),
+            name: name.into(),
+            mentions: 1,
+            ..Default::default()
+        };
+        let a = s
+            .save(&parsed("https://example.com/2024/01/02/a.html", HTML))
+            .unwrap();
+        s.set_article_entities(
+            a,
+            &[e("PERSON", "Robert Garcia"), e("PERSON", "Andy Garcia")],
+        )
+        .unwrap();
+        let b = s
+            .save(&parsed("https://example.com/2024/01/02/b.html", HTML))
+            .unwrap();
+        // A word that is no name, and a surname two people have.
+        s.set_article_entities(b, &[e("PERSON", "Contributor"), e("PERSON", "Garcia")])
+            .unwrap();
+        assert!(s.article_entities(b).unwrap().is_empty());
+        // Beside its full name the surname is that person.
+        s.set_article_entities(b, &[e("PERSON", "Robert Garcia"), e("PERSON", "Garcia")])
+            .unwrap();
+        let got = s.article_entities(b).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0.name, "Robert Garcia");
+        assert_eq!(
+            s.raw_count("SELECT count(*) FROM entities WHERE key = 'garcia'"),
+            0
+        );
+    }
+
+    #[test]
+    fn stored_one_word_people_are_repaired() {
+        let s = SqliteStore::memory().unwrap();
+        let row = |t: &str, key: &str, name: &str| {
+            format!(
+                "INSERT INTO entities (type, key, name, title, description, aliases, meta, \
+                 articles, mentions, first, last) VALUES ('{t}', '{key}', '{name}', '', '', \
+                 '[]', '{{}}', 1, 1, '', '');"
+            )
+        };
+        s.raw(
+            &[
+                row("PERSON", "barack obama", "Barack Obama"),
+                row("PERSON", "obama", "Obama"),
+                row("PERSON", "contributor", "Contributor"),
+                row("PERSON", "store", "Store"),
+                row("MISC", "store", "Store"),
+                row("PERSON", "robert garcia", "Robert Garcia"),
+                row("PERSON", "andy garcia", "Andy Garcia"),
+                row("PERSON", "garcia", "Garcia"),
+            ]
+            .concat(),
+        );
+        assert_eq!(s.repair_lone_people(100).unwrap(), 3);
+        let n = |sql: &str| s.raw_count(sql);
+        assert_eq!(n("SELECT count(*) FROM entities WHERE key = 'obama'"), 0);
+        assert_eq!(
+            n("SELECT count(*) FROM entities WHERE key = 'contributor' AND type = 'MISC'"),
+            1
+        );
+        assert_eq!(n("SELECT count(*) FROM entities WHERE key = 'store'"), 1);
+        // Two Garcias: the lone one cannot be told apart, and stays.
+        assert_eq!(n("SELECT count(*) FROM entities WHERE key = 'garcia'"), 1);
+        assert_eq!(s.repair_lone_people(100).unwrap(), 0);
     }
 
     #[test]
@@ -4880,10 +5178,14 @@ mod tests {
         assert_eq!(entity_of(&s, c, "smith"), anna);
         let d = with_names(&s, 4, &[("PERSON", "Smith", ""), ("ORG", "Senate", "")]);
         assert_eq!(entity_of(&s, d, "smith"), john);
-        // Alone, it could be either: a new entity.
+        // Alone, it could be either: neither, and no third person
+        // "Smith" beside them.
         let e = with_names(&s, 5, &[("PERSON", "Smith", "")]);
-        let alone = entity_of(&s, e, "smith");
-        assert!(alone != anna && alone != john);
+        assert!(s.article_entities(e).unwrap().is_empty());
+        assert_eq!(
+            s.raw_count("SELECT count(*) FROM entities WHERE key = 'smith'"),
+            0
+        );
     }
 
     #[test]

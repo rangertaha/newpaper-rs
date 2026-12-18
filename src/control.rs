@@ -38,6 +38,7 @@ const SCHEDULE_EVERY: Duration = Duration::from_secs(1);
 const FEEDS_EVERY: Duration = Duration::from_secs(15);
 const LEARN_EVERY: Duration = Duration::from_secs(600);
 const MAINTAIN_EVERY: Duration = Duration::from_secs(600);
+const ENTITY_REPAIR_EVERY: Duration = Duration::from_secs(180);
 /// A second between Wikidata lookups.
 const LOOKUP_GAP: Duration = Duration::from_secs(1);
 
@@ -157,20 +158,6 @@ pub(crate) fn build(d: &Arc<Daemon>) -> Arc<Graph<Task>> {
             if let Err(e) = crate::typeprior::learn(&d.store) {
                 log::warn!("cannot learn type priors: {e}");
             }
-            // A name stored under two types joins the one most of its
-            // articles gave it.
-            match d.store.retype_entities() {
-                Ok(n) if n > 0 => log::info!("joined {n} entities into their main type"),
-                Ok(_) => {}
-                Err(e) => log::warn!("cannot retype entities: {e}"),
-            }
-            // People stored as MISC by earlier builds: typed PERSON again,
-            // a batch at a time.
-            match d.store.repair_misc_people(2000) {
-                Ok(n) if n > 0 => log::info!("typed {n} MISC entities as people"),
-                Ok(_) => {}
-                Err(e) => log::warn!("cannot repair MISC people: {e}"),
-            }
             // First names from the bylines kept: who is a person.
             match crate::givennames::learn(&d.store) {
                 Ok(n) if n > 0 => log::info!("learned {n} given names"),
@@ -270,6 +257,43 @@ pub(crate) fn build(d: &Arc<Daemon>) -> Arc<Graph<Task>> {
         }),
     );
     g.edge("maintain/entity_tick", "maintain/entity_stats");
+
+    // Entity repairs on their own clock: the rules learned beside them can
+    // wait on the connection for minutes, and the duplicates must not.
+    g.source(
+        "maintain/entity_repair_tick",
+        1,
+        || ENTITY_REPAIR_EVERY,
+        || vec![Task::Tick],
+    );
+    g.node(
+        "maintain/entity_repair",
+        worker(1),
+        with(|d, _, _| {
+            // A name stored under two types joins the one most of its
+            // articles gave it.
+            match d.store.retype_entities() {
+                Ok(n) if n > 0 => log::info!("joined {n} entities into their main type"),
+                Ok(_) => {}
+                Err(e) => log::warn!("cannot retype entities: {e}"),
+            }
+            // People stored as MISC by earlier builds: typed PERSON again,
+            // a batch at a time.
+            match d.store.repair_misc_people(2000) {
+                Ok(n) if n > 0 => log::info!("typed {n} MISC entities as people"),
+                Ok(_) => {}
+                Err(e) => log::warn!("cannot repair MISC people: {e}"),
+            }
+            // One-word people beside full names: joined to the one
+            // person with the surname, or typed MISC when no name.
+            match d.store.repair_lone_people(5000) {
+                Ok(n) if n > 0 => log::info!("repaired {n} one-word people"),
+                Ok(_) => {}
+                Err(e) => log::warn!("cannot repair one-word people: {e}"),
+            }
+        }),
+    );
+    g.edge("maintain/entity_repair_tick", "maintain/entity_repair");
 
     // Workers wait on the network: as many as the load governor's share
     // of sites and requests, crawls and feeds kept at it, probes up to it.

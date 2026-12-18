@@ -182,6 +182,9 @@ pub fn acronym(key: &str) -> Option<String> {
 }
 
 /// Whether two types may name one entity: equal, or either is MISC.
+/// Articles an entity needs before a name of another type joins it.
+pub const SETTLED: i64 = 3;
+
 pub fn compatible(a: &str, b: &str) -> bool {
     a == b || a == entity_type::MISC || b == entity_type::MISC
 }
