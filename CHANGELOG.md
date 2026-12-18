@@ -101,6 +101,32 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- Entity metrics on `/metrics`, named as the Go port names them:
+  `newspaper_entities_found_total{type}`,
+  `newspaper_entity_articles_total{has}` (entities, none, authors,
+  publisher), `newspaper_entity_merges_total`, and once a minute the
+  gauges `newspaper_entities{type}`, `newspaper_entities_linked`,
+  `newspaper_entities_cross_type`, `newspaper_entities_split_names` and
+  `newspaper_entity_mentions`.
+- Texts of a database other than the usual one are kept beside it
+  (`news.db` keeps `news-articles`), so two databases never delete each
+  other's texts. Search also matches summaries and keywords; the quality
+  report counts words from the stored count and reads texts for its
+  duplicate, boilerplate and grounding checks.
+
+### Fixed
+
+- A feed could be read by two workers at once (it was listed due again
+  while queued); a crawl or probe that panicked left its site never
+  crawled again; queued crawls and feeds ran on after the server stopped.
+- Entities created in a batch that rolled back stayed in the link cache.
+- Saving an article dropped its stored page; a re-saved reviewed article
+  counted 0 words.
+- An edge could fuse into the store node and run it outside its single
+  replica; a worker thread that failed to start was still counted; every
+  replica drew the same random numbers; two threads saving one text
+  shared a temp file; an article's text was removed before its row.
+
 - Network workers (crawls, feeds, probes) are sized by the load
   governor's share, not by their service time; a site is probed once,
   not once per idle fetcher.

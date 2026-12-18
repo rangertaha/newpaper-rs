@@ -229,6 +229,24 @@ pub(crate) fn build(d: &Arc<Daemon>) -> Arc<Graph<Task>> {
         g.edge("maintain/stories_tick", "maintain/stories");
     }
 
+    // The stored entities' gauges, once a minute.
+    g.source(
+        "maintain/entity_tick",
+        1,
+        || Duration::from_secs(60),
+        || vec![Task::Tick],
+    );
+    g.node(
+        "maintain/entity_stats",
+        worker(1),
+        with(|d, _, _| {
+            if let Err(e) = d.store.entity_gauges() {
+                log::debug!("entity gauges: {e}");
+            }
+        }),
+    );
+    g.edge("maintain/entity_tick", "maintain/entity_stats");
+
     // Workers wait on the network: as many as the load governor's share
     // of sites and requests, crawls and feeds kept at it, probes up to it.
     g.supervisor(

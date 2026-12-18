@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::Result;
-use crate::db::SqliteStore;
+use crate::db::{SqliteStore, Store};
 
 /// One measured figure.
 fn metric(value: f64, about: &str) -> Value {
@@ -63,16 +63,94 @@ const SECTIONS: &[(&str, &str)] = &[
     ("weather", "17000000"),
 ];
 
+/// The newest articles with their texts, for the checks that read them
+/// (texts may be kept in the cache, out of SQL's reach).
+struct TextSample {
+    /// (id, lower-cased title and text)
+    rows: Vec<(i64, String)>,
+}
+
+impl TextSample {
+    fn of(store: &SqliteStore, n: u64) -> Result<Self> {
+        let found = store.search(&crate::db::Query {
+            kind: Some("article".into()),
+            limit: Some(n),
+            ..Default::default()
+        })?;
+        Ok(Self {
+            rows: found
+                .into_iter()
+                .map(|m| (m.id, format!("{} {}", m.title, m.body()).to_lowercase()))
+                .collect(),
+        })
+    }
+
+    fn share(&self, hits: usize) -> f64 {
+        if self.rows.is_empty() {
+            0.0
+        } else {
+            hits as f64 / self.rows.len() as f64
+        }
+    }
+
+    fn boilerplate(&self) -> f64 {
+        let hits = self
+            .rows
+            .iter()
+            .filter(|(_, t)| BOILERPLATE.iter().any(|p| t.contains(p)))
+            .count();
+        self.share(hits)
+    }
+
+    /// Share whose text (past the title) begins as another's.
+    fn duplicate(&self) -> f64 {
+        let mut seen: std::collections::HashMap<&str, usize> = Default::default();
+        let heads: Vec<Option<&str>> = self
+            .rows
+            .iter()
+            .map(|(_, t)| {
+                let body = t.split_once(' ').map_or("", |x| x.1);
+                (body.len() >= 300).then(|| &body[..body.floor_char_boundary(300)])
+            })
+            .collect();
+        for h in heads.iter().flatten() {
+            *seen.entry(h).or_default() += 1;
+        }
+        let hits = heads
+            .iter()
+            .flatten()
+            .filter(|h| seen.get(*h).copied().unwrap_or(0) > 1)
+            .count();
+        self.share(hits)
+    }
+
+    /// Of the sample's entity links, how many name something in the
+    /// article's title or text, and how many there are.
+    fn grounded(&self, store: &SqliteStore) -> Result<(f64, f64)> {
+        let (mut hits, mut links) = (0.0, 0.0);
+        for (id, text) in self.rows.iter().take(500) {
+            for (e, _) in store.article_entities(*id)? {
+                links += 1.0;
+                if text.contains(&e.name.to_lowercase()) {
+                    hits += 1.0;
+                }
+            }
+        }
+        Ok((hits, links))
+    }
+}
+
 /// The quality report of the store.
 pub fn report(store: &SqliteStore) -> Result<Value> {
     let n = |sql: &str| store.sql_number(sql);
     let total = n("SELECT count(*) FROM articles WHERE kind = 'article'")?;
     let share = |sql: &str| -> Result<f64> { Ok(if total > 0.0 { n(sql)? / total } else { 0.0 }) };
     let w = "FROM articles WHERE kind = 'article'";
-    let boiler: Vec<String> = BOILERPLATE
-        .iter()
-        .map(|p| format!("lower(text) LIKE '%{p}%'"))
-        .collect();
+    // Words of the text: counted when stored (texts kept in the cache
+    // leave the column empty), else from the column.
+    let words = "coalesce(json_extract(data, '$.words'), \
+                 length(text) - length(replace(text, ' ', '')) + (text != ''))";
+    let sample = TextSample::of(store, 2000)?;
     let articles = json!({
         "count": total,
         "title": metric(share(&format!("SELECT count(*) {w} AND length(title) >= 10"))?,
@@ -91,19 +169,16 @@ pub fn report(store: &SqliteStore) -> Result<Value> {
             "share with a top image"),
         "language": metric(share(&format!("SELECT count(*) {w} AND language != ''"))?,
             "share with a language"),
-        "full_text": metric(share(&format!("SELECT count(*) {w} AND length(text) >= 1000"))?,
-            "share with 1,000+ characters of text"),
-        "short_text": metric(share(&format!("SELECT count(*) {w} AND length(text) < 300"))?,
-            "share under 300 characters: likely a teaser, a paywall or a missed body (lower is better)"),
-        "duplicate_text": metric(share(&format!(
-            "SELECT count(*) {w} AND length(text) >= 300 AND substr(text, 1, 300) IN \
-             (SELECT substr(text, 1, 300) FROM articles WHERE kind = 'article' AND length(text) >= 300 \
-              GROUP BY 1 HAVING count(*) > 1)"))?,
-            "share whose text begins as another's: one story kept twice, or a page template taken for the body (lower is better)"),
-        "boilerplate": metric(share(&format!("SELECT count(*) {w} AND ({})", boiler.join(" OR ")))?,
-            "share with a cookie, newsletter or rights banner in the text (lower is better)"),
+        "full_text": metric(share(&format!("SELECT count(*) {w} AND {words} >= 170"))?,
+            "share with 170+ words of text (about 1,000 characters)"),
+        "short_text": metric(share(&format!("SELECT count(*) {w} AND {words} < 50"))?,
+            "share under 50 words (about 300 characters): likely a teaser, a paywall or a missed body (lower is better)"),
+        "duplicate_text": metric(sample.duplicate(),
+            "of the newest 2,000, the share whose text begins as another's: one story kept twice, or a page template taken for the body (lower is better)"),
+        "boilerplate": metric(sample.boilerplate(),
+            "of the newest 2,000, the share with a cookie, newsletter or rights banner in the text (lower is better)"),
         "median_words": n(&format!(
-            "SELECT (length(text) - length(replace(text, ' ', ''))) AS words {w} ORDER BY words \
+            "SELECT {words} AS words {w} ORDER BY words \
              LIMIT 1 OFFSET (SELECT count(*) / 2 {w})"))?,
     });
 
@@ -127,12 +202,7 @@ pub fn report(store: &SqliteStore) -> Result<Value> {
 
     // Entities: grounded when the name is in a linked article's text.
     let ents = n("SELECT count(*) FROM entities WHERE articles > 0")?;
-    let links = n("SELECT count(*) FROM (SELECT * FROM mentions WHERE role = '' LIMIT 2000)")?;
-    let grounded = n(
-        "SELECT count(*) FROM (SELECT * FROM mentions WHERE role = '' LIMIT 2000) ae \
-         JOIN entities e ON e.id = ae.entity JOIN articles a ON a.id = ae.article \
-         WHERE instr(lower(a.title || ' ' || a.text), lower(e.name)) > 0",
-    )?;
+    let (grounded, links) = sample.grounded(store)?;
     let junk = n(
         "SELECT count(*) FROM entities WHERE articles > 0 AND (length(name) < 3 \
          OR name GLOB '*[0-9][0-9][0-9]*' OR name = lower(name) \

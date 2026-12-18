@@ -794,8 +794,6 @@ fn main() {
             return;
         }
     }
-    // The local database's texts are where the server keeps them.
-    newspaper::textcache::enable(newspaper::paths::cache_dir().join("articles"));
     let cli: Cli = newspaper::help::parse(std::env::args_os());
     let level = match cli.global.verbose {
         0 => "warn",
@@ -992,6 +990,7 @@ fn open_profiles(g: &Global) -> Res<Profiles> {
 #[cfg(feature = "db")]
 fn store(g: &Global) -> Res<newspaper::db::SqliteStore> {
     let path = g.db.clone().unwrap_or_else(|| file().database());
+    newspaper::textcache::enable(newspaper::textcache::dir_for(&path));
     Ok(newspaper::db::SqliteStore::open(path)?)
 }
 
@@ -1141,6 +1140,7 @@ fn model_cmd(m: ModelCmd, g: &Global, profiles: &Profiles) -> Res<()> {
             let path = db
                 .or_else(|| g.db.clone())
                 .unwrap_or_else(|| file().database());
+            newspaper::textcache::enable(newspaper::textcache::dir_for(&path));
             let store = newspaper::db::SqliteStore::open(path)?;
             let c = config(&ParseOpts::default(), profiles)?;
             if let Some(f) = labels {
