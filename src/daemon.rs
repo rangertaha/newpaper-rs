@@ -912,6 +912,25 @@ impl Daemon {
     }
 
     /// Stops watching for an interest; true if there was one.
+    /// Runs one of the MCP tools on stored data ([`crate::mcp::STORE_TOOLS`])
+    /// and returns its result as JSON.
+    pub fn call_tool(&self, name: &str, arguments: &str) -> Result<String> {
+        if !crate::mcp::STORE_TOOLS.contains(&name) {
+            return Err(crate::Error::Daemon(format!(
+                "no tool {name} on the server"
+            )));
+        }
+        let args: serde_json::Value = if arguments.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(arguments)?
+        };
+        let mut s = crate::mcp::Server::new((*self.config()).clone());
+        s.store = Some(self.store.clone());
+        let v = s.call(name, &args).map_err(crate::Error::Daemon)?;
+        Ok(v.to_string())
+    }
+
     pub fn remove_interest(&self, id: i64) -> Result<bool> {
         let removed = self.store.remove_interest(id)?;
         if removed {
@@ -3234,6 +3253,11 @@ pub fn router(daemon: Arc<Daemon>, local: bool) -> Router {
     let r = rpc!(r, "Stats", |d, _q: pb::StatsRequest| {
         Ok(store_stats(d)?)
     });
+    let r = rpc!(r, "CallTool", |d, q: pb::CallToolRequest| Ok(
+        pb::CallToolReply {
+            result: d.call_tool(&q.name, &q.arguments)?
+        }
+    ));
     let r = rpc!(r, "RemoveInterest", |d, q: pb::RemoveInterestRequest| Ok(
         pb::RemoveInterestReply {
             removed: d.remove_interest(q.id)?
@@ -3513,6 +3537,17 @@ impl pb::newspaperd_server::Newspaperd for Service {
 
     async fn stats(&self, _r: tonic::Request<pb::StatsRequest>) -> Reply<pb::StatsReply> {
         self.blocking(store_stats).await.map(tonic::Response::new)
+    }
+
+    async fn call_tool(&self, r: tonic::Request<pb::CallToolRequest>) -> Reply<pb::CallToolReply> {
+        let q = r.into_inner();
+        self.blocking(move |d| {
+            Ok(pb::CallToolReply {
+                result: d.call_tool(&q.name, &q.arguments)?,
+            })
+        })
+        .await
+        .map(tonic::Response::new)
     }
 
     async fn remove_interest(
