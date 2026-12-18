@@ -157,6 +157,13 @@ pub(crate) fn build(d: &Arc<Daemon>) -> Arc<Graph<Task>> {
             if let Err(e) = crate::typeprior::learn(&d.store) {
                 log::warn!("cannot learn type priors: {e}");
             }
+            // A name stored under two types joins the one most of its
+            // articles gave it.
+            match d.store.retype_entities() {
+                Ok(n) if n > 0 => log::info!("joined {n} entities into their main type"),
+                Ok(_) => {}
+                Err(e) => log::warn!("cannot retype entities: {e}"),
+            }
             // First names from the bylines kept: who is a person.
             match crate::givennames::learn(&d.store) {
                 Ok(n) if n > 0 => log::info!("learned {n} given names"),

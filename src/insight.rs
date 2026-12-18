@@ -739,6 +739,7 @@ const PERSON_VERBS: &[&str] = &[
 ];
 
 const ORG_WORDS: &[&str] = &[
+    "chamber",
     "inc",
     "corp",
     "corporation",
@@ -874,6 +875,11 @@ const COUNTRY_FORMS: &[(&str, &str)] = &[
 
 /// Upper-case words that name no organization.
 const NOT_ORGS: &[&str] = &[
+    "pov",
+    "rss",
+    "ong",
+    "faq",
+    "diy",
     "ai",
     "ceo",
     "cfo",
@@ -1203,8 +1209,64 @@ static PLACES: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         .collect()
 });
 
+/// Countries in 27 languages ("alemania", "allemagne"), folded, to their
+/// English names: one entity whatever language names it.
+static COUNTRIES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
+    include_str!("../resources/countries.tsv")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once('\t'))
+        .collect()
+});
+
+/// A country's English name, from its name in any of 27 languages.
+pub fn country(name: &str) -> Option<&'static str> {
+    COUNTRIES.get(name.trim().to_lowercase().as_str()).copied()
+}
+
+/// ISO 3166-1 codes by English country name.
+static CODES: LazyLock<HashMap<&'static str, (&'static str, &'static str)>> = LazyLock::new(|| {
+    include_str!("../resources/country-codes.tsv")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let (a2, a3, name) = (f.next()?, f.next()?, f.next()?);
+            Some((name, (a2, a3)))
+        })
+        .collect()
+});
+
+/// A country's ISO 3166-1 alpha-2 and alpha-3 codes, by its name in any
+/// of 27 languages or its English name.
+pub fn country_code(name: &str) -> Option<(&'static str, &'static str)> {
+    let english = country(name).unwrap_or(name.trim());
+    CODES.get(english).copied()
+}
+
+/// Generic bodies a story names without naming which one.
+const GENERIC_ORGS: &[&str] = &[
+    "city council",
+    "city hall",
+    "school board",
+    "board of education",
+    "police department",
+    "fire department",
+    "county commission",
+    "planning commission",
+];
+
 /// Words never names on their own, capitalized or not.
 const NOT_NAMES: &[&str] = &[
+    // Spanish articles and prepositions quoted in English text.
+    "el",
+    "los",
+    "las",
+    "del",
+    "por",
+    "para",
+    "una",
+    "con",
     "monday",
     "tuesday",
     "wednesday",
@@ -1378,11 +1440,12 @@ fn spans(text: &str) -> Vec<Span> {
         });
         let w = possessive.unwrap_or(w);
         let ends = possessive.is_some()
-            || (raw.ends_with(['.', '!', '?', ':', ';', ',', ')', '"', '\u{201d}'])
-                && !is_initial(raw));
+            || (raw.ends_with([
+                '.', '!', '?', ':', ';', ',', ')', ']', '"', '\u{201d}', '\u{00bb}', '|',
+            ]) && !is_initial(raw));
         let ends_sentence =
             raw.ends_with(['.', '!', '?', ':', '"', '\u{201d}']) && !is_initial(raw);
-        let opens = raw.starts_with(['(', '"', '\u{201c}']);
+        let opens = raw.starts_with(['(', '[', '"', '\u{201c}', '\u{00ab}', '\u{201e}']);
         if opens && !cur.is_empty() {
             flush(&mut out, &mut cur, cur_start, &before, w);
         }
@@ -1411,6 +1474,24 @@ fn spans(text: &str) -> Vec<Span> {
     }
     flush(&mut out, &mut cur, cur_start, &before, "");
     out
+}
+
+/// The places stories are filed from: a paragraph begun by a name in
+/// capitals and a comma or a dash ("MACON, Ga. —", "LONDON (Reuters) -"),
+/// as entity keys.
+fn datelines(text: &str) -> HashSet<String> {
+    static DATELINE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?m)^\s*(\p{Lu}[\p{Lu}'.\-]+(?: \p{Lu}[\p{Lu}'.\-]+){0,2})(?:,| \(| [\-\x{2013}\x{2014}])")
+            .expect("the dateline pattern compiles")
+    });
+    DATELINE
+        .captures_iter(text)
+        .filter_map(|c| {
+            let k = entity_key(c.get(1)?.as_str());
+            (k.len() >= 3 && !NOT_ORGS.contains(&k.as_str()) && !ORG_NAMES.contains(&k.as_str()))
+                .then_some(k)
+        })
+        .collect()
 }
 
 /// "NEW" as "New", "MCDONALD'S" as "Mcdonald's".
@@ -1470,6 +1551,7 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
             .count()
     };
     let low = |w: &str| w.to_lowercase().trim_end_matches('.').to_string();
+    let datelines = datelines(text);
     for sp in spans(text) {
         let mut words = sp.words;
         let mut start = sp.sentence_start;
@@ -1545,6 +1627,22 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
         {
             words.truncate(i);
         }
+        if words.len() > 3
+            && words[2] == "of"
+            && crate::givennames::is_given(&words[0])
+            && !words[..2].iter().any(|w| {
+                let l = low(w);
+                ORG_WORDS.contains(&l.as_str())
+                    || EVENT_WORDS.contains(&l.as_str())
+                    || PLACE_WORDS.contains(&l.as_str())
+                    || PLACE_PREFIXES.contains(&l.as_str())
+                    || COMPASS.contains(&l.as_str())
+            })
+        {
+            // "Jane Smith of Acme Corp": the person, not one long name;
+            // "Bank of America" keeps its "of" (a cue word comes first).
+            words.truncate(2);
+        }
         if words.is_empty() || words.len() > 6 {
             continue;
         }
@@ -1570,12 +1668,35 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
         }
         let mut name = words.join(" ");
         let folded = name.to_lowercase();
-        if let Some((_, full)) = COUNTRY_FORMS.iter().find(|(f, _)| *f == folded) {
+        if let Some(full) = COUNTRY_FORMS
+            .iter()
+            .find(|(f, _)| *f == folded)
+            .map(|(_, f)| *f)
+            .or_else(|| country(&folded))
+        {
             name = full.to_string();
             words = name.split(' ').map(str::to_string).collect();
         }
         let key = entity_key(&name);
-        if key.is_empty() || key.len() < 2 {
+        if key.is_empty() || key.len() < 2 || GENERIC_ORGS.contains(&key.as_str()) {
+            continue;
+        }
+        if datelines.contains(&key) {
+            // "MACON, Ga. —": the place a story is filed from.
+            if shouted {
+                name = words
+                    .iter()
+                    .map(|w| title_case(w))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+            }
+            *votes
+                .entry(key.clone())
+                .or_default()
+                .entry(entity_type::LOCATION)
+                .or_default() += 3;
+            names.entry(key.clone()).or_insert(name);
+            *counts.entry(key).or_default() += 1;
             continue;
         }
         if words.len() == 1 {
@@ -1603,7 +1724,7 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
                 .chars()
                 .all(|c| c.is_ascii_uppercase() || c == '.' || c == '&')
             && name.chars().filter(char::is_ascii_uppercase).count() >= 2;
-        let place = PLACES.contains(key.as_str());
+        let place = PLACES.contains(key.as_str()) || country(&key).is_some();
         let org = ORG_WORDS.contains(&last)
             || lower.first().is_some_and(|f| {
                 [
@@ -1701,7 +1822,12 @@ pub fn text_entities(text: &str, lang: &str) -> Vec<Found> {
             // Begun by someone's first name: "Funko Pops", "Seagrove
             // Beach" and "Willy Wonka Experience" are not people (a
             // title or a speech verb names one without it, above).
-            && crate::givennames::is_given(&words[0])
+            && (crate::givennames::is_given(&words[0])
+                // Or ended by a common surname the text never writes in
+                // lower case ("Okonkwo Garcia", not "Morning Brown rice").
+                || (crate::givennames::is_surname(&lower[lower.len() - 1])
+                    && !lower_written.contains(&lower[lower.len() - 1])
+                    && !is_stop(&words[0])))
             // Unless names ending so are mostly something else.
             && crate::typeprior::of_last(&lower[lower.len() - 1])
                 .is_none_or(|t| t == entity_type::PERSON)
@@ -2074,6 +2200,49 @@ pub fn tally_topics(per_article: &[Vec<(String, f64)>], n: usize) -> Vec<TopicSc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn typed(text: &str) -> Vec<(String, String)> {
+        text_entities(text, "en")
+            .into_iter()
+            .map(|f| (f.name, f.entity_type))
+            .collect()
+    }
+
+    #[test]
+    fn countries_in_other_languages_are_one_place() {
+        assert_eq!(country("Alemania"), Some("Germany"));
+        assert_eq!(country("Allemagne"), Some("Germany"));
+        assert_eq!(country("man"), None);
+        let t = typed("Officials in Alemania said the plan was ready. Alemania agreed.");
+        assert!(
+            t.contains(&("Germany".into(), entity_type::LOCATION.into())),
+            "{t:?}"
+        );
+    }
+
+    #[test]
+    fn a_person_of_an_organization_is_the_person() {
+        let t = typed("He spoke with Jane Smith of Acme Widgets on Monday.");
+        assert!(t.iter().any(|(n, _)| n == "Jane Smith"), "{t:?}");
+        assert!(!t.iter().any(|(n, _)| n.contains(" of ")), "{t:?}");
+        let t = typed("Analysts said Bank of America rose sharply.");
+        assert!(t.iter().any(|(n, _)| n == "Bank of America"), "{t:?}");
+    }
+
+    #[test]
+    fn a_dateline_is_a_place() {
+        let t = typed("MACON, Ga. — The mayor of the city spoke on Tuesday.");
+        assert!(
+            t.contains(&("Macon".into(), entity_type::LOCATION.into())),
+            "{t:?}"
+        );
+    }
+
+    #[test]
+    fn generic_bodies_are_not_entities() {
+        let t = typed("The City Council voted on Tuesday. The City Council met again.");
+        assert!(!t.iter().any(|(n, _)| n == "City Council"), "{t:?}");
+    }
 
     fn named(text: &str) -> Vec<(String, String)> {
         text_entities(text, "en")
