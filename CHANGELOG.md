@@ -101,6 +101,17 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- The server writes articles' topics, publisher and entities in batches
+  of up to 64, one transaction each (`daemon_enrich_batch`), where it
+  wrote one article at a time in three transactions, each queued behind
+  the crawl's own writes: 21 s an article on a busy server, against
+  0.16 s alone, so the queue filled and in one run 99% of articles were
+  left without entities. An article queued twice keeps its last
+  enrichment; articles of one batch naming one new entity share it.
+- Rules are learned and promoted only for elements a selector names (a
+  class, an id or an attribute): a bare `div` held the text of a quarter
+  of the sites' articles in one run.
+
 - Entity linking keeps a cache of the names it resolved
   (`linkcache`): an author's byline per site, other names per top-level
   IPTC subject of the article, and a name one entity holds nearly all

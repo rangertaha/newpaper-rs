@@ -1114,6 +1114,15 @@ impl Daemon {
                 *pages,
             )?;
         }
+        // Compress: fewer, shorter rules, so more of them are shared.
+        let all = self.store.rules(&[])?;
+        let compressed = crate::rules::compressions(&all);
+        let merged = compressed
+            .iter()
+            .filter(|c| matches!(c, crate::rules::Change::Remove(_)))
+            .count();
+        self.store.apply_rule_changes(&compressed)?;
+        metrics::add("rules.compressed", merged as u64);
         let all = self.store.rules(&[])?;
         let changes = crate::rules::promotions(&all, &profiles.families());
         let promoted = changes

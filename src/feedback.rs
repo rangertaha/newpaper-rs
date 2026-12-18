@@ -833,7 +833,9 @@ impl Profiles {
             if valid < crate::rules::LEARN_PAGES {
                 continue;
             }
-            if let Some((sig, n)) = p.body_signatures.iter().max_by_key(|(_, n)| **n) {
+            if let Some((sig, n)) = p.body_signatures.iter().max_by_key(|(_, n)| **n)
+                && crate::rules::specific(sig)
+            {
                 let share = *n as f64 / valid as f64;
                 if share >= crate::rules::MIN_SCORE {
                     out.push((

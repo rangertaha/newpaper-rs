@@ -50,6 +50,161 @@ pub struct Rule {
     pub pages: i64,
 }
 
+/// Whether a selector names its element well enough to be a rule: the
+/// element itself (its last step) has a class, an id or an attribute. A
+/// bare `div` held the text of 253 of 1,035 sites' articles in one run,
+/// and as a rule would match a page's first `div`.
+pub fn specific(pattern: &str) -> bool {
+    let last = pattern.rsplit('>').next().unwrap_or(pattern).trim();
+    let last = last.rsplit(' ').next().unwrap_or(last);
+    last.contains(['.', '#', '['])
+}
+
+/// Class tokens of an element's step, e.g. `div.a.b` gives `a`, `b`.
+fn classes(step: &str) -> Vec<&str> {
+    let base = step.split('[').next().unwrap_or(step);
+    base.split('.').skip(1).filter(|c| !c.is_empty()).collect()
+}
+
+/// A class a build tool made unique with a hash (`StoryText_storyText__C3hWI`):
+/// its stable prefix (`StoryText_storyText__`).
+fn hashed_prefix(class: &str) -> Option<&str> {
+    let (stem, hash) = class.rsplit_once("__")?;
+    let looks_hashed = hash.len() >= 4
+        && hash.len() <= 10
+        && hash
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && hash
+            .chars()
+            .any(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    (looks_hashed && !stem.is_empty()).then(|| &class[..stem.len() + 2])
+}
+
+/// The shortest form of a selector that still names its element:
+///
+/// - ancestors go when the element's own step is [`specific`];
+/// - a class many sites share (`entry-content`) stands for the element's
+///   other classes (`div.entry-content.clearfix` is `div.entry-content`);
+/// - a hashed build class becomes a match on its stable prefix
+///   (`[class*="StoryText_storyText__"]`), which survives the site's next
+///   build and matches other sites of the same code;
+/// - a class given twice is given once.
+pub fn compress(pattern: &str, shared: &std::collections::HashSet<String>) -> String {
+    let steps: Vec<&str> = pattern.split('>').map(str::trim).collect();
+    let last = steps.last().copied().unwrap_or(pattern);
+    let own = compress_step(last, shared);
+    if specific(&own) {
+        own
+    } else {
+        // A bare element: its ancestors are what names it.
+        let mut v: Vec<String> = steps[..steps.len().saturating_sub(1)]
+            .iter()
+            .map(|s| compress_step(s, shared))
+            .collect();
+        v.push(own);
+        v.join(" > ")
+    }
+}
+
+/// One step of a selector, compressed: see [`compress`].
+fn compress_step(step: &str, shared: &std::collections::HashSet<String>) -> String {
+    let tag: String = step
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let attrs: String = step
+        .find('[')
+        .map(|i| step[i..].to_string())
+        .unwrap_or_default();
+    let id = step
+        .split(['.', '['])
+        .next()
+        .and_then(|b| b.split_once('#'))
+        .map(|(_, id)| id.to_string());
+    let mut cls: Vec<&str> = Vec::new();
+    for c in classes(step) {
+        let c = c.split('#').next().unwrap_or(c);
+        if !cls.contains(&c) {
+            cls.push(c);
+        }
+    }
+    let mut own = tag;
+    if let Some(id) = &id {
+        own.push('#');
+        own.push_str(id);
+    }
+    if let Some(s) = cls.iter().find(|c| shared.contains(**c)) {
+        own.push('.');
+        own.push_str(s);
+    } else {
+        for c in &cls {
+            match hashed_prefix(c) {
+                Some(p) => own.push_str(&format!("[class*=\"{p}\"]")),
+                None => {
+                    own.push('.');
+                    own.push_str(c);
+                }
+            }
+        }
+    }
+    own.push_str(&attrs);
+    own
+}
+
+/// Class tokens of the element's step shared by rules of at least
+/// [`PROMOTE_SITES`] sites: the ones [`compress`] keeps alone.
+pub fn shared_classes(rules: &[Rule]) -> std::collections::HashSet<String> {
+    let mut sites: HashMap<&str, std::collections::HashSet<&str>> = HashMap::new();
+    for r in rules {
+        let last = r.pattern.rsplit('>').next().unwrap_or(&r.pattern).trim();
+        for c in classes(last) {
+            if hashed_prefix(c).is_none() {
+                sites.entry(c).or_default().insert(r.scope.as_str());
+            }
+        }
+    }
+    sites
+        .into_iter()
+        .filter(|(_, s)| s.len() >= PROMOTE_SITES)
+        .map(|(c, _)| c.to_string())
+        .collect()
+}
+
+/// The changes that compress the stored rules: each rewritten to its
+/// [`compress`]ed form, and those that become the same in one scope merged
+/// (their pages summed, their scores weighed by pages).
+pub fn compressions(rules: &[Rule]) -> Vec<Change> {
+    let shared = shared_classes(rules);
+    let mut groups: BTreeMap<(String, String, String, String), Vec<&Rule>> = BTreeMap::new();
+    for r in rules.iter().filter(|r| r.kind == "css") {
+        let p = compress(&r.pattern, &shared);
+        groups
+            .entry((r.scope.clone(), r.field.clone(), r.kind.clone(), p))
+            .or_default()
+            .push(r);
+    }
+    let mut out = Vec::new();
+    for ((scope, field, kind, pattern), members) in groups {
+        if members.len() == 1 && members[0].pattern == pattern {
+            continue;
+        }
+        let mut c = promote(&scope, &(field, kind, pattern.clone()), &members);
+        if let Change::Promote { score, .. } = &mut c {
+            // A merged rule is as good as its parts.
+            *score = score.min(1.0);
+        }
+        out.push(c);
+        out.extend(
+            members
+                .iter()
+                .filter(|r| r.pattern != pattern)
+                .map(|r| Change::Remove(r.id)),
+        );
+    }
+    out
+}
+
 /// The scope of a site's own rules.
 pub fn site_scope(domain: &str) -> String {
     format!("site:{domain}")
@@ -154,7 +309,10 @@ pub fn promotions(rules: &[Rule], family: &HashMap<String, String>) -> Vec<Chang
     let key = |r: &Rule| (r.field.clone(), r.kind.clone(), r.pattern.clone());
     // Sites to families.
     let mut by_family: BTreeMap<(String, RuleKey), Vec<&Rule>> = BTreeMap::new();
-    for r in rules.iter().filter(|r| r.score >= MIN_SCORE) {
+    for r in rules
+        .iter()
+        .filter(|r| r.score >= MIN_SCORE && specific(&r.pattern))
+    {
         if let Some(domain) = r.scope.strip_prefix("site:")
             && let Some(f) = family.get(domain)
         {
@@ -266,6 +424,80 @@ mod tests {
             score,
             pages: 10,
         }
+    }
+
+    #[test]
+    fn selectors_compress_to_what_names_the_element() {
+        let shared: std::collections::HashSet<String> = ["entry-content".to_string()].into();
+        let c = |p: &str| compress(p, &shared);
+        assert_eq!(c("div.entry-content.clearfix"), "div.entry-content");
+        assert_eq!(
+            c("div.entry-content.wp-block-post-content"),
+            "div.entry-content"
+        );
+        assert_eq!(
+            c("div.td_block_wrap.tdb_single_content > div.tdb-block-inner.td-fix-index"),
+            "div.tdb-block-inner.td-fix-index"
+        );
+        assert_eq!(
+            c("div.StoryText_storyText__C3hWI.StoryText_storyText__C3hWI > div"),
+            "div[class*=\"StoryText_storyText__\"] > div"
+        );
+        assert_eq!(c("main > div#article-body"), "div#article-body");
+        assert_eq!(
+            c("div.story-body.prose > div"),
+            "div.story-body.prose > div"
+        );
+        assert_eq!(
+            c("div[itemprop=\"articleBody\"]"),
+            "div[itemprop=\"articleBody\"]"
+        );
+    }
+
+    #[test]
+    fn rules_that_compress_alike_are_merged() {
+        let rules = vec![
+            rule(
+                1,
+                "site:a.example",
+                "body",
+                "div.entry-content.clearfix",
+                0.9,
+            ),
+            rule(2, "site:a.example", "body", "div.entry-content", 0.8),
+            rule(
+                3,
+                "site:b.example",
+                "body",
+                "div.entry-content.single-content",
+                0.9,
+            ),
+            rule(4, "site:c.example", "body", "div.entry-content", 0.9),
+        ];
+        let ch = compressions(&rules);
+        // a.example: two rules become one, with both pages.
+        assert!(ch.iter().any(
+            |c| matches!(c, Change::Promote { scope, pattern, pages, .. }
+            if scope == "site:a.example" && pattern == "div.entry-content" && *pages == 20)
+        ));
+        assert!(ch.contains(&Change::Remove(1)));
+        assert!(!ch.contains(&Change::Remove(2)));
+        assert!(ch.contains(&Change::Remove(3)));
+        // Already compressed: untouched.
+        assert!(
+            !ch.iter()
+                .any(|c| matches!(c, Change::Promote { scope, .. } if scope == "site:c.example"))
+        );
+    }
+
+    #[test]
+    fn only_named_elements_are_rules() {
+        assert!(specific("div.entry-content"));
+        assert!(specific("div[itemprop=\"articleBody\"]"));
+        assert!(specific("main > div#article-body"));
+        assert!(!specific("div"));
+        assert!(!specific("div.wrap > div"));
+        assert!(!specific("main section"));
     }
 
     #[test]

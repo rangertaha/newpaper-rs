@@ -2,7 +2,8 @@
 //! so a crawl moves on to its next download as soon as the article's row
 //! is stored.
 //!
-//! One thread writes, in order. The queue is bounded: when it is full a
+//! One thread writes, in order, what waits in batches of up to [`BATCH`]
+//! articles, one transaction each. The queue is bounded: when it is full a
 //! job is written inline by its sender ([`Full::Inline`]), or left for a
 //! later `rnews db enrich` ([`Full::Defer`], the server's choice: storing
 //! articles comes first, and an inline write held up the store node).
@@ -45,6 +46,26 @@ fn write(store: &SqliteStore, (id, e, url): &Job) {
     }
 }
 
+/// Jobs written in one transaction at most.
+pub const BATCH: usize = 64;
+
+/// Writes jobs in one transaction; if that fails, one at a time, so one
+/// bad article costs only itself.
+fn write_batch(store: &SqliteStore, jobs: &[Job]) {
+    let _t = metrics::Timer::new("daemon.enrich_batch");
+    metrics::add("daemon.enrich_batched", jobs.len() as u64);
+    let refs: Vec<(i64, &Enrichment)> = jobs.iter().map(|(id, e, _)| (*id, e)).collect();
+    if let Err(err) = store.apply_enrichments(&refs) {
+        log::warn!(
+            "a batch of {} enrichments failed ({err}): one by one",
+            jobs.len()
+        );
+        for j in jobs {
+            write(store, j);
+        }
+    }
+}
+
 impl Writer {
     /// A writer of `store` holding at most `queue` jobs; `mode` says what
     /// happens to one sent when it is full.
@@ -55,11 +76,20 @@ impl Writer {
         let started = std::thread::Builder::new()
             .name("enrich-writer".into())
             .spawn(move || {
-                for job in rx {
-                    write(&s, &job);
+                // What waits is written together: one transaction for up
+                // to BATCH articles.
+                while let Ok(first) = rx.recv() {
+                    let mut jobs = vec![first];
+                    while jobs.len() < BATCH {
+                        match rx.try_recv() {
+                            Ok(j) => jobs.push(j),
+                            Err(_) => break,
+                        }
+                    }
+                    write_batch(&s, &jobs);
                     let (m, c) = &*p;
                     let mut n = m.lock().unwrap_or_else(|e| e.into_inner());
-                    *n = n.saturating_sub(1);
+                    *n = n.saturating_sub(jobs.len());
                     metrics::set_gauge("daemon.enrich_queue", *n as f64);
                     c.notify_all();
                 }
@@ -130,6 +160,44 @@ mod tests {
     use super::*;
     use crate::Article;
     use crate::db::Store;
+
+    #[test]
+    fn a_batch_is_one_transaction_and_keeps_one_entity_per_name() {
+        let store = SqliteStore::memory().unwrap();
+        let mut ids = Vec::new();
+        for i in 0..3 {
+            let mut a =
+                Article::new(&format!("https://example.com/2024/01/0{}/s{i}.html", i + 1)).unwrap();
+            a.title = format!("Story {i}");
+            a.text = "Some words about the story.".into();
+            a.is_parsed = true;
+            ids.push(store.save(&a).unwrap());
+        }
+        let e = |name: &str| Enrichment {
+            topics: Vec::new(),
+            publisher: "Example News".into(),
+            entities: vec![crate::db::NamedEntity {
+                entity_type: "PERSON".into(),
+                name: name.into(),
+                mentions: 1,
+                ..Default::default()
+            }],
+        };
+        let (a, b, stale) = (e("Grace Hopper"), e("Grace Hopper"), e("Someone Else"));
+        // Two articles naming one new person in one batch, and the first
+        // article given twice: its last enrichment counts.
+        store
+            .apply_enrichments(&[(ids[0], &stale), (ids[1], &b), (ids[0], &a), (ids[2], &a)])
+            .unwrap();
+        let people = store.top_entities(Some("PERSON"), 10).unwrap();
+        assert_eq!(people.len(), 1, "{people:?}");
+        assert_eq!(people[0].name, "Grace Hopper");
+        assert_eq!(people[0].articles, 3);
+        assert_eq!(
+            store.get(ids[2]).unwrap().unwrap().publisher,
+            "Example News"
+        );
+    }
 
     #[test]
     fn writes_in_the_background_and_inline_when_full() {

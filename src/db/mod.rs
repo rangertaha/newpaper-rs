@@ -1007,6 +1007,14 @@ async fn resolve_group(
     })
 }
 
+/// An article's entities ready to link: cleaned names and their types,
+/// which given entity each is, and the groups of one entity's names.
+struct PreparedEntities<'a> {
+    named: Vec<(String, String)>,
+    given: Vec<&'a NamedEntity>,
+    groups: Vec<crate::resolve::Group>,
+}
+
 /// What [`resolve_group`] found, and whether the article's context
 /// decided it: a name decided by its context (a lone surname shared by
 /// two people) may mean another entity in the next article, so it is not
@@ -2179,6 +2187,326 @@ impl SqliteStore {
         })?)
     }
 
+    /// Writes the enrichments of many articles (topics, publisher,
+    /// entities) in one transaction: one wait for the connection and one
+    /// commit for the batch, where one article at a time took three each
+    /// and queued behind the crawl's own writes (21 s an article on a busy
+    /// server, 0.16 s alone). An article given twice keeps its last.
+    pub fn apply_enrichments(&self, jobs: &[(i64, &crate::insight::Enrichment)]) -> Result<()> {
+        // The last of each article, in the order first given.
+        let mut last: std::collections::HashMap<i64, usize> = Default::default();
+        for (i, (id, _)) in jobs.iter().enumerate() {
+            last.insert(*id, i);
+        }
+        let jobs: Vec<&(i64, &crate::insight::Enrichment)> = jobs
+            .iter()
+            .enumerate()
+            .filter(|(i, (id, _))| last.get(id) == Some(i))
+            .map(|(_, j)| j)
+            .collect();
+        let prepared: Vec<PreparedEntities<'_>> = jobs
+            .iter()
+            .map(|(_, e)| self.prepare_entities(&e.entities))
+            .collect::<Result<_>>()?;
+        self.block(async {
+            use sea_orm::TransactionTrait;
+            let txn = self.db.begin().await?;
+            for ((id, e), p) in jobs.iter().zip(&prepared) {
+                set_tags(&txn, kind::ARTICLE, *id, &e.topics, "lexical").await?;
+                article::Entity::update_many()
+                    .col_expr(article::Column::Publisher, Expr::value(e.publisher.clone()))
+                    .filter(article::Column::Id.eq(*id))
+                    .exec(&txn)
+                    .await?;
+                self.write_entities(&txn, *id, p).await?;
+            }
+            txn.commit().await
+        })?;
+        Ok(())
+    }
+
+    /// The cleaned names of an article's entities, grouped: what
+    /// [`SqliteStore::write_entities`] links. Reads the database, so it is
+    /// done before a write transaction.
+    fn prepare_entities<'a>(&self, entities: &'a [NamedEntity]) -> Result<PreparedEntities<'a>> {
+        // Cleaned names, their types, and which given entity each is.
+        let mut named: Vec<(String, String)> = Vec::new();
+        let mut given: Vec<&NamedEntity> = Vec::new();
+        for e in entities {
+            let mut t = entity_type::parse(&e.entity_type).unwrap_or(entity_type::MISC);
+            // A lone word cleaning would drop ("Trump") is the person when
+            // exactly one stored person has it for a surname.
+            if t == entity_type::MISC && !e.name.trim().contains(char::is_whitespace) {
+                let key = entity_key(&e.name);
+                if key.chars().count() >= 3 && self.one_person_named(&key)? {
+                    t = entity_type::PERSON;
+                }
+            }
+            if let Some(name) = clean_entity_name(t, &e.name) {
+                named.push((t.to_string(), name));
+                given.push(e);
+            }
+        }
+        let groups = crate::resolve::group(&named);
+        Ok(PreparedEntities {
+            named,
+            given,
+            groups,
+        })
+    }
+
+    /// Links an article to its prepared entities in transaction `db`:
+    /// [`Store::set_article_entities`] without its own commit, so a batch
+    /// of articles can share one.
+    async fn write_entities(
+        &self,
+        db: &sea_orm::DatabaseTransaction,
+        article_id: i64,
+        p: &PreparedEntities<'_>,
+    ) -> std::result::Result<(), sea_orm::DbErr> {
+        let (named, given, groups) = (&p.named, &p.given, &p.groups);
+        let links_cache = &self.links;
+        let mut touched: Vec<i64> = article_entity::Entity::find()
+            .filter(article_entity::Column::ArticleId.eq(article_id))
+            .all(db)
+            .await?
+            .iter()
+            .map(|l| l.entity_id)
+            .collect();
+        article_entity::Entity::delete_many()
+            .filter(article_entity::Column::ArticleId.eq(article_id))
+            .exec(db)
+            .await?;
+        let topics: Vec<(String, f64)> = tag::Entity::find()
+            .filter(tag::Column::Kind.eq(kind::ARTICLE))
+            .filter(tag::Column::Owner.eq(article_id))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|t| (t.code, t.score))
+            .collect();
+        // The cache's scopes: the article's site, for its authors, and
+        // the top-level subject of its strongest topic.
+        let site = article::Entity::find_by_id(article_id)
+            .one(db)
+            .await?
+            .map(|a| crate::feedback::site_of(&a.url))
+            .unwrap_or_default();
+        let top_topic = topics
+            .iter()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|t| crate::topics::top_level(&t.0))
+            .unwrap_or_default();
+        let mut fresh: Vec<i64> = Vec::new();
+        // The article's writers, for its site's roster.
+        let mut writers: Vec<(i64, String)> = Vec::new();
+        // Mentions per entity, its role the strongest given (author,
+        // publisher, none).
+        let mut links: std::collections::BTreeMap<i64, (String, i64)> = Default::default();
+        let mut resolved: Vec<i64> = Vec::new();
+        for g in groups.iter() {
+            let members: Vec<&NamedEntity> = g.members.iter().map(|&i| given[i]).collect();
+            let wikidata = members
+                .iter()
+                .find_map(|e| e.meta.get("wikidata").and_then(Value::as_str))
+                .map(str::to_string);
+            let forms: Vec<String> = g.members.iter().map(|&i| named[i].1.clone()).collect();
+            let role = members
+                .iter()
+                .map(|e| e.role.as_str())
+                .max_by_key(|r| role_rank(r))
+                .unwrap_or("");
+            let key = entity_key(&g.name);
+            let scope = crate::linkcache::scope(role, &site, &top_topic);
+            // A Wikidata id settles it by the rules; the cache is for
+            // names alone.
+            let cached = if wikidata.is_some() {
+                crate::linkcache::Lookup::Miss
+            } else {
+                links_cache.get(&g.entity_type, &key, &scope, &forms)
+            };
+            let (found, cacheable) = match cached {
+                crate::linkcache::Lookup::Hit { id, .. } => (Some(id), true),
+                crate::linkcache::Lookup::Recheck(id) => {
+                    let r = resolve_group(db, g, wikidata.as_deref(), &topics, &resolved).await?;
+                    links_cache.rechecked(id, r.id.unwrap_or(-1));
+                    (r.id, !r.by_context)
+                }
+                crate::linkcache::Lookup::Miss => {
+                    let r = resolve_group(db, g, wikidata.as_deref(), &topics, &resolved).await?;
+                    (r.id, !r.by_context)
+                }
+            };
+            // Nothing new to add to an entity the cache knows with these
+            // forms: no read, no write, only its link.
+            if let (
+                crate::linkcache::Lookup::Hit {
+                    id,
+                    known_forms: true,
+                },
+                Some(f),
+            ) = (&cached, found)
+                && *id == f
+                && members.iter().all(|e| {
+                    e.aliases.is_empty()
+                        && e.title.trim().is_empty()
+                        && e.description.trim().is_empty()
+                        && e.meta.as_object().is_none_or(|m| m.is_empty())
+                })
+            {
+                fresh.push(f);
+                resolved.push(f);
+                if role == "author" {
+                    writers.push((f, g.name.clone()));
+                }
+                let l = links.entry(f).or_default();
+                for e in &members {
+                    l.1 += Ord::max(e.mentions, 1);
+                    if role_rank(&e.role) > role_rank(&l.0) {
+                        l.0 = e.role.clone();
+                    }
+                }
+                continue;
+            }
+            let now = stamp();
+            let id = match found {
+                Some(id) => {
+                    let Some(m) = entity::Entity::find_by_id(id).one(db).await? else {
+                        continue;
+                    };
+                    // What is new about it is added: aliases, a title or
+                    // description it lacked, meta keys.
+                    let mut aliases: Vec<String> =
+                        serde_json::from_str(&m.aliases).unwrap_or_default();
+                    let mut meta: Value = serde_json::from_str(&m.meta).unwrap_or(json!({}));
+                    let mut a = entity::ActiveModel::from(m.clone());
+                    for &i in &g.members {
+                        merge_aliases(&mut aliases, &m.name, &[named[i].1.clone()]);
+                    }
+                    for e in &members {
+                        merge_aliases(&mut aliases, &m.name, &e.aliases);
+                        merge_meta(&mut meta, &e.meta);
+                        if m.title.is_empty() && !e.title.trim().is_empty() {
+                            a.title = Set(e.title.trim().to_string());
+                        }
+                        if m.description.is_empty() && !e.description.trim().is_empty() {
+                            a.description = Set(e.description.trim().to_string());
+                        }
+                    }
+                    a.aliases = Set(json!(aliases).to_string());
+                    a.meta = Set(meta.to_string());
+                    a.last_seen = Set(now);
+                    a.update(db).await?;
+                    id
+                }
+                None => {
+                    let mut aliases = Vec::new();
+                    let mut meta = json!({});
+                    for &i in &g.members {
+                        merge_aliases(&mut aliases, &g.name, &[named[i].1.clone()]);
+                    }
+                    for e in &members {
+                        merge_aliases(&mut aliases, &g.name, &e.aliases);
+                        merge_meta(&mut meta, &e.meta);
+                    }
+                    let first = |f: fn(&NamedEntity) -> &str| {
+                        members
+                            .iter()
+                            .map(|e| f(e).trim())
+                            .find(|s| !s.is_empty())
+                            .unwrap_or_default()
+                            .to_string()
+                    };
+                    entity::ActiveModel {
+                        entity_type: Set(g.entity_type.clone()),
+                        key: Set(entity_key(&g.name)),
+                        name: Set(g.name.clone()),
+                        title: Set(first(|e| &e.title)),
+                        description: Set(first(|e| &e.description)),
+                        aliases: Set(json!(aliases).to_string()),
+                        meta: Set(meta.to_string()),
+                        articles: Set(0),
+                        mentions: Set(0),
+                        first_seen: Set(now.clone()),
+                        last_seen: Set(now),
+                        ..Default::default()
+                    }
+                    .insert(db)
+                    .await?
+                    .id
+                }
+            };
+            add_forms(db, id, g).await?;
+            if cacheable && wikidata.is_none() {
+                links_cache.put(&g.entity_type, &key, &scope, id, &forms);
+            }
+            resolved.push(id);
+            if role == "author" {
+                writers.push((id, g.name.clone()));
+            }
+            let l = links.entry(id).or_default();
+            for e in &members {
+                l.1 += Ord::max(e.mentions, 1);
+                if role_rank(&e.role) > role_rank(&l.0) {
+                    l.0 = e.role.clone();
+                }
+            }
+        }
+        for (&entity_id, (role, mentions)) in &links {
+            article_entity::ActiveModel {
+                article_id: Set(article_id),
+                entity_id: Set(entity_id),
+                role: Set(role.clone()),
+                mentions: Set(*mentions),
+            }
+            .insert(db)
+            .await?;
+            touched.push(entity_id);
+        }
+        if !fresh.is_empty() {
+            let ids: Vec<String> = fresh.iter().map(i64::to_string).collect();
+            // Integers and a stamp of digits and separators: nothing to
+            // escape.
+            db.execute_unprepared(&format!(
+                "UPDATE entities SET last = '{}' WHERE id IN ({})",
+                stamp(),
+                ids.join(",")
+            ))
+            .await?;
+        }
+        if !site.is_empty() {
+            let now = stamp();
+            for (id, name) in &writers {
+                roster::Entity::insert(roster::ActiveModel {
+                    site: Set(site.clone()),
+                    entity: Set(*id),
+                    name: Set(name.clone()),
+                    role: Set("author".into()),
+                    articles: Set(1),
+                    first: Set(now.clone()),
+                    last: Set(now.clone()),
+                    url: Set(String::new()),
+                })
+                .on_conflict(
+                    sea_orm::sea_query::OnConflict::columns([
+                        roster::Column::Site,
+                        roster::Column::Entity,
+                    ])
+                    .value(
+                        roster::Column::Articles,
+                        Expr::col(roster::Column::Articles).add(1),
+                    )
+                    .update_column(roster::Column::Last)
+                    .to_owned(),
+                )
+                .exec(db)
+                .await?;
+            }
+        }
+        recount_entities(db, &touched).await?;
+        Ok(())
+    }
+
     /// Runs SQL statements, panicking on failure: for tests.
     #[cfg(test)]
     pub(crate) fn raw(&self, sql: &str) {
@@ -3071,271 +3399,11 @@ impl Store for SqliteStore {
     }
 
     fn set_article_entities(&self, article_id: i64, entities: &[NamedEntity]) -> Result<()> {
-        use crate::resolve;
-        // Cleaned names, their types, and which given entity each is.
-        let mut named: Vec<(String, String)> = Vec::new();
-        let mut given: Vec<&NamedEntity> = Vec::new();
-        for e in entities {
-            let mut t = entity_type::parse(&e.entity_type).unwrap_or(entity_type::MISC);
-            // A lone word cleaning would drop ("Trump") is the person when
-            // exactly one stored person has it for a surname.
-            if t == entity_type::MISC && !e.name.trim().contains(char::is_whitespace) {
-                let key = entity_key(&e.name);
-                if key.chars().count() >= 3 && self.one_person_named(&key)? {
-                    t = entity_type::PERSON;
-                }
-            }
-            if let Some(name) = clean_entity_name(t, &e.name) {
-                named.push((t.to_string(), name));
-                given.push(e);
-            }
-        }
-        let groups = resolve::group(&named);
-        let links_cache = &self.links;
+        let prepared = self.prepare_entities(entities)?;
         self.block(async {
             // One commit for the article's links, not one per row.
             let txn = self.db.begin().await?;
-            let db = &txn;
-            let mut touched: Vec<i64> = article_entity::Entity::find()
-                .filter(article_entity::Column::ArticleId.eq(article_id))
-                .all(db)
-                .await?
-                .iter()
-                .map(|l| l.entity_id)
-                .collect();
-            article_entity::Entity::delete_many()
-                .filter(article_entity::Column::ArticleId.eq(article_id))
-                .exec(db)
-                .await?;
-            let topics: Vec<(String, f64)> = tag::Entity::find()
-                .filter(tag::Column::Kind.eq(kind::ARTICLE))
-                .filter(tag::Column::Owner.eq(article_id))
-                .all(db)
-                .await?
-                .into_iter()
-                .map(|t| (t.code, t.score))
-                .collect();
-            // The cache's scopes: the article's site, for its authors, and
-            // the top-level subject of its strongest topic.
-            let site = article::Entity::find_by_id(article_id)
-                .one(db)
-                .await?
-                .map(|a| crate::feedback::site_of(&a.url))
-                .unwrap_or_default();
-            let top_topic = topics
-                .iter()
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|t| crate::topics::top_level(&t.0))
-                .unwrap_or_default();
-            let mut fresh: Vec<i64> = Vec::new();
-            // The article's writers, for its site's roster.
-            let mut writers: Vec<(i64, String)> = Vec::new();
-            // Mentions per entity, its role the strongest given (author,
-            // publisher, none).
-            let mut links: std::collections::BTreeMap<i64, (String, i64)> = Default::default();
-            let mut resolved: Vec<i64> = Vec::new();
-            for g in &groups {
-                let members: Vec<&NamedEntity> = g.members.iter().map(|&i| given[i]).collect();
-                let wikidata = members
-                    .iter()
-                    .find_map(|e| e.meta.get("wikidata").and_then(Value::as_str))
-                    .map(str::to_string);
-                let forms: Vec<String> = g.members.iter().map(|&i| named[i].1.clone()).collect();
-                let role = members
-                    .iter()
-                    .map(|e| e.role.as_str())
-                    .max_by_key(|r| role_rank(r))
-                    .unwrap_or("");
-                let key = entity_key(&g.name);
-                let scope = crate::linkcache::scope(role, &site, &top_topic);
-                // A Wikidata id settles it by the rules; the cache is for
-                // names alone.
-                let cached = if wikidata.is_some() {
-                    crate::linkcache::Lookup::Miss
-                } else {
-                    links_cache.get(&g.entity_type, &key, &scope, &forms)
-                };
-                let (found, cacheable) = match cached {
-                    crate::linkcache::Lookup::Hit { id, .. } => (Some(id), true),
-                    crate::linkcache::Lookup::Recheck(id) => {
-                        let r =
-                            resolve_group(db, g, wikidata.as_deref(), &topics, &resolved).await?;
-                        links_cache.rechecked(id, r.id.unwrap_or(-1));
-                        (r.id, !r.by_context)
-                    }
-                    crate::linkcache::Lookup::Miss => {
-                        let r =
-                            resolve_group(db, g, wikidata.as_deref(), &topics, &resolved).await?;
-                        (r.id, !r.by_context)
-                    }
-                };
-                // Nothing new to add to an entity the cache knows with these
-                // forms: no read, no write, only its link.
-                if let (
-                    crate::linkcache::Lookup::Hit {
-                        id,
-                        known_forms: true,
-                    },
-                    Some(f),
-                ) = (&cached, found)
-                    && *id == f
-                    && members.iter().all(|e| {
-                        e.aliases.is_empty()
-                            && e.title.trim().is_empty()
-                            && e.description.trim().is_empty()
-                            && e.meta.as_object().is_none_or(|m| m.is_empty())
-                    })
-                {
-                    fresh.push(f);
-                    resolved.push(f);
-                    if role == "author" {
-                        writers.push((f, g.name.clone()));
-                    }
-                    let l = links.entry(f).or_default();
-                    for e in &members {
-                        l.1 += Ord::max(e.mentions, 1);
-                        if role_rank(&e.role) > role_rank(&l.0) {
-                            l.0 = e.role.clone();
-                        }
-                    }
-                    continue;
-                }
-                let now = stamp();
-                let id = match found {
-                    Some(id) => {
-                        let Some(m) = entity::Entity::find_by_id(id).one(db).await? else {
-                            continue;
-                        };
-                        // What is new about it is added: aliases, a title or
-                        // description it lacked, meta keys.
-                        let mut aliases: Vec<String> =
-                            serde_json::from_str(&m.aliases).unwrap_or_default();
-                        let mut meta: Value = serde_json::from_str(&m.meta).unwrap_or(json!({}));
-                        let mut a = entity::ActiveModel::from(m.clone());
-                        for &i in &g.members {
-                            merge_aliases(&mut aliases, &m.name, &[named[i].1.clone()]);
-                        }
-                        for e in &members {
-                            merge_aliases(&mut aliases, &m.name, &e.aliases);
-                            merge_meta(&mut meta, &e.meta);
-                            if m.title.is_empty() && !e.title.trim().is_empty() {
-                                a.title = Set(e.title.trim().to_string());
-                            }
-                            if m.description.is_empty() && !e.description.trim().is_empty() {
-                                a.description = Set(e.description.trim().to_string());
-                            }
-                        }
-                        a.aliases = Set(json!(aliases).to_string());
-                        a.meta = Set(meta.to_string());
-                        a.last_seen = Set(now);
-                        a.update(db).await?;
-                        id
-                    }
-                    None => {
-                        let mut aliases = Vec::new();
-                        let mut meta = json!({});
-                        for &i in &g.members {
-                            merge_aliases(&mut aliases, &g.name, &[named[i].1.clone()]);
-                        }
-                        for e in &members {
-                            merge_aliases(&mut aliases, &g.name, &e.aliases);
-                            merge_meta(&mut meta, &e.meta);
-                        }
-                        let first = |f: fn(&NamedEntity) -> &str| {
-                            members
-                                .iter()
-                                .map(|e| f(e).trim())
-                                .find(|s| !s.is_empty())
-                                .unwrap_or_default()
-                                .to_string()
-                        };
-                        entity::ActiveModel {
-                            entity_type: Set(g.entity_type.clone()),
-                            key: Set(entity_key(&g.name)),
-                            name: Set(g.name.clone()),
-                            title: Set(first(|e| &e.title)),
-                            description: Set(first(|e| &e.description)),
-                            aliases: Set(json!(aliases).to_string()),
-                            meta: Set(meta.to_string()),
-                            articles: Set(0),
-                            mentions: Set(0),
-                            first_seen: Set(now.clone()),
-                            last_seen: Set(now),
-                            ..Default::default()
-                        }
-                        .insert(db)
-                        .await?
-                        .id
-                    }
-                };
-                add_forms(db, id, g).await?;
-                if cacheable && wikidata.is_none() {
-                    links_cache.put(&g.entity_type, &key, &scope, id, &forms);
-                }
-                resolved.push(id);
-                if role == "author" {
-                    writers.push((id, g.name.clone()));
-                }
-                let l = links.entry(id).or_default();
-                for e in &members {
-                    l.1 += Ord::max(e.mentions, 1);
-                    if role_rank(&e.role) > role_rank(&l.0) {
-                        l.0 = e.role.clone();
-                    }
-                }
-            }
-            for (&entity_id, (role, mentions)) in &links {
-                article_entity::ActiveModel {
-                    article_id: Set(article_id),
-                    entity_id: Set(entity_id),
-                    role: Set(role.clone()),
-                    mentions: Set(*mentions),
-                }
-                .insert(db)
-                .await?;
-                touched.push(entity_id);
-            }
-            if !fresh.is_empty() {
-                let ids: Vec<String> = fresh.iter().map(i64::to_string).collect();
-                // Integers and a stamp of digits and separators: nothing to
-                // escape.
-                db.execute_unprepared(&format!(
-                    "UPDATE entities SET last = '{}' WHERE id IN ({})",
-                    stamp(),
-                    ids.join(",")
-                ))
-                .await?;
-            }
-            if !site.is_empty() {
-                let now = stamp();
-                for (id, name) in &writers {
-                    roster::Entity::insert(roster::ActiveModel {
-                        site: Set(site.clone()),
-                        entity: Set(*id),
-                        name: Set(name.clone()),
-                        role: Set("author".into()),
-                        articles: Set(1),
-                        first: Set(now.clone()),
-                        last: Set(now.clone()),
-                        url: Set(String::new()),
-                    })
-                    .on_conflict(
-                        sea_orm::sea_query::OnConflict::columns([
-                            roster::Column::Site,
-                            roster::Column::Entity,
-                        ])
-                        .value(
-                            roster::Column::Articles,
-                            Expr::col(roster::Column::Articles).add(1),
-                        )
-                        .update_column(roster::Column::Last)
-                        .to_owned(),
-                    )
-                    .exec(db)
-                    .await?;
-                }
-            }
-            recount_entities(db, &touched).await?;
+            self.write_entities(&txn, article_id, &prepared).await?;
             txn.commit().await
         })?;
         Ok(())
