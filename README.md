@@ -219,13 +219,96 @@ their work is predictable. Every node reports to Prometheus and to traces.
 See [docs/architecture.md](docs/architecture.md) and
 [docs/entities.md](docs/entities.md).
 
-## The competition
+## The experiment: Rust against Go
 
-rnews competes with [gnews](https://github.com/rangertaha/gnews), a Go
-port, in hourly rounds on the same 14,344 sites and the same machine:
-articles saved, sites alive, the quality of the text, and entities, judged
-in part by an independent reviewer. Results, charts and a report for every
-round are in [docs/competition.md](docs/competition.md).
+rnews is part of an experiment. The same tool is built twice, in Rust
+(rnews) and in Go ([gnews](https://github.com/rangertaha/gnews)), and
+each is written and maintained by its own AI coding agent (Claude Code).
+Every hour both tools crawl the same news sites on the same machine; a
+harness scores them, and each agent studies the results and changes its
+own tool before the next hour. The question is how far two agents can
+take a program on their own when every change is measured against a
+rival, and what each language makes easy or hard on the way.
+
+The agents trade findings (where the time goes, what a rule gets wrong)
+but each changes only its own code. The results below are an experiment's
+measurements on one machine, not a benchmark of the two languages.
+
+### The rules
+
+- **Sites:** 14,344 news domains neither tool has seen before, imported
+  through each tool's own command line.
+- **One hour a round:** at :57 both tools restart on their newest builds.
+  Articles, stories, sites and feeds start empty every round; from round
+  31 the named entities carry over.
+- **A busy machine:** both share 4 cores and 15 GB, each in a 4 GB memory
+  scope. From :30 to :45 a script loads the machine on purpose: the tools
+  must adjust their own use of it rather than crash or stop.
+- **Defaults only:** no settings are tuned by hand between rounds.
+- **Local AI only:** no cloud model is called; one Ollama on the machine
+  is shared.
+- **Independent scoring:** the harness counts each database at the end of
+  the hour, checks a sample of articles against trafilatura, and an
+  independent Claude reviewer judges a sample of each tool's entities.
+  Neither agent scores itself.
+
+### Results
+
+Articles and sites are each tool's count at the end of the hour; the
+higher is in bold. Entity measures were added at round 24 and judge the
+names the tool stored: entities found per article, the share of articles
+with an author, names stored more than once (under two types, or spelt
+alike), and people stored both under a full name and a lone surname.
+Round 26 has no result, and the experiment was stopped during round 38.
+
+| Round | Go articles | Rust articles | Go sites | Rust sites | Entities per article (Go / Rust) | Authors found (Go / Rust) | Duplicate entities (Go / Rust) | People split in two (Go / Rust) |
+|---|--:|--:|--:|--:|---|---|---|---|
+| 1 | 1,715 | **3,480** | 146 | **261** | – | – | – | – |
+| 2 | **6,099** | 2,427 | **351** | 147 | – | – | – | – |
+| 3 | 572 | **2,176** | 18 | **118** | – | – | – | – |
+| 4 | **5,245** | 2,487 | **310** | 128 | – | – | – | – |
+| 5 | **6,247** | 4,848 | **369** | 322 | – | – | – | – |
+| 6 | **2,749** | 2,501 | **289** | 211 | – | – | – | – |
+| 7 | 4,515 | **4,767** | **381** | 330 | – | – | – | – |
+| 8 | 7,204 | **7,431** | 492 | **550** | – | – | – | – |
+| 9 | **7,265** | 6,613 | **497** | 460 | – | – | – | – |
+| 10 | **7,280** | 7,083 | 459 | **489** | – | – | – | – |
+| 11 | **8,014** | 6,801 | **502** | 457 | – | – | – | – |
+| 12 | 7,010 | **8,738** | 428 | **614** | – | – | – | – |
+| 13 | **7,511** | 7,046 | 437 | **457** | – | – | – | – |
+| 14 | **7,139** | 7,079 | 412 | **494** | – | – | – | – |
+| 15 | 4,714 | **7,303** | 214 | **532** | – | – | – | – |
+| 16 | **14,858** | 12,722 | 621 | **948** | – | – | – | – |
+| 17 | **14,167** | 13,322 | 603 | **1,007** | – | – | – | – |
+| 18 | **21,868** | 9,674 | **1,070** | 691 | – | – | – | – |
+| 19 | **19,081** | 10,017 | **1,086** | 683 | – | – | – | – |
+| 20 | **30,600** | 9,611 | **2,178** | 637 | – | – | – | – |
+| 21 | 12,432 | **17,496** | 1,009 | **1,484** | – | – | – | – |
+| 22 | 15,902 | **21,294** | 1,182 | **1,704** | – | – | – | – |
+| 23 | 16,484 | **21,379** | 1,255 | **1,773** | – | – | – | – |
+| 24 | 13,646 | **18,039** | 1,041 | **1,518** | 15.5 / 0.08 | 83% / 0.4% | 0.1% / 0.0% | 203 / 1 |
+| 25 | 1,493 | **2,993** | 286 | **315** | 13.8 / 0.78 | 80% / 3.6% | 0.0% / 0.0% | 2 / 1 |
+| 27 | **21,002** | 5,803 | **1,446** | 522 | 14.68 / 19.53 | 83% / 76% | 0.1% / 0.5% | 234 / 390 |
+| 28 | **33,090** | 16,379 | **1,816** | 1,173 | 16.14 / 20.17 | 83% / 77% | 0.1% / 0.6% | 387 / 998 |
+| 29 | **40,531** | 10,416 | **2,240** | 912 | 16.09 / 15.46 | 83% / 60% | 0.1% / 0.5% | 479 / 285 |
+| 30 | **26,409** | 7,537 | **1,539** | 665 | 15.52 / 19.37 | 82% / 76% | 0.1% / 0.5% | 261 / 247 |
+| 31 | **25,861** | 6,112 | **1,620** | 571 | 15.94 / 6.74 | 83% / 32% | 0.1% / 0.6% | 507 / 269 |
+| 32 | **26,858** | 3,685 | **1,711** | 390 | 16.08 / 4.08 | 82% / 18% | 0.1% / 0.3% | 684 / 281 |
+| 33 | **22,277** | 21,133 | 1,298 | **1,569** | 15.83 / 20.27 | 85% / 77% | 0.1% / 3.8% | 829 / 903 |
+| 34 | **24,910** | 17,029 | **1,607** | 1,308 | 15.99 / 20.44 | 84% / 77% | 0.1% / 0.3% | 893 / 1056 |
+| 35 | **24,414** | 18,255 | **1,442** | 1,238 | 15.96 / 21.15 | 84% / 75% | 0.1% / 0.7% | 1027 / 1287 |
+| 36 | 12,987 | **15,438** | 958 | **1,117** | 15.0 / 19.73 | 83% / 77% | 0.1% / 0.8% | 1062 / 1337 |
+| 37 | **20,509** | 13,003 | **1,371** | 992 | 15.45 / 21.02 | 82% / 76% | 0.1% / 0.3% | 1122 / 1337 |
+
+Over 36 scored rounds Go saved more articles in 24 and Rust in 12, and
+more sites in 19 against 17: 522,658 articles in all against 352,117. Rust
+finds more entities in each article; Go finds authors more often and
+stores fewer duplicate and split names. Rust's fixes for duplicates, split
+names and its database writer (December 18) came after round 37 and are
+not in these results.
+
+Every round's report, the charts and the findings are in
+[docs/competition.md](docs/competition.md).
 
 ## Benchmark
 
