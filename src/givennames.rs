@@ -1,7 +1,8 @@
 //! Given names, for telling a person's name from other capitalized words:
 //! a starter list (`resources/givennames.txt`), and the first words of the
 //! authors this server has seen, learned as it runs from the bylines it
-//! keeps ([`learn`]). "Funko Pops" or "Seagrove Beach" start with no one's
+//! keeps ([`learn`]); plus the US Census lists of first names and of the
+//! most common surnames. "Funko Pops" or "Seagrove Beach" start with no one's
 //! first name; "Lourdes Díaz" does.
 
 use std::collections::HashSet;
@@ -11,14 +12,128 @@ static NAMES: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
 
 fn names() -> &'static RwLock<HashSet<String>> {
     NAMES.get_or_init(|| {
+        let stop = crate::text::StopWords::new("en").ok();
+        let census = CENSUS
+            .keys()
+            .copied()
+            .filter(|w| w.len() >= 2 && !COMMON.contains(w))
+            .filter(|w| !stop.as_ref().is_some_and(|s| s.contains(w)))
+            .map(str::to_string);
         RwLock::new(
             include_str!("../resources/givennames.txt")
                 .lines()
                 .map(fold)
-                .filter(|l| !l.is_empty())
+                .filter(|l| !l.is_empty() && !COMMON.contains(&l.as_str()))
+                .chain(census)
                 .collect(),
         )
     })
+}
+
+/// Census first names that are also everyday words: not a cue for a
+/// person ("Will", "Major", "Hope", "Summer").
+const COMMON: &[&str] = &[
+    "will",
+    "may",
+    "major",
+    "rich",
+    "young",
+    "royal",
+    "long",
+    "golden",
+    "sterling",
+    "hope",
+    "joy",
+    "faith",
+    "chance",
+    "page",
+    "summer",
+    "winter",
+    "autumn",
+    "star",
+    "love",
+    "king",
+    "prince",
+    "duke",
+    "earl",
+    "lord",
+    "judge",
+    "christian",
+    "art",
+    "bill",
+    "guy",
+    "gay",
+    "ray",
+    "dawn",
+    "sunny",
+    "honey",
+    "candy",
+    "ivory",
+    "crystal",
+    "jewel",
+    "liberty",
+    "freedom",
+    "justice",
+    "harmony",
+    "unity",
+    "glory",
+    "angel",
+    "general",
+    "sky",
+    "storm",
+    "rain",
+    "river",
+    "ocean",
+    "marine",
+    "early",
+    "merry",
+    "noble",
+    "ward",
+    "white",
+    "black",
+    "brown",
+    "green",
+    "gray",
+    "grey",
+    "street",
+    "hall",
+    "house",
+    "church",
+    "field",
+    "bank",
+    "park",
+];
+
+/// Census first names with the percent of men and of women who have them.
+static CENSUS: std::sync::LazyLock<std::collections::HashMap<&'static str, (f64, f64)>> =
+    std::sync::LazyLock::new(|| {
+        let mut out: std::collections::HashMap<&'static str, (f64, f64)> = Default::default();
+        let rows = |s: &'static str| {
+            s.lines().filter(|l| !l.starts_with('#')).filter_map(|l| {
+                let (n, p) = l.split_once('\t')?;
+                Some((n, p.parse::<f64>().ok()?))
+            })
+        };
+        for (n, p) in rows(include_str!("../resources/census/male.txt")) {
+            out.entry(n).or_default().0 = p;
+        }
+        for (n, p) in rows(include_str!("../resources/census/female.txt")) {
+            out.entry(n).or_default().1 = p;
+        }
+        out
+    });
+
+/// The likely sex of someone with this first name, by the Census shares:
+/// "M" or "F" when one is at least four times the other.
+pub fn sex(first: &str) -> Option<&'static str> {
+    let (m, f) = *CENSUS.get(fold(first).as_str())?;
+    if m > 0.0 && m >= 4.0 * f {
+        Some("M")
+    } else if f > 0.0 && f >= 4.0 * m {
+        Some("F")
+    } else {
+        None
+    }
 }
 
 /// A word as the list keeps it: lower case, without a trailing dot.
@@ -32,6 +147,22 @@ pub fn is_given(word: &str) -> bool {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .contains(&fold(word))
+}
+
+/// The 15,000 most common surnames (US Census), lower case, less words
+/// that are everyday words.
+static SURNAMES: std::sync::LazyLock<HashSet<&'static str>> = std::sync::LazyLock::new(|| {
+    include_str!("../resources/census/surnames.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split('\t').next())
+        .filter(|w| w.len() >= 2 && !COMMON.contains(w))
+        .collect()
+});
+
+/// Whether `word` is a common surname.
+pub fn is_surname(word: &str) -> bool {
+    SURNAMES.contains(fold(word).as_str())
 }
 
 /// How many given names are known.
@@ -96,6 +227,16 @@ pub fn learn(store: &crate::db::SqliteStore) -> crate::Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn census_names_tell_first_names_surnames_and_sex() {
+        assert!(is_given("Brittany") && is_given("Marcus"));
+        assert!(!is_given("Will") && !is_given("Hope"));
+        assert!(is_surname("Garcia") && !is_surname("White"));
+        assert_eq!(sex("Robert"), Some("M"));
+        assert_eq!(sex("Mary"), Some("F"));
+        assert_eq!(sex("Morgan"), None);
+    }
 
     #[test]
     fn first_names_are_known_and_other_words_are_not() {

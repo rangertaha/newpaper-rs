@@ -1,0 +1,4467 @@
+# Country and territory names in 27 languages, folded, with the English name:
+# from the Unicode CLDR data (Unicode License v3), as golang.org/x/text has it.
+# Ambiguous words (man, chad, jordan, jersey, georgia, turkey) left out.
+abd küçük harici adaları	U.S. Outlying Islands
+abd virjin adaları	U.S. Virgin Islands
+afeganistão	Afghanistan
+afganistan	Afghanistan
+afganistán	Afghanistan
+afganisztán	Afghanistan
+afghanistan	Afghanistan
+afghánistán	Afghanistan
+africa de sud	South Africa
+afrika selatan	South Africa
+afrique du sud	South Africa
+ahvenanmaa	Åland Islands
+ai cập	Egypt
+alankomaat	Netherlands
+albania	Albania
+albanie	Albania
+albanien	Albania
+albanië	Albania
+albánia	Albania
+albánie	Albania
+albânia	Albania
+alemanha	Germany
+alemania	Germany
+algeria	Algeria
+algerien	Algeria
+algeriet	Algeria
+algerije	Algeria
+algieria	Algeria
+algéria	Algeria
+algérie	Algeria
+aljazair	Algeria
+allemagne	Germany
+almanya	Germany
+altre isole americane del pacifico	U.S. Outlying Islands
+alžírsko	Algeria
+american samoa	American Samoa
+americká samoa	American Samoa
+americké panenské ostrovy	U.S. Virgin Islands
+amerika birleşik devletleri	United States
+amerika serikat	United States
+amerikaans-samoa	American Samoa
+amerikaanse maagdeneilanden	U.S. Virgin Islands
+amerikai szamoa	American Samoa
+amerikai virgin-szigetek	U.S. Virgin Islands
+amerikan samoa	American Samoa
+amerikan samoası	American Samoa
+amerikanisch-samoa	American Samoa
+amerikanische jungferninseln	U.S. Virgin Islands
+amerikanische überseeinseln	U.S. Outlying Islands
+amerikansk samoa	American Samoa
+amerikanska jungfruöarna	U.S. Virgin Islands
+amerikanska samoa	American Samoa
+amerikanske oversøiske øer	U.S. Outlying Islands
+andora	Andorra
+andorra	Andorra
+andorre	Andorra
+angola	Angola
+anguila	Anguilla
+anguilla	Anguilla
+antarctica	Antarctica
+antarctique	Antarctica
+antarktida	Antarctica
+antarktika	Antarctica
+antarktis	Antarctica
+antarktisz	Antarctica
+antarktyda	Antarctica
+antartide	Antarctica
+antartika	Antarctica
+antigua & barbuda	Antigua & Barbuda
+antigua a barbuda	Antigua & Barbuda
+antigua dan barbuda	Antigua & Barbuda
+antigua e barbuda	Antigua & Barbuda
+antigua en barbuda	Antigua & Barbuda
+antigua i barbuda	Antigua & Barbuda
+antigua ja barbuda	Antigua & Barbuda
+antigua och barbuda	Antigua & Barbuda
+antigua og barbuda	Antigua & Barbuda
+antigua und barbuda	Antigua & Barbuda
+antigua ve barbuda	Antigua & Barbuda
+antigua và barbuda	Antigua & Barbuda
+antigua y barbuda	Antigua & Barbuda
+antigua és barbuda	Antigua & Barbuda
+antigua și barbuda	Antigua & Barbuda
+antigua-et-barbuda	Antigua & Barbuda
+antártida	Antarctica
+antígua e barbuda	Antigua & Barbuda
+arab saudi	Saudi Arabia
+arabia saudita	Saudi Arabia
+arabia saudită	Saudi Arabia
+arabia saudyjska	Saudi Arabia
+arabia saudí	Saudi Arabia
+arabie saoudite	Saudi Arabia
+arabiemiirikunnat	United Arab Emirates
+argelia	Algeria
+argentiina	Argentina
+argentina	Argentina
+argentine	Argentina
+argentinien	Argentina
+argentinië	Argentina
+argentyna	Argentina
+argentína	Argentina
+argélia	Algeria
+arjantin	Argentina
+armenia	Armenia
+armenien	Armenia
+armenië	Armenia
+arménie	Armenia
+armênia	Armenia
+arnavutluk	Albania
+aruba	Aruba
+arábia saudita	Saudi Arabia
+ascension	Ascension Island
+ascension adası	Ascension Island
+ascension island	Ascension Island
+ascension-saari	Ascension Island
+ascension-sziget	Ascension Island
+ascensionøen	Ascension Island
+aserbaidschan	Azerbaijan
+aserbajdsjan	Azerbaijan
+australia	Australia
+australie	Australia
+australien	Australia
+australië	Australia
+austria	Austria
+austrália	Australia
+austrálie	Australia
+ausztria	Austria
+ausztrália	Australia
+autriche	Austria
+avustralya	Australia
+avusturya	Austria
+az usa lakatlan külbirtokai	U.S. Outlying Islands
+azerbaidjan	Azerbaijan
+azerbaidžan	Azerbaijan
+azerbaigian	Azerbaijan
+azerbaijan	Azerbaijan
+azerbaijão	Azerbaijan
+azerbaiyán	Azerbaijan
+azerbajdzjan	Azerbaijan
+azerbajdzsán	Azerbaijan
+azerbaycan	Azerbaijan
+azerbaïdjan	Azerbaijan
+azerbeidzjan	Azerbaijan
+azerbejdżan	Azerbaijan
+ba lan	Poland
+bahama	Bahamas
+bahama-szigetek	Bahamas
+bahamalar	Bahamas
+bahamas	Bahamas
+bahama’s	Bahamas
+bahamy	Bahamas
+bahrain	Bahrain
+bahrajn	Bahrain
+bahrein	Bahrain
+bahreyn	Bahrain
+bahreïn	Bahrain
+banglades	Bangladesh
+bangladesch	Bangladesh
+bangladesh	Bangladesh
+bangladesz	Bangladesh
+bangladeş	Bangladesh
+bangladés	Bangladesh
+bangladéš	Bangladesh
+barbade	Barbados
+barbados	Barbados
+baréin	Bahrain
+batı sahra	Western Sahara
+belanda	Netherlands
+belanda karibia	Caribbean Netherlands
+belarus	Belarus
+belarusz	Belarus
+belgia	Belgium
+belgie	Belgium
+belgien	Belgium
+belgio	Belgium
+belgique	Belgium
+belgium	Belgium
+belgië	Belgium
+belice	Belize
+belize	Belize
+belçika	Belgium
+benin	Benin
+benín	Benin
+bermuda	Bermuda
+bermudas	Bermuda
+bermudes	Bermuda
+bermudy	Bermuda
+bhoutan	Bhutan
+bhutan	Bhutan
+bhután	Bhutan
+bhútán	Bhutan
+białoruś	Belarus
+bielorrusia	Belarus
+bielorrússia	Belarus
+bielorussia	Belarus
+birleşik arap emirlikleri	United Arab Emirates
+birleşik krallık	United Kingdom
+birleşmiş milletler	United Nations
+bissau-guinea	Guinea-Bissau
+biélorussie	Belarus
+bolivia	Bolivia
+bolivie	Bolivia
+bolivien	Bolivia
+bolivya	Bolivia
+boliwia	Bolivia
+bolívia	Bolivia
+bolívie	Bolivia
+bonaire, sint eustatius und saba	Caribbean Netherlands
+bosna a hercegovina	Bosnia & Herzegovina
+bosna-hersek	Bosnia & Herzegovina
+bosnia & herzegovina	Bosnia & Herzegovina
+bosnia dan herzegovina	Bosnia & Herzegovina
+bosnia ed erzegovina	Bosnia & Herzegovina
+bosnia ja hertsegovina	Bosnia & Herzegovina
+bosnia và herzegovina	Bosnia & Herzegovina
+bosnia y herzegovina	Bosnia & Herzegovina
+bosnia și herțegovina	Bosnia & Herzegovina
+bosnie-herzégovine	Bosnia & Herzegovina
+bosnien och hercegovina	Bosnia & Herzegovina
+bosnien und herzegowina	Bosnia & Herzegovina
+bosnien-hercegovina	Bosnia & Herzegovina
+bosnië en herzegovina	Bosnia & Herzegovina
+bosznia-hercegovina	Bosnia & Herzegovina
+botsuana	Botswana
+botsvana	Botswana
+botswana	Botswana
+bouvet adası	Bouvet Island
+bouvet island	Bouvet Island
+bouvet-sziget	Bouvet Island
+bouveteiland	Bouvet Island
+bouvetinsel	Bouvet Island
+bouvetön	Bouvet Island
+bouvetøen	Bouvet Island
+bouvetův ostrov	Bouvet Island
+bouvet’nsaari	Bouvet Island
+bośnia i hercegowina	Bosnia & Herzegovina
+brasil	Brazil
+brasile	Brazil
+brasilia	Brazil
+brasilien	Brazil
+brazil	Brazil
+brazilia	Brazil
+brazilië	Brazil
+brazylia	Brazil
+brazília	Brazil
+brazílie	Brazil
+brezilya	Brazil
+brit indiai-óceáni terület	British Indian Ocean Territory
+brit virgin-szigetek	British Virgin Islands
+britanya hint okyanusu toprakları	British Indian Ocean Territory
+britanya virjin adaları	British Virgin Islands
+britische jungferninseln	British Virgin Islands
+britisches territorium im indischen ozean	British Indian Ocean Territory
+british indian ocean territory	British Indian Ocean Territory
+british virgin islands	British Virgin Islands
+brits indische oceaanterritorium	British Indian Ocean Territory
+britse maagdeneilanden	British Virgin Islands
+britské indickooceánské území	British Indian Ocean Territory
+britské panenské ostrovy	British Virgin Islands
+brittiläinen intian valtameren alue	British Indian Ocean Territory
+brittiläiset neitsytsaaret	British Virgin Islands
+brittiska jungfruöarna	British Virgin Islands
+brittiska territoriet i indiska oceanen	British Indian Ocean Territory
+brunei	Brunei
+brunei darussalam	Brunei
+brunej	Brunei
+brunéi	Brunei
+brunéi darussalam	Brunei
+brytyjskie terytorium oceanu indyjskiego	British Indian Ocean Territory
+brytyjskie wyspy dziewicze	British Virgin Islands
+brésil	Brazil
+bulgaria	Bulgaria
+bulgarie	Bulgaria
+bulgarien	Bulgaria
+bulgarije	Bulgaria
+bulgaristan	Bulgaria
+bulgária	Bulgaria
+bulharsko	Bulgaria
+burkina faso	Burkina Faso
+burquina faso	Burkina Faso
+burundi	Burundi
+butan	Bhutan
+bután	Bhutan
+butão	Bhutan
+bułgaria	Bulgaria
+bélgica	Belgium
+bénin	Benin
+bósnia e herzegovina	Bosnia & Herzegovina
+bělorusko	Belarus
+bồ đào nha	Portugal
+ca-ri-bê hà lan	Caribbean Netherlands
+cabo verde	Cape Verde
+cad	Chad
+camarões	Cameroon
+cambodge	Cambodia
+cambodgia	Cambodia
+cambodia	Cambodia
+cambodja	Cambodia
+cambogia	Cambodia
+camboja	Cambodia
+camboya	Cambodia
+cameroon	Cameroon
+cameroun	Cameroon
+camerun	Cameroon
+camerún	Cameroon
+campuchia	Cambodia
+canada	Canada
+canadá	Canada
+canarias	Canary Islands
+canarische eilanden	Canary Islands
+canary islands	Canary Islands
+cap-vert	Cape Verde
+cape verde	Cape Verde
+capo verde	Cape Verde
+capul verde	Cape Verde
+caraibi olandesi	Caribbean Netherlands
+caribbean netherlands	Caribbean Netherlands
+caribe neerlandés	Caribbean Netherlands
+caribisch nederland	Caribbean Netherlands
+catar	Qatar
+cayman adaları	Cayman Islands
+cayman islands	Cayman Islands
+caymansaaret	Cayman Islands
+caymanöarna	Cayman Islands
+caymanøerne	Cayman Islands
+cazaquistão	Kazakhstan
+cebelitarık	Gibraltar
+cechia	Czechia
+cehia	Czechia
+ceko	Czechia
+centraal-afrikaanse republiek	Central African Republic
+central african republic	Central African Republic
+centralafrikanska republiken	Central African Republic
+ceuta & melilla	Ceuta & Melilla
+ceuta a melilla	Ceuta & Melilla
+ceuta dan melilla	Ceuta & Melilla
+ceuta e melilha	Ceuta & Melilla
+ceuta e melilla	Ceuta & Melilla
+ceuta en melilla	Ceuta & Melilla
+ceuta et melilla	Ceuta & Melilla
+ceuta i melilla	Ceuta & Melilla
+ceuta ja melilla	Ceuta & Melilla
+ceuta och melilla	Ceuta & Melilla
+ceuta og melilla	Ceuta & Melilla
+ceuta und melilla	Ceuta & Melilla
+ceuta và melilla	Ceuta & Melilla
+ceuta y melilla	Ceuta & Melilla
+ceuta és melilla	Ceuta & Melilla
+ceuta și melilla	Ceuta & Melilla
+cezayir	Algeria
+chade	Chad
+chequia	Czechia
+chile	Chile
+chili	Chile
+china	China
+chine	China
+chiny	China
+chipre	Cyprus
+chorvatsko	Croatia
+chorwacja	Croatia
+christmas adası	Christmas Island
+christmas island	Christmas Island
+christmaseiland	Christmas Island
+chypre	Cyprus
+ciad	Chad
+cibuti	Djibouti
+cidade do vaticano	Vatican City
+cile	Chile
+cina	China
+cipro	Cyprus
+cipru	Cyprus
+ciprus	Cyprus
+città del vaticano	Vatican City
+ciudad del vaticano	Vatican City
+clipperton	Clipperton Island
+clipperton adası	Clipperton Island
+clipperton island	Clipperton Island
+clipperton-insel	Clipperton Island
+clipperton-sziget	Clipperton Island
+clippertoninsaari	Clipperton Island
+clippertonön	Clipperton Island
+clippertonøen	Clipperton Island
+clippertonův ostrov	Clipperton Island
+cocoseilanden	Cocos (Keeling) Islands
+cocosøerne	Cocos (Keeling) Islands
+colombia	Colombia
+colombie	Colombia
+columbia	Colombia
+colômbia	Colombia
+comoras	Comoros
+comore	Comoros
+comore-szigetek	Comoros
+comoren	Comoros
+comorerne	Comoros
+comores	Comoros
+comoros	Comoros
+congo - brazzaville	Congo - Brazzaville
+congo - kinshasa	Congo - Kinshasa
+congo-brazzaville	Congo - Brazzaville
+congo-kinshasa	Congo - Kinshasa
+cook adaları	Cook Islands
+cook islands	Cook Islands
+cook-szigetek	Cook Islands
+cookeilanden	Cook Islands
+cookinsaaret	Cook Islands
+cookinseln	Cook Islands
+cookovy ostrovy	Cook Islands
+cooköarna	Cook Islands
+cookøerne	Cook Islands
+corea del nord	North Korea
+corea del norte	North Korea
+corea del sud	South Korea
+corea del sur	South Korea
+coreea de nord	North Korea
+coreea de sud	South Korea
+coreia do norte	North Korea
+coreia do sul	South Korea
+corée du nord	North Korea
+corée du sud	South Korea
+costa do marfim	Côte d’Ivoire
+costa d’avorio	Côte d’Ivoire
+costa rica	Costa Rica
+croacia	Croatia
+croatia	Croatia
+croatie	Croatia
+croazia	Croatia
+croația	Croatia
+croácia	Croatia
+csehország	Czechia
+csád	Chad
+cuba	Cuba
+curazao	Curaçao
+curaçao	Curaçao
+cypern	Cyprus
+cypr	Cyprus
+cyprus	Cyprus
+czad	Chad
+czarnogóra	Montenegro
+czechia	Czechia
+czechy	Czechia
+các tiểu vương quốc ả rập thống nhất	United Arab Emirates
+các tiểu đảo xa của hoa kỳ	U.S. Outlying Islands
+côte d’ivoire	Côte d’Ivoire
+cộng hòa dominica	Dominican Republic
+cộng hòa trung phi	Central African Republic
+dalekie wyspy mniejsze stanów zjednoczonych	U.S. Outlying Islands
+danemarca	Denmark
+danemark	Denmark
+dania	Denmark
+danimarca	Denmark
+danimarka	Denmark
+danmark	Denmark
+de amerikanske jomfruøer	U.S. Virgin Islands
+de britiske jomfruøer	British Virgin Islands
+de forenede arabiske emirater	United Arab Emirates
+de forenede nationer	United Nations
+de franske besiddelser i det sydlige indiske ocean	French Southern Territories
+de palæstinensiske områder	Palestinian Territories
+de tidligere nederlandske antiller	Caribbean Netherlands
+demokratyczna republika konga	Congo - Kinshasa
+den centralafrikanske republik	Central African Republic
+den dominikanske republik	Dominican Republic
+denemarken	Denmark
+denmark	Denmark
+det britiske territorium i det indiske ocean	British Indian Ocean Territory
+deutschland	Germany
+diego garcia	Diego Garcia
+diego garcía	Diego Garcia
+dinamarca	Denmark
+djibouti	Djibouti
+djibuti	Djibouti
+dominica	Dominica
+dominicaanse republiek	Dominican Republic
+dominican republic	Dominican Republic
+dominik cumhuriyeti	Dominican Republic
+dominika	Dominica
+dominikaaninen tasavalta	Dominican Republic
+dominikai köztársaság	Dominican Republic
+dominikana	Dominican Republic
+dominikanische republik	Dominican Republic
+dominikanska republiken	Dominican Republic
+dominikánská republika	Dominican Republic
+dominique	Dominica
+dschibuti	Djibouti
+duitsland	Germany
+dzsibuti	Djibouti
+dánia	Denmark
+dánsko	Denmark
+dänemark	Denmark
+dél-afrikai köztársaság	South Africa
+dél-korea	South Korea
+dél-szudán	South Sudan
+déli-georgia és déli-sandwich-szigetek	South Georgia & South Sandwich Islands
+dżibuti	Djibouti
+džibutsko	Djibouti
+ecuador	Ecuador
+egipt	Egypt
+egipto	Egypt
+egito	Egypt
+egitto	Egypt
+egyenlítői-guinea	Equatorial Guinea
+egyesült arab emírségek	United Arab Emirates
+egyesült királyság	United Kingdom
+egyesült nemzetek szervezete	United Nations
+egyesült államok	United States
+egyiptom	Egypt
+egypt	Egypt
+egypte	Egypt
+egypten	Egypt
+egypti	Egypt
+ekuador	Ecuador
+ekvador	Ecuador
+ekvator ginesi	Equatorial Guinea
+ekvatorialguinea	Equatorial Guinea
+ekvádor	Ecuador
+ekwador	Ecuador
+el salvador	El Salvador
+elefántcsontpart	Côte d’Ivoire
+elfenbenskusten	Côte d’Ivoire
+elfenbenskysten	Côte d’Ivoire
+elveția	Switzerland
+emirados árabes unidos	United Arab Emirates
+emiratele arabe unite	United Arab Emirates
+emirati arabi uniti	United Arab Emirates
+emiratos árabes unidos	United Arab Emirates
+endonezya	Indonesia
+equador	Ecuador
+equatoriaal-guinea	Equatorial Guinea
+equatorial guinea	Equatorial Guinea
+eritre	Eritrea
+eritrea	Eritrea
+eritreea	Eritrea
+eritreia	Eritrea
+ermenistan	Armenia
+erytrea	Eritrea
+eslovaquia	Slovakia
+eslovenia	Slovenia
+eslováquia	Slovakia
+eslovênia	Slovenia
+espagne	Spain
+espanha	Spain
+espanja	Spain
+españa	Spain
+estados unidos	United States
+estland	Estonia
+estonia	Estonia
+estonie	Estonia
+estonsko	Estonia
+estonya	Estonia
+estônia	Estonia
+etelä-afrikka	South Africa
+etelä-georgia ja eteläiset sandwichsaaret	South Georgia & South Sandwich Islands
+etelä-korea	South Korea
+etelä-sudan	South Sudan
+ethiopia	Ethiopia
+ethiopië	Ethiopia
+etiopia	Ethiopia
+etiopie	Ethiopia
+etiopien	Ethiopia
+etiopía	Ethiopia
+etiyopya	Ethiopia
+etiópia	Ethiopia
+euro bölgesi	Eurozone
+euroalue	Eurozone
+eurozona	Eurozone
+eurozone	Eurozone
+eurozonen	Eurozone
+eurozóna	Eurozone
+eurózóna	Eurozone
+faerské ostrovy	Faroe Islands
+faeröer	Faroe Islands
+falkland adaları	Falkland Islands
+falkland islands	Falkland Islands
+falkland-szigetek	Falkland Islands
+falklandeilanden	Falkland Islands
+falklandinsaaret	Falkland Islands
+falklandinseln	Falkland Islands
+falklandské ostrovy	Falkland Islands
+falklandsöarna	Falkland Islands
+falklandsøerne	Falkland Islands
+falklandy	Falkland Islands
+faroe adaları	Faroe Islands
+faroe islands	Faroe Islands
+fas	Morocco
+feröer-szigetek	Faroe Islands
+fidji	Fiji
+fidschi	Fiji
+fidzsi	Fiji
+fidżi	Fiji
+fidži	Fiji
+figi	Fiji
+fiji	Fiji
+fildişi sahili	Côte d’Ivoire
+filipijnen	Philippines
+filipina	Philippines
+filipinas	Philippines
+filipine	Philippines
+filipinler	Philippines
+filipiny	Philippines
+filippiinit	Philippines
+filippine	Philippines
+filippinerna	Philippines
+filippinerne	Philippines
+filipíny	Philippines
+filistin bölgeleri	Palestinian Territories
+finland	Finland
+finlanda	Finland
+finlande	Finland
+finlandia	Finland
+finlandiya	Finland
+finlândia	Finland
+finnland	Finland
+finnország	Finland
+finsko	Finland
+fiyi	Fiji
+france	France
+francia	France
+francia déli területek	French Southern Territories
+francia guyana	French Guiana
+francia polinézia	French Polynesia
+franciaország	France
+francie	France
+francja	France
+francouzská guyana	French Guiana
+francouzská jižní území	French Southern Territories
+francouzská polynésie	French Polynesia
+francuskie terytoria południowe i antarktyczne	French Southern Territories
+frankreich	France
+frankrig	France
+frankrijk	France
+frankrike	France
+frans-guyana	French Guiana
+frans-polynesië	French Polynesia
+fransa	France
+franse gebieden in de zuidelijke indische oceaan	French Southern Territories
+fransk guyana	French Guiana
+fransk polynesien	French Polynesia
+franska guyana	French Guiana
+franska polynesien	French Polynesia
+franska sydterritorierna	French Southern Territories
+fransız guyanası	French Guiana
+fransız güney toprakları	French Southern Territories
+fransız polinezyası	French Polynesia
+französisch-guayana	French Guiana
+französisch-polynesien	French Polynesia
+französische süd- und antarktisgebiete	French Southern Territories
+frança	France
+franța	France
+french guiana	French Guiana
+french polynesia	French Polynesia
+french southern territories	French Southern Territories
+färsaaret	Faroe Islands
+färöarna	Faroe Islands
+färöer	Faroe Islands
+færøerne	Faroe Islands
+förenade arabemiraten	United Arab Emirates
+förenta nationerna	United Nations
+fülöp-szigetek	Philippines
+gabon	Gabon
+gabun	Gabon
+gabão	Gabon
+gabón	Gabon
+gambia	Gambia
+gambie	Gambia
+gambiya	Gambia
+gana	Ghana
+georgia de sud și insulele sandwich de sud	South Georgia & South Sandwich Islands
+georgia del sud e sandwich australi	South Georgia & South Sandwich Islands
+georgia południowa i sandwich południowy	South Georgia & South Sandwich Islands
+georgia selatan & kep. sandwich selatan	South Georgia & South Sandwich Islands
+georgien	Georgia
+georgië	Georgia
+germania	Germany
+germany	Germany
+geórgia	Georgia
+ghana	Ghana
+ghána	Ghana
+giamaica	Jamaica
+giappone	Japan
+gibilterra	Gibraltar
+gibraltar	Gibraltar
+gibraltár	Gibraltar
+gibuti	Djibouti
+gine	Guinea
+gine-bissau	Guinea-Bissau
+giordania	Jordan
+granada	Grenada
+grecia	Greece
+grecja	Greece
+greece	Greece
+greenland	Greenland
+grekland	Greece
+grenada	Grenada
+grenade	Grenada
+grenlandia	Greenland
+griechenland	Greece
+griekenland	Greece
+grinlandia	Greenland
+groenland	Greenland
+groenlanda	Greenland
+groenlandia	Greenland
+groenlândia	Greenland
+gruzia	Georgia
+gruzie	Georgia
+gruzja	Georgia
+grækenland	Greece
+grèce	Greece
+grécia	Greece
+grónsko	Greenland
+grönland	Greenland
+grönlanti	Greenland
+grønland	Greenland
+grúzia	Georgia
+guadalupa	Guadeloupe
+guadalupe	Guadeloupe
+guadeloupe	Guadeloupe
+guadelupa	Guadeloupe
+guam	Guam
+guatemala	Guatemala
+guayana francesa	French Guiana
+guernesey	Guernsey
+guernsey	Guernsey
+guiana	Guyana
+guiana francesa	French Guiana
+guiana thuộc pháp	French Guiana
+guinea	Guinea
+guinea ecuatorial	Equatorial Guinea
+guinea ekuatorial	Equatorial Guinea
+guinea equatoriale	Equatorial Guinea
+guinea xích đạo	Equatorial Guinea
+guinea-bissau	Guinea-Bissau
+guinea-bisáu	Guinea-Bissau
+guinee	Guinea
+guinee-bissau	Guinea-Bissau
+guineea	Guinea
+guineea ecuatorială	Equatorial Guinea
+guineea-bissau	Guinea-Bissau
+guiné	Guinea
+guiné equatorial	Equatorial Guinea
+guiné-bissau	Guinea-Bissau
+guinée	Guinea
+guinée équatoriale	Equatorial Guinea
+guinée-bissau	Guinea-Bissau
+gujana	Guyana
+gujana francuska	French Guiana
+guyana	Guyana
+guyana francese	French Guiana
+guyana franceză	French Guiana
+guyana prancis	French Guiana
+guyane française	French Guiana
+gwadelupa	Guadeloupe
+gwatemala	Guatemala
+gwinea	Guinea
+gwinea bissau	Guinea-Bissau
+gwinea równikowa	Equatorial Guinea
+gâmbia	Gambia
+géorgie	Georgia
+géorgie du sud et îles sandwich du sud	South Georgia & South Sandwich Islands
+görögország	Greece
+güney afrika	South Africa
+güney georgia ve güney sandwich adaları	South Georgia & South Sandwich Islands
+güney kore	South Korea
+güney sudan	South Sudan
+gürcistan	Georgia
+haiti	Haiti
+haití	Haiti
+haïti	Haiti
+heard & mcdonald islands	Heard & McDonald Islands
+heard adası ve mcdonald adaları	Heard & McDonald Islands
+heard en mcdonaldeilanden	Heard & McDonald Islands
+heard island og mcdonald islands	Heard & McDonald Islands
+heard ja mcdonaldinsaaret	Heard & McDonald Islands
+heard und mcdonaldinseln	Heard & McDonald Islands
+heard-sziget és mcdonald-szigetek	Heard & McDonald Islands
+heardön och mcdonaldöarna	Heard & McDonald Islands
+heardův ostrov a mcdonaldovy ostrovy	Heard & McDonald Islands
+hindistan	India
+hiszpania	Spain
+hoa kỳ	United States
+holanda	Netherlands
+holandia	Netherlands
+holland	Netherlands
+holland karib-térség	Caribbean Netherlands
+hollanda	Netherlands
+hollandia	Netherlands
+honduras	Honduras
+hong kong sar china	Hong Kong SAR China
+hong kong sar tiongkok	Hong Kong SAR China
+hong kong, rae da china	Hong Kong SAR China
+hongarije	Hungary
+hongkong	Hong Kong SAR China
+hongkong kkt	Hong Kong SAR China
+hongkong sar van china	Hong Kong SAR China
+hongkong – kiinan e.h.a.	Hong Kong SAR China
+hongkong – zao číny	Hong Kong SAR China
+hongrie	Hungary
+horvátország	Croatia
+huippuvuoret ja jan mayen	Svalbard & Jan Mayen
+hungaria	Hungary
+hungary	Hungary
+hungria	Hungary
+hungría	Hungary
+hviderusland	Belarus
+hy lạp	Greece
+hà lan	Netherlands
+hàn quốc	South Korea
+hırvatistan	Croatia
+hồng kông, trung quốc	Hong Kong SAR China
+iceland	Iceland
+ierland	Ireland
+ijsland	Iceland
+ilha bouvet	Bouvet Island
+ilha christmas	Christmas Island
+ilha de ascensão	Ascension Island
+ilha de clipperton	Clipperton Island
+ilha de man	Isle of Man
+ilha norfolk	Norfolk Island
+ilhas aland	Åland Islands
+ilhas canárias	Canary Islands
+ilhas cayman	Cayman Islands
+ilhas cook	Cook Islands
+ilhas faroe	Faroe Islands
+ilhas geórgia do sul e sandwich do sul	South Georgia & South Sandwich Islands
+ilhas heard e mcdonald	Heard & McDonald Islands
+ilhas malvinas	Falkland Islands
+ilhas marianas do norte	Northern Mariana Islands
+ilhas marshall	Marshall Islands
+ilhas menores distantes dos eua	U.S. Outlying Islands
+ilhas pitcairn	Pitcairn Islands
+ilhas salomão	Solomon Islands
+ilhas turks e caicos	Turks & Caicos Islands
+ilhas virgens americanas	U.S. Virgin Islands
+ilhas virgens britânicas	British Virgin Islands
+inde	India
+india	India
+indie	India
+indien	India
+indonesia	Indonesia
+indonesien	Indonesia
+indonesië	Indonesia
+indonezia	Indonesia
+indonezja	Indonesia
+indonésia	Indonesia
+indonésie	Indonesia
+indonézia	Indonesia
+inggris raya	United Kingdom
+insula ascension	Ascension Island
+insula bouvet	Bouvet Island
+insula christmas	Christmas Island
+insula clipperton	Clipperton Island
+insula heard și insulele mcdonald	Heard & McDonald Islands
+insula man	Isle of Man
+insula norfolk	Norfolk Island
+insulele canare	Canary Islands
+insulele caraibe olandeze	Caribbean Netherlands
+insulele cayman	Cayman Islands
+insulele cook	Cook Islands
+insulele falkland	Falkland Islands
+insulele feroe	Faroe Islands
+insulele mariane de nord	Northern Mariana Islands
+insulele marshall	Marshall Islands
+insulele pitcairn	Pitcairn Islands
+insulele solomon	Solomon Islands
+insulele turks și caicos	Turks & Caicos Islands
+insulele virgine americane	U.S. Virgin Islands
+insulele virgine britanice	British Virgin Islands
+insulele åland	Åland Islands
+insulele îndepărtate ale s.u.a.	U.S. Outlying Islands
+intia	India
+iordania	Jordan
+irak	Iraq
+iran	Iran
+iraq	Iraq
+iraque	Iraq
+ireland	Ireland
+irland	Ireland
+irlanda	Ireland
+irlande	Ireland
+irlandia	Ireland
+irlanti	Ireland
+irsko	Ireland
+irák	Iraq
+irán	Iran
+irã	Iran
+isla bouvet	Bouvet Island
+isla clipperton	Clipperton Island
+isla de la ascensión	Ascension Island
+isla de man	Isle of Man
+isla de navidad	Christmas Island
+isla norfolk	Norfolk Island
+island	Iceland
+islanda	Iceland
+islande	Iceland
+islandia	Iceland
+islanti	Iceland
+islas caimán	Cayman Islands
+islas cocos	Cocos (Keeling) Islands
+islas cook	Cook Islands
+islas feroe	Faroe Islands
+islas georgia del sur y sandwich del sur	South Georgia & South Sandwich Islands
+islas heard y mcdonald	Heard & McDonald Islands
+islas malvinas	Falkland Islands
+islas marianas del norte	Northern Mariana Islands
+islas marshall	Marshall Islands
+islas menores alejadas de ee. uu.	U.S. Outlying Islands
+islas pitcairn	Pitcairn Islands
+islas salomón	Solomon Islands
+islas turcas y caicos	Turks & Caicos Islands
+islas vírgenes británicas	British Virgin Islands
+islas vírgenes de ee. uu.	U.S. Virgin Islands
+islas åland	Åland Islands
+isle of man	Isle of Man
+islândia	Iceland
+iso-britannia	United Kingdom
+isola ascensione	Ascension Island
+isola bouvet	Bouvet Island
+isola christmas	Christmas Island
+isola di clipperton	Clipperton Island
+isola di man	Isle of Man
+isola norfolk	Norfolk Island
+isole canarie	Canary Islands
+isole cayman	Cayman Islands
+isole cook	Cook Islands
+isole falkland	Falkland Islands
+isole fær øer	Faroe Islands
+isole heard e mcdonald	Heard & McDonald Islands
+isole marianne settentrionali	Northern Mariana Islands
+isole marshall	Marshall Islands
+isole pitcairn	Pitcairn Islands
+isole salomone	Solomon Islands
+isole turks e caicos	Turks & Caicos Islands
+isole vergini americane	U.S. Virgin Islands
+isole vergini britanniche	British Virgin Islands
+isole åland	Åland Islands
+ispanya	Spain
+israel	Israel
+israele	Israel
+israil	Israel
+israël	Israel
+isveç	Sweden
+isviçre	Switzerland
+italia	Italy
+italie	Italy
+italien	Italy
+italië	Italy
+italy	Italy
+italya	Italy
+itália	Italy
+itálie	Italy
+itä-timor	Timor-Leste
+itävalta	Austria
+ivoorkust	Côte d’Ivoire
+izland	Iceland
+izlanda	Iceland
+izrael	Israel
+iêmen	Yemen
+jamaica	Jamaica
+jamaika	Jamaica
+jamajka	Jamaica
+jamaïque	Jamaica
+japan	Japan
+japani	Japan
+japon	Japan
+japonia	Japan
+japonsko	Japan
+japonya	Japan
+japán	Japan
+japão	Japan
+japón	Japan
+jemen	Yemen
+jepang	Japan
+jerman	Germany
+jibuti	Djibouti
+jihoafrická republika	South Africa
+jižní georgie a jižní sandwichovy ostrovy	South Georgia & South Sandwich Islands
+jižní korea	South Korea
+jižní súdán	South Sudan
+jordania	Jordan
+jordanie	Jordan
+jordanien	Jordan
+jordanië	Jordan
+jordánia	Jordan
+jordánsko	Jordan
+jordânia	Jordan
+joulusaari	Christmas Island
+juleøen	Christmas Island
+julön	Christmas Island
+kaaimaneilanden	Cayman Islands
+kaapverdië	Cape Verde
+kaimaninseln	Cayman Islands
+kajmanské ostrovy	Cayman Islands
+kajmany	Cayman Islands
+kajmán-szigetek	Cayman Islands
+kaledonia baru	New Caledonia
+kambodja	Cambodia
+kambodscha	Cambodia
+kambodzsa	Cambodia
+kambodża	Cambodia
+kambodža	Cambodia
+kamboja	Cambodia
+kamboçya	Cambodia
+kameroen	Cameroon
+kamerun	Cameroon
+kanada	Canada
+kanariansaaret	Canary Islands
+kanarieöarna	Canary Islands
+kanarische inseln	Canary Islands
+kanariske øer	Canary Islands
+kanarya adaları	Canary Islands
+kanári-szigetek	Canary Islands
+kanárské ostrovy	Canary Islands
+kap verde	Cape Verde
+kapverdy	Cape Verde
+karadağ	Montenegro
+karayip hollandası	Caribbean Netherlands
+karibian alankomaat	Caribbean Netherlands
+karibiska nederländerna	Caribbean Netherlands
+karibské nizozemsko	Caribbean Netherlands
+karácsony-sziget	Christmas Island
+kasachstan	Kazakhstan
+kasakhstan	Kazakhstan
+katar	Qatar
+kazachstan	Kazakhstan
+kazachstán	Kazakhstan
+kazahstan	Kazakhstan
+kazahsztán	Kazakhstan
+kazajistán	Kazakhstan
+kazakhstan	Kazakhstan
+kazakistan	Kazakhstan
+kazakstan	Kazakhstan
+kelet-timor	Timor-Leste
+kenia	Kenya
+kenya	Kenya
+kepulauan aland	Åland Islands
+kepulauan canary	Canary Islands
+kepulauan cayman	Cayman Islands
+kepulauan cook	Cook Islands
+kepulauan faroe	Faroe Islands
+kepulauan malvinas	Falkland Islands
+kepulauan mariana utara	Northern Mariana Islands
+kepulauan marshall	Marshall Islands
+kepulauan norfolk	Norfolk Island
+kepulauan pitcairn	Pitcairn Islands
+kepulauan solomon	Solomon Islands
+kepulauan svalbard dan jan mayen	Svalbard & Jan Mayen
+kepulauan terluar a.s.	U.S. Outlying Islands
+kepulauan turks dan caicos	Turks & Caicos Islands
+kepulauan virgin a.s.	U.S. Virgin Islands
+kepulauan virgin inggris	British Virgin Islands
+kepulauan wallis dan futuna	Wallis & Futuna
+keski-afrikan tasavalta	Central African Republic
+keňa	Kenya
+khu vực đồng euro	Eurozone
+kiina	China
+kina	China
+kirghizistan	Kyrgyzstan
+kirgisia	Kyrgyzstan
+kirgisistan	Kyrgyzstan
+kirgistan	Kyrgyzstan
+kirgizistan	Kyrgyzstan
+kirgizisztán	Kyrgyzstan
+kirgizië	Kyrgyzstan
+kirguistán	Kyrgyzstan
+kiribati	Kiribati
+kleine afgelegen eilanden van de verenigde staten	U.S. Outlying Islands
+koeweit	Kuwait
+kokosinseln	Cocos (Keeling) Islands
+kokosové ostrovy	Cocos (Keeling) Islands
+kokosöarna	Cocos (Keeling) Islands
+kolombia	Colombia
+kolombiya	Colombia
+kolumbia	Colombia
+kolumbie	Colombia
+kolumbien	Colombia
+komoren	Comoros
+komorerna	Comoros
+komorit	Comoros
+komorlar	Comoros
+komoro	Comoros
+komory	Comoros
+kongo	Congo - Brazzaville
+kongo - brazavil	Congo - Brazzaville
+kongo - brazzaville	Congo - Brazzaville
+kongo - kinshasa	Congo - Kinshasa
+kongo - kinşasa	Congo - Kinshasa
+kongo – brazzaville	Congo - Brazzaville
+kongo – kinshasa	Congo - Kinshasa
+kongo-brazzaville	Congo - Brazzaville
+kongo-kinshasa	Congo - Kinshasa
+kongon demokraattinen tasavalta	Congo - Kinshasa
+kongon tasavalta	Congo - Brazzaville
+kongó - brazzaville	Congo - Brazzaville
+kongó - kinshasa	Congo - Kinshasa
+korea południowa	South Korea
+korea północna	North Korea
+korea selatan	South Korea
+korea utara	North Korea
+kosova	Kosovo
+kosovo	Kosovo
+kosowo	Kosovo
+kosta rika	Costa Rica
+kostarika	Costa Rica
+kostaryka	Costa Rica
+koszovó	Kosovo
+koweït	Kuwait
+kreikka	Greece
+kroasia	Croatia
+kroatia	Croatia
+kroatien	Croatia
+kroatië	Croatia
+kuba	Cuba
+kuuba	Cuba
+kuvait	Kuwait
+kuvajt	Kuwait
+kuveyt	Kuwait
+kuwait	Kuwait
+kuweit	Kuwait
+kuwejt	Kuwait
+kuzey kore	North Korea
+kuzey mariana adaları	Northern Mariana Islands
+kypr	Cyprus
+kypros	Cyprus
+kyrgyzstan	Kyrgyzstan
+kyrgyzstán	Kyrgyzstan
+kârgâzstan	Kyrgyzstan
+kína	China
+közép-afrikai köztársaság	Central African Republic
+küba	Cuba
+kıbrıs	Cyprus
+kırgızistan	Kyrgyzstan
+la réunion	Réunion
+laos	Laos
+laosz	Laos
+latvia	Latvia
+lebanon	Lebanon
+lengyelország	Poland
+lesotho	Lesotho
+lesoto	Lesotho
+letland	Latvia
+letonia	Latvia
+letonya	Latvia
+lettland	Latvia
+lettonia	Latvia
+lettonie	Latvia
+lettország	Latvia
+letônia	Latvia
+li-băng	Lebanon
+liban	Lebanon
+libano	Lebanon
+libanon	Lebanon
+liberia	Liberia
+liberya	Liberia
+libia	Libya
+libië	Libya
+libya	Libya
+libye	Libya
+libyen	Libya
+libéria	Liberia
+libérie	Liberia
+lichtenštejnsko	Liechtenstein
+liechtenstein	Liechtenstein
+liettua	Lithuania
+litauen	Lithuania
+lithuania	Lithuania
+litouwen	Lithuania
+lituania	Lithuania
+lituanie	Lithuania
+lituânia	Lithuania
+litva	Lithuania
+litvanya	Lithuania
+litvánia	Lithuania
+litwa	Lithuania
+liên hiệp quốc	United Nations
+lotyšsko	Latvia
+lucembursko	Luxembourg
+luksemburg	Luxembourg
+lussemburgo	Luxembourg
+luxembourg	Luxembourg
+luxemburg	Luxembourg
+luxemburgo	Luxembourg
+lào	Laos
+lãnh thổ palestine	Palestinian Territories
+lãnh thổ phía nam thuộc pháp	French Southern Territories
+lãnh thổ ấn độ dương thuộc anh	British Indian Ocean Territory
+länsi-sahara	Western Sahara
+líbano	Lebanon
+líbia	Libya
+lübnan	Lebanon
+lüksemburg	Luxembourg
+ma-rốc	Morocco
+macao	Macau SAR China
+macao – kiinan e.h.a.	Macau SAR China
+macao – zao číny	Macau SAR China
+macao, trung quốc	Macau SAR China
+macaristan	Hungary
+macau sar china	Macau SAR China
+macau sar van china	Macau SAR China
+macau, rae da china	Macau SAR China
+macedonia	Macedonia
+macedonië	Macedonia
+macedónia	Macedonia
+macedônia	Macedonia
+macédoine	Macedonia
+madagascar	Madagascar
+madagaskar	Madagascar
+madagaszkár	Madagascar
+magyarország	Hungary
+majotta	Mayotte
+makau sar tiongkok	Macau SAR China
+makaó kkt	Macau SAR China
+makedonia	Macedonia
+makedonie	Macedonia
+makedonien	Macedonia
+makedonya	Macedonia
+maladewa	Maldives
+malaisie	Malaysia
+malajsie	Malaysia
+malajzia	Malaysia
+malasia	Malaysia
+malaui	Malawi
+malavi	Malawi
+malawi	Malawi
+malaysia	Malaysia
+maldivas	Maldives
+maldive	Maldives
+maldiven	Maldives
+maldiverna	Maldives
+maldiverne	Maldives
+maldives	Maldives
+maldivler	Maldives
+maldív-szigetek	Maldives
+malediivit	Maldives
+malediven	Maldives
+maledivy	Maldives
+malediwy	Maldives
+maleisië	Malaysia
+malesia	Malaysia
+malezja	Malaysia
+malezya	Malaysia
+mali	Mali
+malta	Malta
+malte	Malta
+malásia	Malaysia
+man adası	Isle of Man
+man-sziget	Isle of Man
+mansaari	Isle of Man
+mariany północne	Northern Mariana Islands
+maroc	Morocco
+marocco	Morocco
+marocko	Morocco
+marokko	Morocco
+marokkó	Morocco
+maroko	Morocco
+marrocos	Morocco
+marruecos	Morocco
+marshall adaları	Marshall Islands
+marshall islands	Marshall Islands
+marshall-szigetek	Marshall Islands
+marshalleilanden	Marshall Islands
+marshallinsaaret	Marshall Islands
+marshallinseln	Marshall Islands
+marshallovy ostrovy	Marshall Islands
+marshallöarna	Marshall Islands
+marshalløerne	Marshall Islands
+martinica	Martinique
+martinik	Martinique
+martinique	Martinique
+martynika	Martinique
+mauretania	Mauritania
+mauretanien	Mauritania
+maurice	Mauritius
+mauricio	Mauritius
+mauricius	Mauritius
+mauritania	Mauritania
+mauritanie	Mauritania
+mauritanië	Mauritania
+mauritius	Mauritius
+mauritánia	Mauritania
+mauritánie	Mauritania
+mauritânia	Mauritania
+maurício	Mauritius
+mayotte	Mayotte
+mazedonien	Macedonia
+maďarsko	Hungary
+meksika	Mexico
+meksiko	Mexico
+meksyk	Mexico
+menší odlehlé ostrovy usa	U.S. Outlying Islands
+mesir	Egypt
+messico	Mexico
+mexic	Mexico
+mexico	Mexico
+mexiko	Mexico
+mexikó	Mexico
+mexique	Mexico
+micronesia	Micronesia
+micronezia	Micronesia
+micronésia	Micronesia
+mikronesia	Micronesia
+mikronesian liittovaltio	Micronesia
+mikronesien	Micronesia
+mikronezja	Micronesia
+mikronezya	Micronesia
+mikronésie	Micronesia
+mikronézia	Micronesia
+moldavia	Moldova
+moldavie	Moldova
+moldavien	Moldova
+moldavië	Moldova
+moldavsko	Moldova
+moldova	Moldova
+moldávia	Moldova
+monaco	Monaco
+monako	Monaco
+mongolei	Mongolia
+mongolia	Mongolia
+mongolie	Mongolia
+mongoliet	Mongolia
+mongolië	Mongolia
+mongolsko	Mongolia
+mongólia	Mongolia
+montenegro	Montenegro
+montenegró	Montenegro
+montserrat	Montserrat
+monténégro	Montenegro
+moritanya	Mauritania
+morocco	Morocco
+mosambik	Mozambique
+mozambic	Mozambique
+mozambico	Mozambique
+mozambik	Mozambique
+mozambique	Mozambique
+moçambique	Mozambique
+moğolistan	Mongolia
+mołdawia	Moldova
+muntenegru	Montenegro
+myanmar	Myanmar (Burma)
+málta	Malta
+méxico	Mexico
+mónaco	Monaco
+mônaco	Monaco
+mông cổ	Mongolia
+mısır	Egypt
+na uy	Norway
+naciones unidas	United Nations
+nam cực	Antarctica
+nam georgia & quần đảo nam sandwich	South Georgia & South Sandwich Islands
+nam phi	South Africa
+nam sudan	South Sudan
+namibia	Namibia
+namibie	Namibia
+namibië	Namibia
+namibya	Namibia
+namíbia	Namibia
+nations unies	United Nations
+nauru	Nauru
+nazioni unite	United Nations
+nações unidas	United Nations
+națiunile unite	United Nations
+nederland	Netherlands
+nederländerna	Netherlands
+nepal	Nepal
+nepál	Nepal
+netherlands	Netherlands
+neukaledonien	New Caledonia
+neuseeland	New Zealand
+new caledonia	New Caledonia
+new zealand	New Zealand
+nga	Russia
+nhật bản	Japan
+nicaragua	Nicaragua
+nicarágua	Nicaragua
+niderlandy karaibskie	Caribbean Netherlands
+niederlande	Netherlands
+niemcy	Germany
+nieuw-caledonië	New Caledonia
+nieuw-zeeland	New Zealand
+niger	Niger
+nigeria	Nigeria
+nigéria	Nigeria
+nigérie	Nigeria
+nijer	Niger
+nijerya	Nigeria
+nikaragua	Nicaragua
+niue	Niue
+nizozemsko	Netherlands
+noord-korea	North Korea
+noordelijke marianen	Northern Mariana Islands
+noorwegen	Norway
+nordkorea	North Korea
+nordmarianerna	Northern Mariana Islands
+nordmarianerne	Northern Mariana Islands
+norfolk	Norfolk Island
+norfolk adası	Norfolk Island
+norfolk island	Norfolk Island
+norfolk-sziget	Norfolk Island
+norfolkinsaari	Norfolk Island
+norfolkinsel	Norfolk Island
+norfolkön	Norfolk Island
+norge	Norway
+norja	Norway
+norsko	Norway
+norsunluurannikko	Côte d’Ivoire
+north korea	North Korea
+northern mariana islands	Northern Mariana Islands
+noruega	Norway
+norvegia	Norway
+norveç	Norway
+norvège	Norway
+norvégia	Norway
+norway	Norway
+norwegen	Norway
+norwegia	Norway
+noua caledonie	New Caledonia
+noua zeelandă	New Zealand
+nouvelle-calédonie	New Caledonia
+nouvelle-zélande	New Zealand
+nova caledônia	New Caledonia
+nova zelândia	New Zealand
+nová kaledonie	New Caledonia
+nový zéland	New Zealand
+nowa kaledonia	New Caledonia
+nowa zelandia	New Zealand
+nueva caledonia	New Caledonia
+nueva zelanda	New Zealand
+nuova caledonia	New Caledonia
+nuova zelanda	New Zealand
+ny kaledonien	New Caledonia
+nya kaledonien	New Caledonia
+nya zeeland	New Zealand
+nyugat-szahara	Western Sahara
+németország	Germany
+népal	Nepal
+níger	Niger
+nördliche marianen	Northern Mariana Islands
+německo	Germany
+oeganda	Uganda
+oekraïne	Ukraine
+oezbekistan	Uzbekistan
+olaszország	Italy
+oman	Oman
+omán	Oman
+omã	Oman
+oost-timor	Timor-Leste
+oostenrijk	Austria
+organizace spojených národů	United Nations
+organizacja narodów zjednoczonych	United Nations
+oroszország	Russia
+orta afrika cumhuriyeti	Central African Republic
+ostrov man	Isle of Man
+ouganda	Uganda
+ouzbékistan	Uzbekistan
+paesi bassi	Netherlands
+pakistan	Pakistan
+pakistán	Pakistan
+pakisztán	Pakistan
+palaos	Palau
+palau	Palau
+palestiinalaisalueet	Palestinian Territories
+palestijnse gebieden	Palestinian Territories
+palestinian territories	Palestinian Territories
+palestinska territorierna	Palestinian Territories
+palestinská území	Palestinian Territories
+palesztin terület	Palestinian Territories
+palästinensische autonomiegebiete	Palestinian Territories
+panama	Panama
+panamá	Panama
+pantai gading	Côte d’Ivoire
+papoea-nieuw-guinea	Papua New Guinea
+papouasie-nouvelle-guinée	Papua New Guinea
+papua new guinea	Papua New Guinea
+papua nugini	Papua New Guinea
+papua nuova guinea	Papua New Guinea
+papua ny guinea	Papua New Guinea
+papua nya guinea	Papua New Guinea
+papua yeni gine	Papua New Guinea
+papua-neuguinea	Papua New Guinea
+papua-noua guinee	Papua New Guinea
+papua-nova guiné	Papua New Guinea
+papua-nová guinea	Papua New Guinea
+papua-nowa gwinea	Papua New Guinea
+papua-uusi-guinea	Papua New Guinea
+papúa nueva guinea	Papua New Guinea
+paquistão	Pakistan
+paraguai	Paraguay
+paraguay	Paraguay
+paragwaj	Paraguay
+pays-bas	Netherlands
+pays-bas caribéens	Caribbean Netherlands
+países baixos caribenhos	Caribbean Netherlands
+países bajos	Netherlands
+perserikatan bangsa-bangsa	United Nations
+peru	Peru
+perù	Peru
+perú	Peru
+philippinen	Philippines
+philippines	Philippines
+pháp	France
+phần lan	Finland
+pitcairn	Pitcairn Islands
+pitcairn adaları	Pitcairn Islands
+pitcairn islands	Pitcairn Islands
+pitcairn-szigetek	Pitcairn Islands
+pitcairneilanden	Pitcairn Islands
+pitcairninseln	Pitcairn Islands
+pitcairnovy ostrovy	Pitcairn Islands
+pitcairnöarna	Pitcairn Islands
+pobřeží slonoviny	Côte d’Ivoire
+pohjois-korea	North Korea
+pohjois-mariaanit	Northern Mariana Islands
+poland	Poland
+polandia	Poland
+polen	Poland
+polinesia francesa	French Polynesia
+polinesia francese	French Polynesia
+polinesia prancis	French Polynesia
+polinezia franceză	French Polynesia
+polinezja francuska	French Polynesia
+polinésia francesa	French Polynesia
+pologne	Poland
+polonia	Poland
+polonya	Poland
+polska	Poland
+polsko	Poland
+polynesia thuộc pháp	French Polynesia
+polynésie française	French Polynesia
+polônia	Poland
+portekiz	Portugal
+porto rico	Puerto Rico
+porto riko	Puerto Rico
+portogallo	Portugal
+portorico	Puerto Rico
+portoriko	Puerto Rico
+portoryko	Puerto Rico
+portugal	Portugal
+portugali	Portugal
+portugalia	Portugal
+portugalsko	Portugal
+portugália	Portugal
+prancis	France
+puerto rico	Puerto Rico
+puerto riko	Puerto Rico
+pulau ascension	Ascension Island
+pulau bouvet	Bouvet Island
+pulau christmas	Christmas Island
+pulau clipperton	Clipperton Island
+pulau heard dan kepulauan mcdonald	Heard & McDonald Islands
+pulau man	Isle of Man
+puola	Poland
+pákistán	Pakistan
+pápua új-guinea	Papua New Guinea
+päiväntasaajan guinea	Equatorial Guinea
+pérou	Peru
+qatar	Qatar
+quirguistão	Kyrgyzstan
+quiribati	Kiribati
+quênia	Kenya
+quần đảo bắc mariana	Northern Mariana Islands
+quần đảo canary	Canary Islands
+quần đảo cayman	Cayman Islands
+quần đảo cook	Cook Islands
+quần đảo falkland	Falkland Islands
+quần đảo faroe	Faroe Islands
+quần đảo heard và mcdonald	Heard & McDonald Islands
+quần đảo marshall	Marshall Islands
+quần đảo pitcairn	Pitcairn Islands
+quần đảo solomon	Solomon Islands
+quần đảo turks và caicos	Turks & Caicos Islands
+quần đảo virgin thuộc anh	British Virgin Islands
+quần đảo virgin thuộc mỹ	U.S. Virgin Islands
+quần đảo åland	Åland Islands
+r.a.s. chinoise de hong kong	Hong Kong SAR China
+r.a.s. chinoise de macao	Macau SAR China
+r.a.s. hong kong a chinei	Hong Kong SAR China
+r.a.s. macao a chinei	Macau SAR China
+rakousko	Austria
+ranska	France
+ranskan eteläiset alueet	French Southern Territories
+ranskan guayana	French Guiana
+ranskan polynesia	French Polynesia
+ras di hong kong	Hong Kong SAR China
+ras di macao	Macau SAR China
+regatul unit	United Kingdom
+regno unito	United Kingdom
+reino unido	United Kingdom
+repubblica centrafricana	Central African Republic
+repubblica di macedonia	Macedonia
+repubblica dominicana	Dominican Republic
+republica centrafricană	Central African Republic
+republica dominicană	Dominican Republic
+republica macedonia	Macedonia
+republica moldova	Moldova
+republik afrika tengah	Central African Republic
+republik dominika	Dominican Republic
+republik moldau	Moldova
+republika południowej afryki	South Africa
+republika zielonego przylądka	Cape Verde
+republika środkowoafrykańska	Central African Republic
+república centro-africana	Central African Republic
+república centroafricana	Central African Republic
+república del congo	Congo - Brazzaville
+república democrática del congo	Congo - Kinshasa
+república dominicana	Dominican Republic
+reunion	Réunion
+reunião	Réunion
+reunión	Réunion
+riunione	Réunion
+roemenië	Romania
+romania	Romania
+romanya	Romania
+románia	Romania
+românia	Romania
+romênia	Romania
+rosja	Russia
+roumanie	Romania
+rovníková guinea	Equatorial Guinea
+royaume-uni	United Kingdom
+ruanda	Rwanda
+rumania	Romania
+rumanía	Romania
+rumunia	Romania
+rumunsko	Romania
+rumänien	Romania
+rumænien	Romania
+ruotsi	Sweden
+rusia	Russia
+rusko	Russia
+rusland	Russia
+russia	Russia
+russie	Russia
+russland	Russia
+rusya	Russia
+rwanda	Rwanda
+ryssland	Russia
+république centrafricaine	Central African Republic
+république dominicaine	Dominican Republic
+réunion	Réunion
+rússia	Russia
+s:t barthélemy	St. Barthélemy
+s:t helena	St. Helena
+s:t kitts och nevis	St. Kitts & Nevis
+s:t lucia	St. Lucia
+s:t pierre och miquelon	St. Pierre & Miquelon
+s:t vincent och grenadinerna	St. Vincent & Grenadines
+saara ocidental	Western Sahara
+sahara barat	Western Sahara
+sahara occidental	Western Sahara
+sahara occidentale	Western Sahara
+sahara occidentală	Western Sahara
+sahara zachodnia	Western Sahara
+saint barthelemy	St. Barthélemy
+saint barthélemy	St. Barthélemy
+saint helena	St. Helena
+saint kitts dan nevis	St. Kitts & Nevis
+saint kitts e nevis	St. Kitts & Nevis
+saint kitts en nevis	St. Kitts & Nevis
+saint kitts i nevis	St. Kitts & Nevis
+saint kitts ja nevis	St. Kitts & Nevis
+saint kitts og nevis	St. Kitts & Nevis
+saint kitts ve nevis	St. Kitts & Nevis
+saint kitts és nevis	St. Kitts & Nevis
+saint kitts și nevis	St. Kitts & Nevis
+saint lucia	St. Lucia
+saint martin	St. Martin
+saint pierre dan miquelon	St. Pierre & Miquelon
+saint pierre og miquelon	St. Pierre & Miquelon
+saint pierre ve miquelon	St. Pierre & Miquelon
+saint pierre và miquelon	St. Pierre & Miquelon
+saint vincent dan grenadines	St. Vincent & Grenadines
+saint vincent e grenadine	St. Vincent & Grenadines
+saint vincent en de grenadines	St. Vincent & Grenadines
+saint vincent i grenadyny	St. Vincent & Grenadines
+saint vincent ja grenadiinit	St. Vincent & Grenadines
+saint vincent og grenadinerne	St. Vincent & Grenadines
+saint vincent ve grenadinler	St. Vincent & Grenadines
+saint vincent és a grenadine-szigetek	St. Vincent & Grenadines
+saint vincent și grenadinele	St. Vincent & Grenadines
+saint-barthélemy	St. Barthélemy
+saint-christophe-et-niévès	St. Kitts & Nevis
+saint-marin	San Marino
+saint-martin	St. Martin
+saint-pierre a miquelon	St. Pierre & Miquelon
+saint-pierre e miquelon	St. Pierre & Miquelon
+saint-pierre en miquelon	St. Pierre & Miquelon
+saint-pierre i miquelon	St. Pierre & Miquelon
+saint-pierre ja miquelon	St. Pierre & Miquelon
+saint-pierre és miquelon	St. Pierre & Miquelon
+saint-pierre și miquelon	St. Pierre & Miquelon
+saint-pierre-et-miquelon	St. Pierre & Miquelon
+saint-vincent-et-les-grenadines	St. Vincent & Grenadines
+sainte-hélène	St. Helena
+sainte-lucie	St. Lucia
+saksa	Germany
+salamon-szigetek	Solomon Islands
+salomonen	Solomon Islands
+salomonsaaret	Solomon Islands
+salomonseilanden	Solomon Islands
+salomonöarna	Solomon Islands
+salomonøerne	Solomon Islands
+salvador	El Salvador
+salwador	El Salvador
+sambia	Zambia
+samoa	Samoa
+samoa americana	American Samoa
+samoa americane	American Samoa
+samoa americană	American Samoa
+samoa amerika	American Samoa
+samoa amerykańskie	American Samoa
+samoa américaines	American Samoa
+san bartolomé	St. Barthélemy
+san cristóbal y nieves	St. Kitts & Nevis
+san marino	San Marino
+san martín	St. Martin
+san pedro y miquelón	St. Pierre & Miquelon
+san vicente y las granadinas	St. Vincent & Grenadines
+santa elena	St. Helena
+santa helena	St. Helena
+santa lucía	St. Lucia
+santa lúcia	St. Lucia
+santo tomé y príncipe	São Tomé & Príncipe
+sant’elena	St. Helena
+sao tome dan principe	São Tomé & Príncipe
+sao tome și principe	São Tomé & Príncipe
+sao tomé en principe	São Tomé & Príncipe
+sao tomé-et-principe	São Tomé & Príncipe
+saoedi-arabië	Saudi Arabia
+sar hongkong	Hong Kong SAR China
+sar macao	Macau SAR China
+saudi arabia	Saudi Arabia
+saudi-arabia	Saudi Arabia
+saudi-arabien	Saudi Arabia
+saudiarabien	Saudi Arabia
+saúdská arábie	Saudi Arabia
+schweden	Sweden
+schweiz	Switzerland
+seicheles	Seychelles
+selandia baru	New Zealand
+senegal	Senegal
+septe ve melilla	Ceuta & Melilla
+serbia	Serbia
+serbie	Serbia
+serbien	Serbia
+serra leoa	Sierra Leone
+servië	Serbia
+seszele	Seychelles
+severní korea	North Korea
+severní mariany	Northern Mariana Islands
+seychelle-szigetek	Seychelles
+seychellen	Seychelles
+seychellerna	Seychelles
+seychellerne	Seychelles
+seychelles	Seychelles
+seychellit	Seychelles
+seychely	Seychelles
+seyşeller	Seychelles
+sfânta elena	St. Helena
+sfânta lucia	St. Lucia
+sfântul martin	St. Martin
+sierra leona	Sierra Leone
+sierra leone	Sierra Leone
+simbabwe	Zimbabwe
+singapore	Singapore
+singapour	Singapore
+singapur	Singapore
+singapura	Singapore
+sint maarten	Sint Maarten
+sint-helena	St. Helena
+sint-maarten	Sint Maarten
+siprus	Cyprus
+siria	Syria
+slovacchia	Slovakia
+slovacia	Slovakia
+slovakia	Slovakia
+slovakien	Slovakia
+slovakiet	Slovakia
+slovakya	Slovakia
+slovaquie	Slovakia
+slovenia	Slovenia
+slovenien	Slovenia
+slovenië	Slovenia
+slovensko	Slovakia
+slovenya	Slovenia
+slovinsko	Slovenia
+slovénie	Slovenia
+slowakei	Slovakia
+slowakije	Slovakia
+slowenien	Slovenia
+soedan	Sudan
+solomon adaları	Solomon Islands
+solomon islands	Solomon Islands
+somali	Somalia
+somalia	Somalia
+somalie	Somalia
+somalië	Somalia
+somália	Somalia
+somálsko	Somalia
+sonderverwaltungsregion hongkong	Hong Kong SAR China
+sonderverwaltungsregion macau	Macau SAR China
+soudan	Sudan
+soudan du sud	South Sudan
+south africa	South Africa
+south georgia & south sandwich islands	South Georgia & South Sandwich Islands
+south georgia og de sydlige sandwichøer	South Georgia & South Sandwich Islands
+south korea	South Korea
+south sudan	South Sudan
+spagna	Spain
+spain	Spain
+spania	Spain
+spanien	Spain
+spanje	Spain
+spanyol	Spain
+spanyolország	Spain
+spitsbergen en jan mayen	Svalbard & Jan Mayen
+spitzbergen und jan mayen	Svalbard & Jan Mayen
+spojené arabské emiráty	United Arab Emirates
+spojené království	United Kingdom
+spojené státy	United States
+srbsko	Serbia
+sri lanka	Sri Lanka
+srí lanka	Sri Lanka
+st. barthélemy	St. Barthélemy
+st. helena	St. Helena
+st. kitts & nevis	St. Kitts & Nevis
+st. kitts und nevis	St. Kitts & Nevis
+st. kitts và nevis	St. Kitts & Nevis
+st. lucia	St. Lucia
+st. martin	St. Martin
+st. pierre & miquelon	St. Pierre & Miquelon
+st. pierre und miquelon	St. Pierre & Miquelon
+st. vincent & grenadines	St. Vincent & Grenadines
+st. vincent und die grenadinen	St. Vincent & Grenadines
+st. vincent và grenadines	St. Vincent & Grenadines
+stany zjednoczone	United States
+statele unite ale americii	United States
+stati uniti	United States
+statul cetății vaticanului	Vatican City
+storbritannien	United Kingdom
+strefa euro	Eurozone
+středoafrická republika	Central African Republic
+suazi	Swaziland
+suazilandia	Swaziland
+suazilândia	Swaziland
+sud sudan	South Sudan
+sudafrica	South Africa
+sudan	Sudan
+sudan południowy	South Sudan
+sudan selatan	South Sudan
+sudanul de sud	South Sudan
+sudáfrica	South Africa
+sudán	Sudan
+sudán del sur	South Sudan
+sudão	Sudan
+sudão do sul	South Sudan
+suecia	Sweden
+suedia	Sweden
+suisse	Switzerland
+suiza	Switzerland
+suomi	Finland
+suriah	Syria
+surinam	Suriname
+suriname	Suriname
+suriye	Syria
+suudi arabistan	Saudi Arabia
+suède	Sweden
+suécia	Sweden
+suíça	Switzerland
+svalbard & jan mayen	Svalbard & Jan Mayen
+svalbard e jan mayen	Svalbard & Jan Mayen
+svalbard et jan mayen	Svalbard & Jan Mayen
+svalbard i jan mayen	Svalbard & Jan Mayen
+svalbard och jan mayen	Svalbard & Jan Mayen
+svalbard og jan mayen	Svalbard & Jan Mayen
+svalbard ve jan mayen	Svalbard & Jan Mayen
+svalbard và jan mayen	Svalbard & Jan Mayen
+svalbard y jan mayen	Svalbard & Jan Mayen
+svalbard és jan mayen	Svalbard & Jan Mayen
+svalbard și jan mayen	Svalbard & Jan Mayen
+svatá helena	St. Helena
+svatá lucie	St. Lucia
+svatý bartoloměj	St. Barthélemy
+svatý kryštof a nevis	St. Kitts & Nevis
+svatý tomáš a princův ostrov	São Tomé & Príncipe
+svatý vincenc a grenadiny	St. Vincent & Grenadines
+svazijsko	Swaziland
+svaziland	Swaziland
+sveitsi	Switzerland
+sverige	Sweden
+svezia	Sweden
+svizzera	Switzerland
+svájc	Switzerland
+svédország	Sweden
+swasiland	Swaziland
+swaziland	Swaziland
+swazimaa	Swaziland
+sweden	Sweden
+swedia	Sweden
+swiss	Switzerland
+switzerland	Switzerland
+sydafrika	South Africa
+sydgeorgien och sydsandwichöarna	South Georgia & South Sandwich Islands
+sydkorea	South Korea
+sydsudan	South Sudan
+syria	Syria
+syrie	Syria
+syrien	Syria
+syrië	Syria
+syyria	Syria
+szamoa	Samoa
+szaúd-arábia	Saudi Arabia
+szenegál	Senegal
+szent ilona	St. Helena
+szerbia	Serbia
+szingapúr	Singapore
+szlovákia	Slovakia
+szlovénia	Slovenia
+szomália	Somalia
+szudán	Sudan
+szváziföld	Swaziland
+szwajcaria	Switzerland
+szwecja	Sweden
+szíria	Syria
+sáhara occidental	Western Sahara
+são bartolomeu	St. Barthélemy
+são cristóvão e névis	St. Kitts & Nevis
+são martinho	St. Martin
+são pedro e miquelão	St. Pierre & Miquelon
+são tomé & príncipe	São Tomé & Príncipe
+são tomé e príncipe	São Tomé & Príncipe
+são tomé ja príncipe	São Tomé & Príncipe
+são tomé och príncipe	São Tomé & Príncipe
+são tomé og príncipe	São Tomé & Príncipe
+são tomé und príncipe	São Tomé & Príncipe
+são tomé ve príncipe	São Tomé & Príncipe
+são tomé và príncipe	São Tomé & Príncipe
+são tomé és príncipe	São Tomé & Príncipe
+são vicente e granadinas	St. Vincent & Grenadines
+séc	Czechia
+sénégal	Senegal
+sérvia	Serbia
+síp	Cyprus
+síria	Syria
+súdán	Sudan
+südafrika	South Africa
+südgeorgien und die südlichen sandwichinseln	South Georgia & South Sandwich Islands
+südkorea	South Korea
+südsudan	South Sudan
+sýrie	Syria
+sırbistan	Serbia
+słowacja	Slovakia
+słowenia	Slovenia
+tacikistan	Tajikistan
+tadjikistan	Tajikistan
+tadjiquistão	Tajikistan
+tadschikistan	Tajikistan
+tadsjikistan	Tajikistan
+tadzjikistan	Tajikistan
+tadżykistan	Tajikistan
+tadžikistan	Tajikistan
+tagikistan	Tajikistan
+tailandia	Thailand
+tailândia	Thailand
+taiwan	Taiwan
+taiwán	Taiwan
+tajikistan	Tajikistan
+tajlandia	Thailand
+tajvan	Taiwan
+tajwan	Taiwan
+tanjung verde	Cape Verde
+tansania	Tanzania
+tanska	Denmark
+tanzania	Tanzania
+tanzanie	Tanzania
+tanzanya	Tanzania
+tanzánia	Tanzania
+tanzânia	Tanzania
+tayikistán	Tajikistan
+tayland	Thailand
+tayvan	Taiwan
+taïwan	Taiwan
+tchad	Chad
+tchaj-wan	Taiwan
+tchéquia	Czechia
+tchéquie	Czechia
+teritoriile australe și antarctice franceze	French Southern Territories
+teritoriile palestiniene	Palestinian Territories
+teritoriul britanic din oceanul indian	British Indian Ocean Territory
+terre australi francesi	French Southern Territories
+terres australes françaises	French Southern Territories
+territoire britannique de l’océan indien	British Indian Ocean Territory
+territoires palestiniens	Palestinian Territories
+territori palestinesi	Palestinian Territories
+territorio britannico dell’oceano indiano	British Indian Ocean Territory
+territorio británico del océano índico	British Indian Ocean Territory
+territorios australes franceses	French Southern Territories
+territorios palestinos	Palestinian Territories
+território britânico do oceano índico	British Indian Ocean Territory
+territórios franceses do sul	French Southern Territories
+territórios palestinos	Palestinian Territories
+terytoria palestyńskie	Palestinian Territories
+thaiföld	Thailand
+thailand	Thailand
+thailanda	Thailand
+thailandia	Thailand
+thaimaa	Thailand
+thajsko	Thailand
+thaïlande	Thailand
+thành vatican	Vatican City
+thái lan	Thailand
+thổ nhĩ kỳ	Turkey
+thụy sĩ	Switzerland
+thụy điển	Sweden
+timor est	Timor-Leste
+timor leste	Timor-Leste
+timor oriental	Timor-Leste
+timor wschodni	Timor-Leste
+timor-leste	Timor-Leste
+timorul de est	Timor-Leste
+tiongkok	China
+tjeckien	Czechia
+tjekkiet	Czechia
+togo	Togo
+tokelau	Tokelau
+tokélaou	Tokelau
+tonga	Tonga
+trinidad & tobago	Trinidad & Tobago
+trinidad a tobago	Trinidad & Tobago
+trinidad dan tobago	Trinidad & Tobago
+trinidad e tobago	Trinidad & Tobago
+trinidad en tobago	Trinidad & Tobago
+trinidad ja tobago	Trinidad & Tobago
+trinidad och tobago	Trinidad & Tobago
+trinidad og tobago	Trinidad & Tobago
+trinidad und tobago	Trinidad & Tobago
+trinidad ve tobago	Trinidad & Tobago
+trinidad và tobago	Trinidad & Tobago
+trinidad y tobago	Trinidad & Tobago
+trinidad és tobago	Trinidad & Tobago
+trinidad și tobago	Trinidad & Tobago
+trinité-et-tobago	Trinidad & Tobago
+tristan da cunha	Tristan da Cunha
+tristán de acuña	Tristan da Cunha
+tristão da cunha	Tristan da Cunha
+triều tiên	North Korea
+trung quốc	China
+trynidad i tobago	Trinidad & Tobago
+tschad	Chad
+tschechien	Czechia
+tsjaad	Chad
+tsjechië	Czechia
+tunesien	Tunisia
+tunesië	Tunisia
+tunezja	Tunisia
+tunisia	Tunisia
+tunisie	Tunisia
+tunisien	Tunisia
+tunisko	Tunisia
+tunus	Tunisia
+tunézia	Tunisia
+tunísia	Tunisia
+turchia	Turkey
+turcia	Turkey
+turcja	Turkey
+turcomenistão	Turkmenistan
+turecko	Turkey
+turki	Turkey
+turkiet	Turkey
+turkije	Turkey
+turkimenistan	Turkmenistan
+turkki	Turkey
+turkmenistan	Turkmenistan
+turkmenistán	Turkmenistan
+turkménistan	Turkmenistan
+turks & caicos islands	Turks & Caicos Islands
+turks a caicos	Turks & Caicos Islands
+turks i caicos	Turks & Caicos Islands
+turks ve caicos adaları	Turks & Caicos Islands
+turks- en caicoseilanden	Turks & Caicos Islands
+turks- ja caicossaaret	Turks & Caicos Islands
+turks- och caicosöarna	Turks & Caicos Islands
+turks- og caicosøerne	Turks & Caicos Islands
+turks- und caicosinseln	Turks & Caicos Islands
+turks- és caicos-szigetek	Turks & Caicos Islands
+turquia	Turkey
+turquie	Turkey
+turquía	Turkey
+tuvalu	Tuvalu
+tyrkiet	Turkey
+tyskland	Germany
+tádzsikisztán	Tajikistan
+tádžikistán	Tajikistan
+tây ban nha	Spain
+tây sahara	Western Sahara
+törökország	Turkey
+túnez	Tunisia
+türkei	Turkey
+türkiye	Turkey
+türkmenistan	Turkmenistan
+türkmenisztán	Turkmenistan
+tšad	Chad
+tšekki	Czechia
+u.s. outlying islands	U.S. Outlying Islands
+u.s. virgin islands	U.S. Virgin Islands
+ucraina	Ukraine
+ucrania	Ukraine
+ucrânia	Ukraine
+uganda	Uganda
+ukraina	Ukraine
+ukraine	Ukraine
+ukrajina	Ukraine
+ukrajna	Ukraine
+ukrayna	Ukraine
+umman	Oman
+ungaria	Hungary
+ungarn	Hungary
+ungern	Hungary
+ungheria	Hungary
+uni emirat arab	United Arab Emirates
+united arab emirates	United Arab Emirates
+united kingdom	United Kingdom
+united nations	United Nations
+united states	United States
+unkari	Hungary
+uruguai	Uruguay
+uruguay	Uruguay
+urugwaj	Uruguay
+usa	United States
+usa:s yttre öar	U.S. Outlying Islands
+usbekistan	Uzbekistan
+uusi-kaledonia	New Caledonia
+uusi-seelanti	New Zealand
+uzbekistan	Uzbekistan
+uzbekistán	Uzbekistan
+uzbequistão	Uzbekistan
+valko-venäjä	Belarus
+vanuatu	Vanuatu
+vaticaanstad	Vatican City
+vatican city	Vatican City
+vatikaani	Vatican City
+vatikan	Vatican City
+vatikanstadt	Vatican City
+vatikanstaten	Vatican City
+vatikán	Vatican City
+venezuela	Venezuela
+venäjä	Russia
+vereinigte arabische emirate	United Arab Emirates
+vereinigte staaten	United States
+vereinigtes königreich	United Kingdom
+vereinte nationen	United Nations
+verenigd koninkrijk	United Kingdom
+verenigde arabische emiraten	United Arab Emirates
+verenigde naties	United Nations
+verenigde staten	United States
+vestsahara	Western Sahara
+vietnam	Vietnam
+vietnã	Vietnam
+viro	Estonia
+vitryssland	Belarus
+việt nam	Vietnam
+vánoční ostrov	Christmas Island
+västsahara	Western Sahara
+východní timor	Timor-Leste
+vương quốc anh	United Kingdom
+wallis & futuna	Wallis & Futuna
+wallis a futuna	Wallis & Futuna
+wallis e futuna	Wallis & Futuna
+wallis en futuna	Wallis & Futuna
+wallis i futuna	Wallis & Futuna
+wallis ja futuna	Wallis & Futuna
+wallis og futuna	Wallis & Futuna
+wallis und futuna	Wallis & Futuna
+wallis ve futuna	Wallis & Futuna
+wallis và futuna	Wallis & Futuna
+wallis y futuna	Wallis & Futuna
+wallis és futuna	Wallis & Futuna
+wallis și futuna	Wallis & Futuna
+wallis- och futunaöarna	Wallis & Futuna
+wallis-et-futuna	Wallis & Futuna
+watykan	Vatican City
+weihnachtsinsel	Christmas Island
+wenezuela	Venezuela
+westelijke sahara	Western Sahara
+western sahara	Western Sahara
+westsahara	Western Sahara
+wielka brytania	United Kingdom
+wietnam	Vietnam
+wilayah inggris di samudra hindia	British Indian Ocean Territory
+wilayah kutub selatan prancis	French Southern Territories
+wilayah palestina	Palestinian Territories
+wyspa bouveta	Bouvet Island
+wyspa bożego narodzenia	Christmas Island
+wyspa man	Isle of Man
+wyspa wniebowstąpienia	Ascension Island
+wyspa świętej heleny	St. Helena
+wyspy alandzkie	Åland Islands
+wyspy cooka	Cook Islands
+wyspy dziewicze stanów zjednoczonych	U.S. Virgin Islands
+wyspy heard i mcdonalda	Heard & McDonald Islands
+wyspy kanaryjskie	Canary Islands
+wyspy kokosowe	Cocos (Keeling) Islands
+wyspy marshalla	Marshall Islands
+wyspy owcze	Faroe Islands
+wyspy salomona	Solomon Islands
+wyspy świętego tomasza i książęca	São Tomé & Príncipe
+węgry	Hungary
+włochy	Italy
+yaman	Yemen
+yemen	Yemen
+yeni kaledonya	New Caledonia
+yeni zelanda	New Zealand
+yhdistyneet kansakunnat	United Nations
+yhdysvallat	United States
+yhdysvaltain erillissaaret	U.S. Outlying Islands
+yhdysvaltain neitsytsaaret	U.S. Virgin Islands
+yibuti	Djibouti
+yordania	Jordan
+yunani	Greece
+yunanistan	Greece
+yémen	Yemen
+zambia	Zambia
+zambie	Zambia
+zambiya	Zambia
+zentralafrikanische republik	Central African Republic
+zimbabue	Zimbabwe
+zimbabve	Zimbabwe
+zimbabwe	Zimbabwe
+zimbábue	Zimbabwe
+zjednoczone emiraty arabskie	United Arab Emirates
+zona do euro	Eurozone
+zona euro	Eurozone
+zone euro	Eurozone
+zuid-afrika	South Africa
+zuid-georgia en zuidelijke sandwicheilanden	South Georgia & South Sandwich Islands
+zuid-korea	South Korea
+zuid-soedan	South Sudan
+zweden	Sweden
+zwitserland	Switzerland
+zypern	Cyprus
+západní sahara	Western Sahara
+zâmbia	Zambia
+zöld-foki köztársaság	Cape Verde
+áfrica do sul	South Africa
+áustria	Austria
+ázerbájdžán	Azerbaijan
+ägypten	Egypt
+äquatorialguinea	Equatorial Guinea
+äthiopien	Ethiopia
+åland	Åland Islands
+åland adaları	Åland Islands
+åland islands	Åland Islands
+åland-szigetek	Åland Islands
+ålandinseln	Åland Islands
+ålandy	Åland Islands
+ækvatorialguinea	Equatorial Guinea
+çad	Chad
+çekya	Czechia
+çin	China
+çin hong kong öib	Hong Kong SAR China
+çin makao öib	Macau SAR China
+égypte	Egypt
+émirats arabes unis	United Arab Emirates
+équateur	Ecuador
+érythrée	Eritrea
+észak-korea	North Korea
+északi mariana-szigetek	Northern Mariana Islands
+észtország	Estonia
+état de la cité du vatican	Vatican City
+états fédérés de micronésie	Micronesia
+états-unis	United States
+éthiopie	Ethiopia
+índia	India
+írország	Ireland
+írán	Iran
+île bouvet	Bouvet Island
+île christmas	Christmas Island
+île clipperton	Clipperton Island
+île de l’ascension	Ascension Island
+île de man	Isle of Man
+île norfolk	Norfolk Island
+îles canaries	Canary Islands
+îles caïmans	Cayman Islands
+îles cocos	Cocos (Keeling) Islands
+îles cook	Cook Islands
+îles féroé	Faroe Islands
+îles heard et mcdonald	Heard & McDonald Islands
+îles malouines	Falkland Islands
+îles mariannes du nord	Northern Mariana Islands
+îles marshall	Marshall Islands
+îles mineures éloignées des états-unis	U.S. Outlying Islands
+îles pitcairn	Pitcairn Islands
+îles salomon	Solomon Islands
+îles turques-et-caïques	Turks & Caicos Islands
+îles vierges britanniques	British Virgin Islands
+îles vierges des états-unis	U.S. Virgin Islands
+îles åland	Åland Islands
+örményország	Armenia
+österreich	Austria
+österrike	Austria
+östtimor	Timor-Leste
+özbekistan	Uzbekistan
+østrig	Austria
+új-kaledónia	New Caledonia
+új-zéland	New Zealand
+ürdün	Jordan
+üzbegisztán	Uzbekistan
+čad	Chad
+černá hora	Montenegro
+česko	Czechia
+čína	China
+đan mạch	Denmark
+đài loan	Taiwan
+đảo ascension	Ascension Island
+đảo bouvet	Bouvet Island
+đảo clipperton	Clipperton Island
+đảo giáng sinh	Christmas Island
+đảo man	Isle of Man
+đảo norfolk	Norfolk Island
+đảo somoa thuộc mỹ	American Samoa
+đức	Germany
+łotwa	Latvia
+řecko	Greece
+şili	Chile
+šalamounovy ostrovy	Solomon Islands
+španělsko	Spain
+špicberky a jan mayen	Svalbard & Jan Mayen
+švédsko	Sweden
+švýcarsko	Switzerland
+țările de jos	Netherlands
+άγιος βαρθολομαίος	St. Barthélemy
+άγιος βικέντιος και γρεναδίνες	St. Vincent & Grenadines
+άγιος μαρίνος	San Marino
+αίγυπτος	Egypt
+αγία ελένη	St. Helena
+αγία λουκία	St. Lucia
+αγκόλα	Angola
+αζερμπαϊτζάν	Azerbaijan
+αιθιοπία	Ethiopia
+ακτή ελεφαντοστού	Côte d’Ivoire
+αλβανία	Albania
+αλγερία	Algeria
+αμερικανικές παρθένες νήσοι	U.S. Virgin Islands
+αμερικανική σαμόα	American Samoa
+ανγκουίλα	Anguilla
+ανδόρα	Andorra
+αντίγκουα και μπαρμπούντα	Antigua & Barbuda
+ανταρκτική	Antarctica
+απομακρυσμένες νησίδες ηπα	U.S. Outlying Islands
+αργεντινή	Argentina
+αρμενία	Armenia
+αρούμπα	Aruba
+αυστρία	Austria
+αυστραλία	Australia
+αφγανιστάν	Afghanistan
+αϊτή	Haiti
+βέλγιο	Belgium
+βανουάτου	Vanuatu
+βατικανό	Vatican City
+βενεζουέλα	Venezuela
+βερμούδες	Bermuda
+βιετνάμ	Vietnam
+βολιβία	Bolivia
+βοσνία - ερζεγοβίνη	Bosnia & Herzegovina
+βουλγαρία	Bulgaria
+βραζιλία	Brazil
+βρετανικά εδάφη ινδικού ωκεανού	British Indian Ocean Territory
+βρετανικές παρθένες νήσοι	British Virgin Islands
+βόρεια κορέα	North Korea
+γαλλία	France
+γαλλικές περιοχές του νοτίου ημισφαιρίου	French Southern Territories
+γαλλική γουιάνα	French Guiana
+γαλλική πολυνησία	French Polynesia
+γερμανία	Germany
+γεωργία	Georgia
+γιβραλτάρ	Gibraltar
+γκάμπια	Gambia
+γκάνα	Ghana
+γκέρνζι	Guernsey
+γκαμπόν	Gabon
+γκουάμ	Guam
+γουαδελούπη	Guadeloupe
+γουατεμάλα	Guatemala
+γουιάνα	Guyana
+γουινέα	Guinea
+γουινέα μπισάου	Guinea-Bissau
+γρενάδα	Grenada
+γροιλανδία	Greenland
+δανία	Denmark
+δομινικανή δημοκρατία	Dominican Republic
+δυτική σαχάρα	Western Sahara
+ελ σαλβαδόρ	El Salvador
+ελβετία	Switzerland
+ελλάδα	Greece
+ερυθραία	Eritrea
+εσθονία	Estonia
+ευρωζώνη	Eurozone
+ζάμπια	Zambia
+ζιμπάμπουε	Zimbabwe
+ηνωμένα έθνη	United Nations
+ηνωμένα αραβικά εμιράτα	United Arab Emirates
+ηνωμένες πολιτείες	United States
+ηνωμένο βασίλειο	United Kingdom
+θέουτα και μελίγια	Ceuta & Melilla
+ιαπωνία	Japan
+ινδία	India
+ινδονησία	Indonesia
+ιορδανία	Jordan
+ιράκ	Iraq
+ιράν	Iran
+ιρλανδία	Ireland
+ισημερινή γουινέα	Equatorial Guinea
+ισημερινός	Ecuador
+ισλανδία	Iceland
+ισπανία	Spain
+ισραήλ	Israel
+ιταλία	Italy
+κένυα	Kenya
+κίνα	China
+καζακστάν	Kazakhstan
+καμερούν	Cameroon
+καμπότζη	Cambodia
+κανάριοι νήσοι	Canary Islands
+καναδάς	Canada
+κατάρ	Qatar
+κεντροαφρικανική δημοκρατία	Central African Republic
+κιργιστάν	Kyrgyzstan
+κιριμπάτι	Kiribati
+κολομβία	Colombia
+κομόρες	Comoros
+κονγκό - κινσάσα	Congo - Kinshasa
+κονγκό - μπραζαβίλ	Congo - Brazzaville
+κοσσυφοπέδιο	Kosovo
+κουβέιτ	Kuwait
+κουρασάο	Curaçao
+κούβα	Cuba
+κροατία	Croatia
+κόστα ρίκα	Costa Rica
+κύπρος	Cyprus
+λάος	Laos
+λίβανος	Lebanon
+λεσότο	Lesotho
+λετονία	Latvia
+λευκορωσία	Belarus
+λιβερία	Liberia
+λιβύη	Libya
+λιθουανία	Lithuania
+λιχτενστάιν	Liechtenstein
+λουξεμβούργο	Luxembourg
+μάλι	Mali
+μάλτα	Malta
+μαγιότ	Mayotte
+μαδαγασκάρη	Madagascar
+μακάο εδπ κίνας	Macau SAR China
+μαλάουι	Malawi
+μαλαισία	Malaysia
+μαλδίβες	Maldives
+μαρτινίκα	Martinique
+μαρόκο	Morocco
+μαυρίκιος	Mauritius
+μαυριτανία	Mauritania
+μαυροβούνιο	Montenegro
+μεξικό	Mexico
+μικρονησία	Micronesia
+μογγολία	Mongolia
+μοζαμβίκη	Mozambique
+μολδαβία	Moldova
+μονακό	Monaco
+μονσεράτ	Montserrat
+μπανγκλαντές	Bangladesh
+μπαρμπέιντος	Barbados
+μπαχάμες	Bahamas
+μπαχρέιν	Bahrain
+μπελίζ	Belize
+μπενίν	Benin
+μποτσουάνα	Botswana
+μπουρκίνα φάσο	Burkina Faso
+μπουρούντι	Burundi
+μπουτάν	Bhutan
+μπρουνέι	Brunei
+νέα ζηλανδία	New Zealand
+νέα καληδονία	New Caledonia
+νήσοι βόρειες μαριάνες	Northern Mariana Islands
+νήσοι κέιμαν	Cayman Islands
+νήσοι κουκ	Cook Islands
+νήσοι μάρσαλ	Marshall Islands
+νήσοι νότια γεωργία και νότιες σάντουιτς	South Georgia & South Sandwich Islands
+νήσοι πίτκερν	Pitcairn Islands
+νήσοι σολομώντος	Solomon Islands
+νήσοι τερκς και κάικος	Turks & Caicos Islands
+νήσοι φερόες	Faroe Islands
+νήσοι φόκλαντ	Falkland Islands
+νήσοι χερντ και μακντόναλντ	Heard & McDonald Islands
+νήσοι όλαντ	Åland Islands
+νήσος ασενσιόν	Ascension Island
+νήσος κλίπερτον	Clipperton Island
+νήσος μπουβέ	Bouvet Island
+νήσος νόρφολκ	Norfolk Island
+νήσος του μαν	Isle of Man
+νήσος των χριστουγέννων	Christmas Island
+νίγηρας	Niger
+ναμίμπια	Namibia
+ναουρού	Nauru
+νεπάλ	Nepal
+νιγηρία	Nigeria
+νικαράγουα	Nicaragua
+νιούε	Niue
+νορβηγία	Norway
+ντιέγκο γκαρσία	Diego Garcia
+ντομίνικα	Dominica
+νότια αφρική	South Africa
+νότια κορέα	South Korea
+νότιο σουδάν	South Sudan
+ολλανδία	Netherlands
+ολλανδία καραϊβικής	Caribbean Netherlands
+ομάν	Oman
+ονδούρα	Honduras
+ουάλις και φουτούνα	Wallis & Futuna
+ουγγαρία	Hungary
+ουγκάντα	Uganda
+ουζμπεκιστάν	Uzbekistan
+ουκρανία	Ukraine
+ουρουγουάη	Uruguay
+πακιστάν	Pakistan
+παλάου	Palau
+παλαιστινιακά εδάφη	Palestinian Territories
+παναμάς	Panama
+παπούα νέα γουινέα	Papua New Guinea
+παραγουάη	Paraguay
+περού	Peru
+πολωνία	Poland
+πορτογαλία	Portugal
+πουέρτο ρίκο	Puerto Rico
+πράσινο ακρωτήριο	Cape Verde
+πρώην γιουγκοσλαβική δημοκρατία της μακεδονίας	Macedonia
+ρεϊνιόν	Réunion
+ρουάντα	Rwanda
+ρουμανία	Romania
+ρωσία	Russia
+σάο τομέ και πρίνσιπε	São Tomé & Príncipe
+σαμόα	Samoa
+σαουδική αραβία	Saudi Arabia
+σβάλμπαρντ και γιαν μαγιέν	Svalbard & Jan Mayen
+σεν κιτς και νέβις	St. Kitts & Nevis
+σεν πιερ και μικελόν	St. Pierre & Miquelon
+σενεγάλη	Senegal
+σερβία	Serbia
+σεϋχέλλες	Seychelles
+σιέρα λεόνε	Sierra Leone
+σιγκαπούρη	Singapore
+σλοβακία	Slovakia
+σλοβενία	Slovenia
+σομαλία	Somalia
+σουαζιλάνδη	Swaziland
+σουδάν	Sudan
+σουηδία	Sweden
+σουρινάμ	Suriname
+σρι λάνκα	Sri Lanka
+συρία	Syria
+τανζανία	Tanzania
+τατζικιστάν	Tajikistan
+ταϊβάν	Taiwan
+ταϊλάνδη	Thailand
+τζέρζι	Jersey
+τζαμάικα	Jamaica
+τζιμπουτί	Djibouti
+τιμόρ-λέστε	Timor-Leste
+τοκελάου	Tokelau
+τουβαλού	Tuvalu
+τουρκία	Turkey
+τουρκμενιστάν	Turkmenistan
+τρινιντάντ και τομπάγκο	Trinidad & Tobago
+τριστάν ντα κούνια	Tristan da Cunha
+τσαντ	Chad
+τσεχία	Czechia
+τυνησία	Tunisia
+τόγκο	Togo
+τόνγκα	Tonga
+υεμένη	Yemen
+φίτζι	Fiji
+φιλιππίνες	Philippines
+φινλανδία	Finland
+χιλή	Chile
+χονγκ κονγκ εδπ κίνας	Hong Kong SAR China
+австралия	Australia
+австралія	Australia
+австрия	Austria
+австрія	Austria
+азербайджан	Azerbaijan
+аландские о-ва	Åland Islands
+аландські острови	Åland Islands
+албания	Albania
+албанія	Albania
+алжир	Algeria
+американское самоа	American Samoa
+американське самоа	American Samoa
+ангилья	Anguilla
+ангола	Angola
+андорра	Andorra
+антарктида	Antarctica
+антарктика	Antarctica
+антигуа и барбуда	Antigua & Barbuda
+антиґуа і барбуда	Antigua & Barbuda
+анґілья	Anguilla
+аргентина	Argentina
+армения	Armenia
+аруба	Aruba
+афганистан	Afghanistan
+афганістан	Afghanistan
+багамські острови	Bahamas
+багамы	Bahamas
+бангладеш	Bangladesh
+барбадос	Barbados
+бахрейн	Bahrain
+беларусь	Belarus
+белиз	Belize
+бельгия	Belgium
+бельґія	Belgium
+беліз	Belize
+бенин	Benin
+бенін	Benin
+бермудские о-ва	Bermuda
+бермудські острови	Bermuda
+болгария	Bulgaria
+болгарія	Bulgaria
+боливия	Bolivia
+болівія	Bolivia
+бонэйр, синт-эстатиус и саба	Caribbean Netherlands
+босния и герцеговина	Bosnia & Herzegovina
+боснія і герцеґовина	Bosnia & Herzegovina
+ботсвана	Botswana
+бразилия	Brazil
+бразілія	Brazil
+британская территория в индийском океане	British Indian Ocean Territory
+британська територія в індійському океані	British Indian Ocean Territory
+британські віргінські острови	British Virgin Islands
+бруней	Brunei
+бруней-даруссалам	Brunei
+буркина-фасо	Burkina Faso
+буркіна-фасо	Burkina Faso
+бурунди	Burundi
+бурунді	Burundi
+бутан	Bhutan
+білорусь	Belarus
+вʼєтнам	Vietnam
+вануату	Vanuatu
+ватикан	Vatican City
+велика британія	United Kingdom
+великобритания	United Kingdom
+венгрия	Hungary
+венесуела	Venezuela
+венесуэла	Venezuela
+восточный тимор	Timor-Leste
+вьетнам	Vietnam
+віддалені острови сша	U.S. Outlying Islands
+віргінські острови, сша	U.S. Virgin Islands
+вірменія	Armenia
+габон	Gabon
+гаити	Haiti
+гайана	Guyana
+гамбия	Gambia
+гамбія	Gambia
+гана	Ghana
+гаїті	Haiti
+гваделупа	Guadeloupe
+гватемала	Guatemala
+гвинея	Guinea
+гвинея-бисау	Guinea-Bissau
+гвінея	Guinea
+гвінея-бісау	Guinea-Bissau
+германия	Germany
+гернси	Guernsey
+гибралтар	Gibraltar
+гондурас	Honduras
+гонконг, о.а.р. китаю	Hong Kong SAR China
+гренада	Grenada
+гренландия	Greenland
+греция	Greece
+греція	Greece
+грузия	Georgia
+грузія	Georgia
+гуам	Guam
+дания	Denmark
+данія	Denmark
+джерси	Jersey
+джерсі	Jersey
+джибути	Djibouti
+джибуті	Djibouti
+диего-гарсия	Diego Garcia
+доминика	Dominica
+доминиканская республика	Dominican Republic
+домініка	Dominica
+домініканська республіка	Dominican Republic
+дієго-гарсія	Diego Garcia
+еврозона	Eurozone
+египет	Egypt
+еквадор	Ecuador
+екваторіальна гвінея	Equatorial Guinea
+еритрея	Eritrea
+естонія	Estonia
+ефіопія	Ethiopia
+замбия	Zambia
+замбія	Zambia
+западная сахара	Western Sahara
+західна сахара	Western Sahara
+зимбабве	Zimbabwe
+зімбабве	Zimbabwe
+израиль	Israel
+индия	India
+индонезия	Indonesia
+иордания	Jordan
+ирак	Iraq
+иран	Iran
+ирландия	Ireland
+исландия	Iceland
+испания	Spain
+италия	Italy
+йемен	Yemen
+йорданія	Jordan
+кабо-верде	Cape Verde
+казахстан	Kazakhstan
+каймановы о-ва	Cayman Islands
+кайманові острови	Cayman Islands
+камбоджа	Cambodia
+камерун	Cameroon
+канада	Canada
+канарские о-ва	Canary Islands
+канарські острови	Canary Islands
+катар	Qatar
+кения	Kenya
+кенія	Kenya
+кипр	Cyprus
+киргизия	Kyrgyzstan
+киргизстан	Kyrgyzstan
+кирибати	Kiribati
+китай	China
+кндр	North Korea
+кокосовые о-ва	Cocos (Keeling) Islands
+колумбия	Colombia
+колумбія	Colombia
+коморські острови	Comoros
+коморы	Comoros
+конго - браззавиль	Congo - Brazzaville
+конго - киншаса	Congo - Kinshasa
+конго – браззавіль	Congo - Brazzaville
+конго – кіншаса	Congo - Kinshasa
+косово	Kosovo
+коста-рика	Costa Rica
+коста-ріка	Costa Rica
+кот-д’ивуар	Côte d’Ivoire
+кот-д’івуар	Côte d’Ivoire
+куба	Cuba
+кувейт	Kuwait
+кюрасао	Curaçao
+кіпр	Cyprus
+кірібаті	Kiribati
+лаос	Laos
+латвия	Latvia
+латвія	Latvia
+лесото	Lesotho
+либерия	Liberia
+ливан	Lebanon
+ливия	Libya
+литва	Lithuania
+лихтенштейн	Liechtenstein
+люксембург	Luxembourg
+люксембурґ	Luxembourg
+ліберія	Liberia
+ліван	Lebanon
+лівія	Libya
+ліхтенштейн	Liechtenstein
+маврикий	Mauritius
+мавритания	Mauritania
+мавританія	Mauritania
+маврікій	Mauritius
+мадагаскар	Madagascar
+майотта	Mayotte
+макао, о.а.р китаю	Macau SAR China
+македония	Macedonia
+македонія	Macedonia
+малави	Malawi
+малаві	Malawi
+малайзия	Malaysia
+малайзія	Malaysia
+мали	Mali
+мальдивы	Maldives
+мальдіви	Maldives
+мальта	Malta
+малі	Mali
+марокко	Morocco
+мартиника	Martinique
+мартініка	Martinique
+маршалловы острова	Marshall Islands
+маршаллові острови	Marshall Islands
+мексика	Mexico
+мозамбик	Mozambique
+мозамбік	Mozambique
+молдова	Moldova
+монако	Monaco
+монголия	Mongolia
+монголія	Mongolia
+монтсеррат	Montserrat
+мікронезія	Micronesia
+намибия	Namibia
+намібія	Namibia
+науру	Nauru
+непал	Nepal
+нигер	Niger
+нигерия	Nigeria
+нидерланды	Netherlands
+никарагуа	Nicaragua
+ниуэ	Niue
+нова зеландія	New Zealand
+нова каледонія	New Caledonia
+новая зеландия	New Zealand
+новая каледония	New Caledonia
+норвегия	Norway
+норвеґія	Norway
+нігер	Niger
+нігерія	Nigeria
+нідерланди	Netherlands
+нідерландські карибські острови	Caribbean Netherlands
+нікараґуа	Nicaragua
+німеччина	Germany
+ніуе	Niue
+о-в буве	Bouvet Island
+о-в вознесения	Ascension Island
+о-в клиппертон	Clipperton Island
+о-в мэн	Isle of Man
+о-в норфолк	Norfolk Island
+о-в рождества	Christmas Island
+о-в св. елены	St. Helena
+о-ва тёркс и кайкос	Turks & Caicos Islands
+о-ва херд и макдональд	Heard & McDonald Islands
+оаэ	United Arab Emirates
+обʼєднані арабські емірати	United Arab Emirates
+оман	Oman
+организация объединенных наций	United Nations
+організація об’єднаних націй	United Nations
+острова кука	Cook Islands
+острова питкэрн	Pitcairn Islands
+острови кука	Cook Islands
+острови піткерн	Pitcairn Islands
+острови теркс і кайкос	Turks & Caicos Islands
+острів буве	Bouvet Island
+острів вознесіння	Ascension Island
+острів герд і острови макдоналд	Heard & McDonald Islands
+острів кліппертон	Clipperton Island
+острів мен	Isle of Man
+острів норфолк	Norfolk Island
+острів різдва	Christmas Island
+острів святої єлени	St. Helena
+пакистан	Pakistan
+палау	Palau
+палестинские территории	Palestinian Territories
+палестинські території	Palestinian Territories
+панама	Panama
+папуа — новая гвинея	Papua New Guinea
+папуа-нова ґвінея	Papua New Guinea
+парагвай	Paraguay
+параґвай	Paraguay
+перу	Peru
+польша	Poland
+польща	Poland
+португалия	Portugal
+портуґалія	Portugal
+пуерто-ріко	Puerto Rico
+пуэрто-рико	Puerto Rico
+південна джорджія та південні сандвічеві острови	South Georgia & South Sandwich Islands
+південна корея	South Korea
+південний судан	South Sudan
+південно-африканська республіка	South Africa
+північна корея	North Korea
+північні маріанські острови	Northern Mariana Islands
+республика корея	South Korea
+реюньйон	Réunion
+реюньон	Réunion
+россия	Russia
+росія	Russia
+руанда	Rwanda
+румунія	Romania
+румыния	Romania
+сальвадор	El Salvador
+самоа	Samoa
+сан-марино	San Marino
+сан-маріно	San Marino
+сан-томе и принсипи	São Tomé & Príncipe
+сан-томе і прінсіпі	São Tomé & Príncipe
+саудовская аравия	Saudi Arabia
+саудівська аравія	Saudi Arabia
+свазиленд	Swaziland
+свазіленд	Swaziland
+северные марианские о-ва	Northern Mariana Islands
+сейшельские острова	Seychelles
+сейшельські острови	Seychelles
+сен-бартелеми	St. Barthélemy
+сен-бартельмі	St. Barthélemy
+сен-мартен	St. Martin
+сен-пʼєр і мікелон	St. Pierre & Miquelon
+сен-пьер и микелон	St. Pierre & Miquelon
+сенегал	Senegal
+сент-винсент и гренадины	St. Vincent & Grenadines
+сент-вінсент і ґренадіни	St. Vincent & Grenadines
+сент-китс и невис	St. Kitts & Nevis
+сент-кітс і невіс	St. Kitts & Nevis
+сент-люсия	St. Lucia
+сент-люсія	St. Lucia
+сербия	Serbia
+сербія	Serbia
+сеута и мелилья	Ceuta & Melilla
+сеута і мелілья	Ceuta & Melilla
+сингапур	Singapore
+синт-мартен	Sint Maarten
+сирия	Syria
+сирія	Syria
+словакия	Slovakia
+словаччина	Slovakia
+словения	Slovenia
+словенія	Slovenia
+соединенные штаты	United States
+соломоновы острова	Solomon Islands
+соломонові острови	Solomon Islands
+сомали	Somalia
+сомалі	Somalia
+сполучені штати	United States
+судан	Sudan
+суринам	Suriname
+сурінам	Suriname
+сьерра-леоне	Sierra Leone
+сьєрра-леоне	Sierra Leone
+сінгапур	Singapore
+сінт-мартен	Sint Maarten
+таджикистан	Tajikistan
+таиланд	Thailand
+тайвань	Taiwan
+танзания	Tanzania
+танзанія	Tanzania
+таїланд	Thailand
+того	Togo
+токелау	Tokelau
+тонга	Tonga
+тонґа	Tonga
+тринидад и тобаго	Trinidad & Tobago
+тристан-да-кунья	Tristan da Cunha
+трінідад і тобаґо	Trinidad & Tobago
+трістан-да-кунья	Tristan da Cunha
+тувалу	Tuvalu
+тунис	Tunisia
+туніс	Tunisia
+туреччина	Turkey
+туркменистан	Turkmenistan
+туркменістан	Turkmenistan
+турция	Turkey
+тімор-лешті	Timor-Leste
+уганда	Uganda
+угорщина	Hungary
+узбекистан	Uzbekistan
+украина	Ukraine
+україна	Ukraine
+уоллис и футуна	Wallis & Futuna
+уолліс і футуна	Wallis & Futuna
+уругвай	Uruguay
+уруґвай	Uruguay
+фарерские о-ва	Faroe Islands
+фарерські острови	Faroe Islands
+федеративные штаты микронезии	Micronesia
+фиджи	Fiji
+филиппины	Philippines
+финляндия	Finland
+фолклендские о-ва	Falkland Islands
+фолклендські острови	Falkland Islands
+франция	France
+французская гвиана	French Guiana
+французская полинезия	French Polynesia
+французские южные территории	French Southern Territories
+французька полінезія	French Polynesia
+французька ґвіана	French Guiana
+французькі південні території	French Southern Territories
+франція	France
+фіджі	Fiji
+філіппіни	Philippines
+фінляндія	Finland
+хорватия	Croatia
+хорватія	Croatia
+центрально-африканская республика	Central African Republic
+центральноафриканська республіка	Central African Republic
+чад	Chad
+черногория	Montenegro
+чехия	Czechia
+чехія	Czechia
+чили	Chile
+чорногорія	Montenegro
+чілі	Chile
+швейцария	Switzerland
+швейцарія	Switzerland
+швеция	Sweden
+швеція	Sweden
+шпицберген и ян-майен	Svalbard & Jan Mayen
+шпіцберґен і ян-майен	Svalbard & Jan Mayen
+шри-ланка	Sri Lanka
+шрі-ланка	Sri Lanka
+эквадор	Ecuador
+экваториальная гвинея	Equatorial Guinea
+эритрея	Eritrea
+эстония	Estonia
+эфиопия	Ethiopia
+южная георгия и южные сандвичевы о-ва	South Georgia & South Sandwich Islands
+южно-африканская республика	South Africa
+южный судан	South Sudan
+ямайка	Jamaica
+япония	Japan
+японія	Japan
+єврозона	Eurozone
+єгипет	Egypt
+ємен	Yemen
+ізраїль	Israel
+індонезія	Indonesia
+індія	India
+ірак	Iraq
+іран	Iran
+ірландія	Ireland
+ісландія	Iceland
+іспанія	Spain
+італія	Italy
+ґайана	Guyana
+ґваделупа	Guadeloupe
+ґватемала	Guatemala
+ґернсі	Guernsey
+ґренада	Grenada
+ґренландія	Greenland
+ґуам	Guam
+ґібралтар	Gibraltar
+אוגנדה	Uganda
+אוזבקיסטן	Uzbekistan
+אוסטריה	Austria
+אוסטרליה	Australia
+אוקראינה	Ukraine
+אורוגוואי	Uruguay
+אזרבייג׳ן	Azerbaijan
+אי חג המולד	Christmas Island
+איחוד האמירויות הערביות	United Arab Emirates
+איטליה	Italy
+איי אולנד	Åland Islands
+איי בהאמה	Bahamas
+איי הבתולה הבריטיים	British Virgin Islands
+איי הבתולה של ארצות הברית	U.S. Virgin Islands
+איי הרד ומקדונלד	Heard & McDonald Islands
+איי ווליס ופוטונה	Wallis & Futuna
+איי טרקס וקייקוס	Turks & Caicos Islands
+איי מריאנה הצפוניים	Northern Mariana Islands
+איי מרשל	Marshall Islands
+איי נורפוק	Norfolk Island
+איי סיישל	Seychelles
+איי פארו	Faroe Islands
+איי פוקלנד	Falkland Islands
+איי פיטקרן	Pitcairn Islands
+איי קוק	Cook Islands
+איי קיימן	Cayman Islands
+איי שלמה	Solomon Islands
+אינדונזיה	Indonesia
+איסלנד	Iceland
+איראן	Iran
+אירלנד	Ireland
+אל סלבדור	El Salvador
+אלבניה	Albania
+אלג׳יריה	Algeria
+אנגווילה	Anguilla
+אנגולה	Angola
+אנדורה	Andorra
+אנטארקטיקה	Antarctica
+אנטיגואה וברבודה	Antigua & Barbuda
+אסטוניה	Estonia
+אפגניסטן	Afghanistan
+אקוודור	Ecuador
+ארגנטינה	Argentina
+ארובה	Aruba
+אריתריאה	Eritrea
+ארמניה	Armenia
+ארצות הברית	United States
+אתיופיה	Ethiopia
+בהוטן	Bhutan
+בולגריה	Bulgaria
+בוליביה	Bolivia
+בוסניה והרצגובינה	Bosnia & Herzegovina
+בוצוואנה	Botswana
+בורונדי	Burundi
+בורקינה פאסו	Burkina Faso
+בחריין	Bahrain
+בלארוס	Belarus
+בלגיה	Belgium
+בליז	Belize
+בנגלדש	Bangladesh
+בנין	Benin
+ברבדוס	Barbados
+ברוניי	Brunei
+ברזיל	Brazil
+ברמודה	Bermuda
+גאורגיה	Georgia
+גאנה	Ghana
+גבון	Gabon
+גואטמלה	Guatemala
+גואם	Guam
+גוואדלופ	Guadeloupe
+גוש האירו	Eurozone
+גיאנה	Guyana
+גיאנה הצרפתית	French Guiana
+גיברלטר	Gibraltar
+גינאה	Guinea
+גינאה המשוונית	Equatorial Guinea
+גינאה-ביסאו	Guinea-Bissau
+גמביה	Gambia
+גרינלנד	Greenland
+גרמניה	Germany
+גרנדה	Grenada
+גרנזי	Guernsey
+ג׳ורג׳יה הדרומית ואיי סנדוויץ׳ הדרומיים	South Georgia & South Sandwich Islands
+ג׳יבוטי	Djibouti
+ג׳מייקה	Jamaica
+ג׳רזי	Jersey
+דומיניקה	Dominica
+דייגו גרסיה	Diego Garcia
+דנמרק	Denmark
+דרום אפריקה	South Africa
+דרום סודן	South Sudan
+האומות המאוחדות	United Nations
+האי אסנשן	Ascension Island
+האי בובה	Bouvet Island
+האי מאן	Isle of Man
+האי קליפרטון	Clipperton Island
+האיטי	Haiti
+האיים המלדיביים	Maldives
+האיים המרוחקים הקטנים של ארה״ב	U.S. Outlying Islands
+האיים הקנריים	Canary Islands
+האיים הקריביים ההולנדיים	Caribbean Netherlands
+הודו	India
+הוותיקן	Vatican City
+הולנד	Netherlands
+הונגריה	Hungary
+הונדורס	Honduras
+הטריטוריה הבריטית באוקיינוס ההודי	British Indian Ocean Territory
+הטריטוריות הדרומיות של צרפת	French Southern Territories
+הממלכה המאוחדת	United Kingdom
+הפיליפינים	Philippines
+הרפובליקה הדומיניקנית	Dominican Republic
+הרפובליקה המרכז-אפריקאית	Central African Republic
+השטחים הפלסטיניים	Palestinian Territories
+וייטנאם	Vietnam
+ונואטו	Vanuatu
+ונצואלה	Venezuela
+זימבבואה	Zimbabwe
+זמביה	Zambia
+חוף השנהב	Côte d’Ivoire
+טג׳יקיסטן	Tajikistan
+טובאלו	Tuvalu
+טוגו	Togo
+טונגה	Tonga
+טוקלאו	Tokelau
+טורקיה	Turkey
+טורקמניסטן	Turkmenistan
+טייוואן	Taiwan
+טימור-לסטה	Timor-Leste
+טנזניה	Tanzania
+טרינידד וטובגו	Trinidad & Tobago
+טריסטן דה קונה	Tristan da Cunha
+יוון	Greece
+יפן	Japan
+ירדן	Jordan
+ישראל	Israel
+כווית	Kuwait
+כף ורדה	Cape Verde
+לאוס	Laos
+לבנון	Lebanon
+לוב	Libya
+לוקסמבורג	Luxembourg
+לטביה	Latvia
+ליבריה	Liberia
+ליטא	Lithuania
+ליכטנשטיין	Liechtenstein
+לסוטו	Lesotho
+מאוריטניה	Mauritania
+מאוריציוס	Mauritius
+מאיוט	Mayotte
+מאלי	Mali
+מדגסקר	Madagascar
+מוזמביק	Mozambique
+מולדובה	Moldova
+מונגוליה	Mongolia
+מונטנגרו	Montenegro
+מונסראט	Montserrat
+מונקו	Monaco
+מיקרונזיה	Micronesia
+מלאווי	Malawi
+מלזיה	Malaysia
+מלטה	Malta
+מצרים	Egypt
+מקדוניה	Macedonia
+מקסיקו	Mexico
+מרוקו	Morocco
+מרטיניק	Martinique
+נאורו	Nauru
+נורווגיה	Norway
+ניגריה	Nigeria
+ניו זילנד	New Zealand
+ניווה	Niue
+ניז׳ר	Niger
+ניקרגואה	Nicaragua
+נמיביה	Namibia
+נפאל	Nepal
+סאו טומה ופרינסיפה	São Tomé & Príncipe
+סאוטה ומלייה	Ceuta & Melilla
+סבאלברד ויאן מאיין	Svalbard & Jan Mayen
+סהרה המערבית	Western Sahara
+סודן	Sudan
+סווזילנד	Swaziland
+סומליה	Somalia
+סוריה	Syria
+סורינאם	Suriname
+סיירה לאונה	Sierra Leone
+סין	China
+סינגפור	Singapore
+סלובניה	Slovenia
+סלובקיה	Slovakia
+סמואה	Samoa
+סמואה האמריקנית	American Samoa
+סן מרטן	St. Martin
+סן מרינו	San Marino
+סנגל	Senegal
+סנט ברתולומיאו	St. Barthélemy
+סנט הלנה	St. Helena
+סנט וינסנט והגרנדינים	St. Vincent & Grenadines
+סנט לוסיה	St. Lucia
+סנט מארטן	Sint Maarten
+סנט פייר ומיקלון	St. Pierre & Miquelon
+סנט קיטס ונוויס	St. Kitts & Nevis
+ספרד	Spain
+סרביה	Serbia
+סרי לנקה	Sri Lanka
+עומאן	Oman
+עיראק	Iraq
+ערב הסעודית	Saudi Arabia
+פוארטו ריקו	Puerto Rico
+פולין	Poland
+פולינזיה הצרפתית	French Polynesia
+פורטוגל	Portugal
+פיג׳י	Fiji
+פינלנד	Finland
+פלאו	Palau
+פנמה	Panama
+פפואה גינאה החדשה	Papua New Guinea
+פקיסטן	Pakistan
+פרגוואי	Paraguay
+פרו	Peru
+צרפת	France
+צ׳אד	Chad
+צ׳ילה	Chile
+צ׳כיה	Czechia
+קובה	Cuba
+קולומביה	Colombia
+קומורו	Comoros
+קונגו - ברזאויל	Congo - Brazzaville
+קונגו - קינשאסה	Congo - Kinshasa
+קוסובו	Kosovo
+קוסטה ריקה	Costa Rica
+קוראסאו	Curaçao
+קוריאה הדרומית	South Korea
+קוריאה הצפונית	North Korea
+קזחסטן	Kazakhstan
+קטאר	Qatar
+קירגיזסטן	Kyrgyzstan
+קיריבאטי	Kiribati
+קלדוניה החדשה	New Caledonia
+קמבודיה	Cambodia
+קמרון	Cameroon
+קנדה	Canada
+קניה	Kenya
+קפריסין	Cyprus
+קרואטיה	Croatia
+ראוניון	Réunion
+רואנדה	Rwanda
+רומניה	Romania
+רוסיה	Russia
+שוודיה	Sweden
+שווייץ	Switzerland
+תאילנד	Thailand
+תוניסיה	Tunisia
+תימן	Yemen
+آيسلندا	Iceland
+أذربيجان	Azerbaijan
+أرمينيا	Armenia
+أروبا	Aruba
+أستراليا	Australia
+أفغانستان	Afghanistan
+ألبانيا	Albania
+ألمانيا	Germany
+أنتاركتيكا	Antarctica
+أنتيغوا وبربودا	Antigua & Barbuda
+أندورا	Andorra
+أنغولا	Angola
+أنغويلا	Anguilla
+أورغواي	Uruguay
+أوزبكستان	Uzbekistan
+أوغندا	Uganda
+أوكرانيا	Ukraine
+أيرلندا	Ireland
+إثيوبيا	Ethiopia
+إريتريا	Eritrea
+إسبانيا	Spain
+إستونيا	Estonia
+إسرائيل	Israel
+إندونيسيا	Indonesia
+إيران	Iran
+إيطاليا	Italy
+الأراضي الفلسطينية	Palestinian Territories
+الأرجنتين	Argentina
+الأردن	Jordan
+الأقاليم الجنوبية الفرنسية	French Southern Territories
+الأمم المتحدة	United Nations
+الإقليم البريطاني في المحيط الهندي	British Indian Ocean Territory
+الإكوادور	Ecuador
+الإمارات العربية المتحدة	United Arab Emirates
+البحرين	Bahrain
+البرازيل	Brazil
+البرتغال	Portugal
+البهاما	Bahamas
+البوسنة والهرسك	Bosnia & Herzegovina
+التشيك	Czechia
+الجبل الأسود	Montenegro
+الجزائر	Algeria
+الدانمرك	Denmark
+الرأس الأخضر	Cape Verde
+السلفادور	El Salvador
+السنغال	Senegal
+السودان	Sudan
+السويد	Sweden
+الصحراء الغربية	Western Sahara
+الصومال	Somalia
+الصين	China
+العراق	Iraq
+الغابون	Gabon
+الفاتيكان	Vatican City
+الفلبين	Philippines
+الكاميرون	Cameroon
+الكونغو - برازافيل	Congo - Brazzaville
+الكونغو - كينشاسا	Congo - Kinshasa
+الكويت	Kuwait
+المغرب	Morocco
+المكسيك	Mexico
+المملكة العربية السعودية	Saudi Arabia
+المملكة المتحدة	United Kingdom
+النرويج	Norway
+النمسا	Austria
+النيجر	Niger
+الهند	India
+الولايات المتحدة	United States
+اليابان	Japan
+اليمن	Yemen
+اليونان	Greece
+بابوا غينيا الجديدة	Papua New Guinea
+باراغواي	Paraguay
+باكستان	Pakistan
+بالاو	Palau
+بربادوس	Barbados
+برمودا	Bermuda
+بروناي	Brunei
+بلجيكا	Belgium
+بلغاريا	Bulgaria
+بليز	Belize
+بنغلاديش	Bangladesh
+بنما	Panama
+بنين	Benin
+بوتان	Bhutan
+بوتسوانا	Botswana
+بورتوريكو	Puerto Rico
+بوركينا فاسو	Burkina Faso
+بوروندي	Burundi
+بولندا	Poland
+بوليفيا	Bolivia
+بولينيزيا الفرنسية	French Polynesia
+بيرو	Peru
+بيلاروس	Belarus
+تايلاند	Thailand
+تايوان	Taiwan
+تركمانستان	Turkmenistan
+تركيا	Turkey
+تريستان دا كونا	Tristan da Cunha
+ترينيداد وتوباغو	Trinidad & Tobago
+تشاد	Chad
+تشيلي	Chile
+تنزانيا	Tanzania
+توغو	Togo
+توفالو	Tuvalu
+توكيلو	Tokelau
+تونس	Tunisia
+تونغا	Tonga
+تيمور- ليشتي	Timor-Leste
+جامايكا	Jamaica
+جبل طارق	Gibraltar
+جزر آلاند	Åland Islands
+جزر القمر	Comoros
+جزر الكناري	Canary Islands
+جزر المارتينيك	Martinique
+جزر المالديف	Maldives
+جزر الولايات المتحدة النائية	U.S. Outlying Islands
+جزر بيتكيرن	Pitcairn Islands
+جزر توركس وكايكوس	Turks & Caicos Islands
+جزر سليمان	Solomon Islands
+جزر فارو	Faroe Islands
+جزر فوكلاند	Falkland Islands
+جزر فيرجن البريطانية	British Virgin Islands
+جزر فيرجن التابعة للولايات المتحدة	U.S. Virgin Islands
+جزر كايمان	Cayman Islands
+جزر كوك	Cook Islands
+جزر مارشال	Marshall Islands
+جزر ماريانا الشمالية	Northern Mariana Islands
+جزر والس وفوتونا	Wallis & Futuna
+جزيرة أسينشيون	Ascension Island
+جزيرة بوفيه	Bouvet Island
+جزيرة كريسماس	Christmas Island
+جزيرة كليبيرتون	Clipperton Island
+جزيرة مان	Isle of Man
+جزيرة نورفولك	Norfolk Island
+جزيرة هيرد وجزر ماكدونالد	Heard & McDonald Islands
+جمهورية أفريقيا الوسطى	Central African Republic
+جمهورية الدومينيكان	Dominican Republic
+جنوب أفريقيا	South Africa
+جنوب السودان	South Sudan
+جورجيا	Georgia
+جورجيا الجنوبية وجزر ساندويتش الجنوبية	South Georgia & South Sandwich Islands
+جيبوتي	Djibouti
+جيرسي	Jersey
+دومينيكا	Dominica
+دييغو غارسيا	Diego Garcia
+رواندا	Rwanda
+روسيا	Russia
+رومانيا	Romania
+روينيون	Réunion
+زامبيا	Zambia
+زيمبابوي	Zimbabwe
+ساحل العاج	Côte d’Ivoire
+ساموا	Samoa
+ساموا الأمريكية	American Samoa
+سان بارتليمي	St. Barthélemy
+سان بيير ومكويلون	St. Pierre & Miquelon
+سان مارتن	St. Martin
+سان مارينو	San Marino
+سانت فنسنت وجزر غرينادين	St. Vincent & Grenadines
+سانت كيتس ونيفيس	St. Kitts & Nevis
+سانت لوسيا	St. Lucia
+سانت مارتن	Sint Maarten
+سانت هيلينا	St. Helena
+ساو تومي وبرينسيبي	São Tomé & Príncipe
+سريلانكا	Sri Lanka
+سفالبارد وجان ماين	Svalbard & Jan Mayen
+سلوفاكيا	Slovakia
+سلوفينيا	Slovenia
+سنغافورة	Singapore
+سوازيلاند	Swaziland
+سوريا	Syria
+سورينام	Suriname
+سويسرا	Switzerland
+سيراليون	Sierra Leone
+سيشل	Seychelles
+سيوتا وميليلا	Ceuta & Melilla
+صربيا	Serbia
+طاجيكستان	Tajikistan
+عُمان	Oman
+غامبيا	Gambia
+غانا	Ghana
+غرينادا	Grenada
+غرينلاند	Greenland
+غواتيمالا	Guatemala
+غوادلوب	Guadeloupe
+غوام	Guam
+غويانا الفرنسية	French Guiana
+غيانا	Guyana
+غيرنزي	Guernsey
+غينيا	Guinea
+غينيا الاستوائية	Equatorial Guinea
+غينيا بيساو	Guinea-Bissau
+فانواتو	Vanuatu
+فرنسا	France
+فنزويلا	Venezuela
+فنلندا	Finland
+فيتنام	Vietnam
+فيجي	Fiji
+قبرص	Cyprus
+قطر	Qatar
+قيرغيزستان	Kyrgyzstan
+كازاخستان	Kazakhstan
+كاليدونيا الجديدة	New Caledonia
+كرواتيا	Croatia
+كمبوديا	Cambodia
+كندا	Canada
+كوبا	Cuba
+كوراساو	Curaçao
+كوريا الجنوبية	South Korea
+كوريا الشمالية	North Korea
+كوستاريكا	Costa Rica
+كوسوفو	Kosovo
+كولومبيا	Colombia
+كيريباتي	Kiribati
+كينيا	Kenya
+لاتفيا	Latvia
+لاوس	Laos
+لبنان	Lebanon
+لوكسمبورغ	Luxembourg
+ليبيا	Libya
+ليبيريا	Liberia
+ليتوانيا	Lithuania
+ليختنشتاين	Liechtenstein
+ليسوتو	Lesotho
+مالطا	Malta
+مالي	Mali
+ماليزيا	Malaysia
+مايوت	Mayotte
+مدغشقر	Madagascar
+مصر	Egypt
+مقدونيا	Macedonia
+ملاوي	Malawi
+منطقة اليورو	Eurozone
+منغوليا	Mongolia
+موريتانيا	Mauritania
+موريشيوس	Mauritius
+موزمبيق	Mozambique
+مولدوفا	Moldova
+موناكو	Monaco
+مونتسرات	Montserrat
+ميكرونيزيا	Micronesia
+ناميبيا	Namibia
+ناورو	Nauru
+نيبال	Nepal
+نيجيريا	Nigeria
+نيكاراغوا	Nicaragua
+نيوزيلندا	New Zealand
+نيوي	Niue
+هايتي	Haiti
+هندوراس	Honduras
+هنغاريا	Hungary
+هولندا	Netherlands
+هولندا الكاريبية	Caribbean Netherlands
+अंगोला	Angola
+अंटार्कटिका	Antarctica
+अज़रबैजान	Azerbaijan
+अफ़गानिस्तान	Afghanistan
+अमेरिकी समोआ	American Samoa
+अरूबा	Aruba
+अर्जेंटीना	Argentina
+अल सल्वाडोर	El Salvador
+अल्जीरिया	Algeria
+अल्बानिया	Albania
+असेंशन द्वीप	Ascension Island
+आइल ऑफ़ मैन	Isle of Man
+आइसलैंड	Iceland
+आयरलैंड	Ireland
+आर्मेनिया	Armenia
+इंडोनेशिया	Indonesia
+इक्वाडोर	Ecuador
+इक्वेटोरियल गिनी	Equatorial Guinea
+इज़राइल	Israel
+इटली	Italy
+इथियोपिया	Ethiopia
+इराक	Iraq
+इरिट्रिया	Eritrea
+ईरान	Iran
+उज़्बेकिस्तान	Uzbekistan
+उत्तर कोरिया	North Korea
+उत्तरी मारियाना द्वीपसमूह	Northern Mariana Islands
+उरूग्वे	Uruguay
+एंग्विला	Anguilla
+एंटिगुआ और बरबुडा	Antigua & Barbuda
+एंडोरा	Andorra
+एलैंड द्वीपसमूह	Åland Islands
+एस्टोनिया	Estonia
+ऑस्ट्रिया	Austria
+ऑस्ट्रेलिया	Australia
+ओमान	Oman
+कंबोडिया	Cambodia
+कज़ाखस्तान	Kazakhstan
+कनाडा	Canada
+क़तर	Qatar
+कांगो - किंशासा	Congo - Kinshasa
+कांगो – ब्राज़ाविल	Congo - Brazzaville
+किरिबाती	Kiribati
+किर्गिज़स्तान	Kyrgyzstan
+कुक द्वीपसमूह	Cook Islands
+कुवैत	Kuwait
+केन्या	Kenya
+केप वर्ड	Cape Verde
+कैनेरी द्वीपसमूह	Canary Islands
+कैमरून	Cameroon
+कैमेन द्वीपसमूह	Cayman Islands
+कैरिबियन नीदरलैंड	Caribbean Netherlands
+कोट डी आइवर	Côte d’Ivoire
+कोमोरोस	Comoros
+कोलंबिया	Colombia
+कोसोवो	Kosovo
+कोस्टारिका	Costa Rica
+क्यूबा	Cuba
+क्यूरासाओ	Curaçao
+क्रिसमस द्वीप	Christmas Island
+क्रोएशिया	Croatia
+क्लिपर्टन द्वीप	Clipperton Island
+गर्नसी	Guernsey
+गाम्बिया	Gambia
+गिनी	Guinea
+गिनी-बिसाउ	Guinea-Bissau
+गुआम	Guam
+गुयाना	Guyana
+गैबॉन	Gabon
+ग्रीनलैंड	Greenland
+ग्रेनाडा	Grenada
+ग्वाटेमाला	Guatemala
+ग्वाडेलूप	Guadeloupe
+घाना	Ghana
+चाड	Chad
+चिली	Chile
+चीन	China
+चेकिया	Czechia
+जमैका	Jamaica
+जर्मनी	Germany
+जर्सी	Jersey
+ज़ाम्बिया	Zambia
+ज़िम्बाब्वे	Zimbabwe
+जापान	Japan
+जिबूती	Djibouti
+जिब्राल्टर	Gibraltar
+जॉर्जिया	Georgia
+जॉर्डन	Jordan
+टोंगा	Tonga
+टोगो	Togo
+ट्यूनीशिया	Tunisia
+डिएगो गार्सिया	Diego Garcia
+डेनमार्क	Denmark
+डोमिनिकन गणराज्य	Dominican Republic
+डोमिनिका	Dominica
+तंज़ानिया	Tanzania
+ताइवान	Taiwan
+ताज़िकिस्तान	Tajikistan
+तिमोर-लेस्त	Timor-Leste
+तुर्क और कैकोज़ द्वीपसमूह	Turks & Caicos Islands
+तुर्कमेनिस्तान	Turkmenistan
+तुर्की	Turkey
+तुवालू	Tuvalu
+तोकेलाउ	Tokelau
+त्रिनिदाद और टोबैगो	Trinidad & Tobago
+त्रिस्टान डा कुना	Tristan da Cunha
+थाईलैंड	Thailand
+दक्षिण अफ़्रीका	South Africa
+दक्षिण कोरिया	South Korea
+दक्षिण जॉर्जिया और दक्षिण सैंडविच द्वीपसमूह	South Georgia & South Sandwich Islands
+दक्षिण सूडान	South Sudan
+नाइजर	Niger
+नाइजीरिया	Nigeria
+नाउरु	Nauru
+नामीबिया	Namibia
+निकारागुआ	Nicaragua
+नीदरलैंड	Netherlands
+नीयू	Niue
+नेपाल	Nepal
+नॉरफ़ॉक द्वीप	Norfolk Island
+नॉर्वे	Norway
+न्यू कैलेडोनिया	New Caledonia
+न्यूज़ीलैंड	New Zealand
+पनामा	Panama
+पराग्वे	Paraguay
+पलाऊ	Palau
+पश्चिमी सहारा	Western Sahara
+पाकिस्तान	Pakistan
+पापुआ न्यू गिनी	Papua New Guinea
+पिटकैर्न द्वीपसमूह	Pitcairn Islands
+पुर्तगाल	Portugal
+पेरू	Peru
+पोर्टो रिको	Puerto Rico
+पोलैंड	Poland
+फ़िजी	Fiji
+फ़िनलैंड	Finland
+फ़िलिपींस	Philippines
+फ़िलिस्तीनी क्षेत्र	Palestinian Territories
+फ़ेरो द्वीपसमूह	Faroe Islands
+फ़ॉकलैंड द्वीपसमूह	Falkland Islands
+फ़्रांस	France
+फ़्रांसीसी दक्षिणी क्षेत्र	French Southern Territories
+फ़्रेंच गुयाना	French Guiana
+फ़्रेंच पोलिनेशिया	French Polynesia
+बरमूडा	Bermuda
+बहरीन	Bahrain
+बहामास	Bahamas
+बांग्लादेश	Bangladesh
+बारबाडोस	Barbados
+बुरुंडी	Burundi
+बुर्किना फ़ासो	Burkina Faso
+बुल्गारिया	Bulgaria
+बेनिन	Benin
+बेलारूस	Belarus
+बेलीज़	Belize
+बेल्जियम	Belgium
+बोत्स्वाना	Botswana
+बोलीविया	Bolivia
+बोवेत द्वीप	Bouvet Island
+बोस्निया और हर्ज़ेगोविना	Bosnia & Herzegovina
+ब्राज़ील	Brazil
+ब्रिटिश वर्जिन द्वीपसमूह	British Virgin Islands
+ब्रिटिश हिंद महासागरीय क्षेत्र	British Indian Ocean Territory
+ब्रूनेई	Brunei
+भारत	India
+भूटान	Bhutan
+मंगोलिया	Mongolia
+मकदूनिया	Macedonia
+मध्य अफ़्रीकी गणराज्य	Central African Republic
+मलावी	Malawi
+मलेशिया	Malaysia
+माइक्रोनेशिया	Micronesia
+मायोते	Mayotte
+मार्टीनिक	Martinique
+मार्शल द्वीपसमूह	Marshall Islands
+मालदीव	Maldives
+माली	Mali
+माल्टा	Malta
+मिस्र	Egypt
+मेडागास्कर	Madagascar
+मैक्सिको	Mexico
+मॉरिटानिया	Mauritania
+मॉरीशस	Mauritius
+मॉल्डोवा	Moldova
+मोंटसेरात	Montserrat
+मोंटेनेग्रो	Montenegro
+मोज़ांबिक	Mozambique
+मोनाको	Monaco
+मोरक्को	Morocco
+यमन	Yemen
+युगांडा	Uganda
+यूक्रेन	Ukraine
+यूनाइटेड किंगडम	United Kingdom
+यूनान	Greece
+यूरोज़ोन	Eurozone
+यू॰एस॰ आउटलाइंग द्वीपसमूह	U.S. Outlying Islands
+यू॰एस॰ वर्जिन द्वीपसमूह	U.S. Virgin Islands
+रवांडा	Rwanda
+रियूनियन	Réunion
+रूस	Russia
+रोमानिया	Romania
+लग्ज़मबर्ग	Luxembourg
+लाइबेरिया	Liberia
+लाओस	Laos
+लातविया	Latvia
+लिचेंस्टीन	Liechtenstein
+लिथुआनिया	Lithuania
+लीबिया	Libya
+लेबनान	Lebanon
+लेसोथो	Lesotho
+वनुआतू	Vanuatu
+वालिस और फ़्यूचूना	Wallis & Futuna
+वियतनाम	Vietnam
+वेटिकन सिटी	Vatican City
+वेनेज़ुएला	Venezuela
+श्रीलंका	Sri Lanka
+संयुक्त अरब अमीरात	United Arab Emirates
+संयुक्त राज्य	United States
+संयुक्त राष्ट्र	United Nations
+सऊदी अरब	Saudi Arabia
+समोआ	Samoa
+सर्बिया	Serbia
+साइप्रस	Cyprus
+साओ टोम और प्रिंसिपे	São Tomé & Príncipe
+सिंगापुर	Singapore
+सिंट मार्टिन	Sint Maarten
+सिएरा लियोन	Sierra Leone
+सीरिया	Syria
+सूडान	Sudan
+सूरीनाम	Suriname
+सेंट किट्स और नेविस	St. Kitts & Nevis
+सेंट पिएरे और मिक्वेलान	St. Pierre & Miquelon
+सेंट बार्थेलेमी	St. Barthélemy
+सेंट मार्टिन	St. Martin
+सेंट लूसिया	St. Lucia
+सेंट विंसेंट और ग्रेनाडाइंस	St. Vincent & Grenadines
+सेंट हेलेना	St. Helena
+सेउटा और मेलिला	Ceuta & Melilla
+सेनेगल	Senegal
+सेशेल्स	Seychelles
+सैन मेरीनो	San Marino
+सोमालिया	Somalia
+सोलोमन द्वीपसमूह	Solomon Islands
+स्पेन	Spain
+स्लोवाकिया	Slovakia
+स्लोवेनिया	Slovenia
+स्वाज़ीलैंड	Swaziland
+स्वालबार्ड और जान मायेन	Svalbard & Jan Mayen
+स्विट्ज़रलैंड	Switzerland
+स्वीडन	Sweden
+हंगरी	Hungary
+हर्ड द्वीप और मैकडोनॉल्ड द्वीपसमूह	Heard & McDonald Islands
+हैती	Haiti
+होंडूरास	Honduras
+ả rập xê-út	Saudi Arabia
+ấn độ	India
+アイスランド	Iceland
+アイルランド	Ireland
+アセンション島	Ascension Island
+アゼルバイジャン	Azerbaijan
+アフガニスタン	Afghanistan
+アメリカ合衆国	United States
+アラブ首長国連邦	United Arab Emirates
+アルジェリア	Algeria
+アルゼンチン	Argentina
+アルバ	Aruba
+アルバニア	Albania
+アルメニア	Armenia
+アンギラ	Anguilla
+アンゴラ	Angola
+アンティグア・バーブーダ	Antigua & Barbuda
+アンドラ	Andorra
+イエメン	Yemen
+イギリス	United Kingdom
+イスラエル	Israel
+イタリア	Italy
+イラク	Iraq
+イラン	Iran
+インド	India
+インドネシア	Indonesia
+ウォリス・フツナ	Wallis & Futuna
+ウガンダ	Uganda
+ウクライナ	Ukraine
+ウズベキスタン	Uzbekistan
+ウルグアイ	Uruguay
+エクアドル	Ecuador
+エジプト	Egypt
+エストニア	Estonia
+エチオピア	Ethiopia
+エリトリア	Eritrea
+エルサルバドル	El Salvador
+オマーン	Oman
+オランダ	Netherlands
+オランダ領カリブ	Caribbean Netherlands
+オーストラリア	Australia
+オーストリア	Austria
+オーランド諸島	Åland Islands
+カザフスタン	Kazakhstan
+カタール	Qatar
+カナダ	Canada
+カナリア諸島	Canary Islands
+カメルーン	Cameroon
+カンボジア	Cambodia
+カーボベルデ	Cape Verde
+ガイアナ	Guyana
+ガボン	Gabon
+ガンビア	Gambia
+ガーナ	Ghana
+ガーンジー	Guernsey
+キプロス	Cyprus
+キュラソー	Curaçao
+キューバ	Cuba
+キリバス	Kiribati
+キルギス	Kyrgyzstan
+ギニア	Guinea
+ギニアビサウ	Guinea-Bissau
+ギリシャ	Greece
+クウェート	Kuwait
+クック諸島	Cook Islands
+クリスマス島	Christmas Island
+クリッパートン島	Clipperton Island
+クロアチア	Croatia
+グアテマラ	Guatemala
+グアドループ	Guadeloupe
+グアム	Guam
+グリーンランド	Greenland
+グレナダ	Grenada
+ケイマン諸島	Cayman Islands
+ケニア	Kenya
+コスタリカ	Costa Rica
+コソボ	Kosovo
+コモロ	Comoros
+コロンビア	Colombia
+コートジボワール	Côte d’Ivoire
+サウジアラビア	Saudi Arabia
+サウスジョージア・サウスサンドウィッチ諸島	South Georgia & South Sandwich Islands
+サモア	Samoa
+サントメ・プリンシペ	São Tomé & Príncipe
+サンピエール島・ミクロン島	St. Pierre & Miquelon
+サンマリノ	San Marino
+サン・バルテルミー	St. Barthélemy
+サン・マルタン	St. Martin
+ザンビア	Zambia
+シエラレオネ	Sierra Leone
+シリア	Syria
+シンガポール	Singapore
+シント・マールテン	Sint Maarten
+ジブチ	Djibouti
+ジブラルタル	Gibraltar
+ジャマイカ	Jamaica
+ジャージー	Jersey
+ジョージア	Georgia
+ジンバブエ	Zimbabwe
+スイス	Switzerland
+スウェーデン	Sweden
+スバールバル諸島・ヤンマイエン島	Svalbard & Jan Mayen
+スペイン	Spain
+スリナム	Suriname
+スリランカ	Sri Lanka
+スロバキア	Slovakia
+スロベニア	Slovenia
+スワジランド	Swaziland
+スーダン	Sudan
+セウタ・メリリャ	Ceuta & Melilla
+セネガル	Senegal
+セルビア	Serbia
+セントクリストファー・ネーヴィス	St. Kitts & Nevis
+セントビンセント及びグレナディーン諸島	St. Vincent & Grenadines
+セントヘレナ	St. Helena
+セントルシア	St. Lucia
+セーシェル	Seychelles
+ソマリア	Somalia
+ソロモン諸島	Solomon Islands
+タジキスタン	Tajikistan
+タンザニア	Tanzania
+タークス・カイコス諸島	Turks & Caicos Islands
+チェコ	Czechia
+チャド	Chad
+チュニジア	Tunisia
+ツバル	Tuvalu
+ディエゴガルシア島	Diego Garcia
+デンマーク	Denmark
+トケラウ	Tokelau
+トリスタン・ダ・クーニャ	Tristan da Cunha
+トリニダード・トバゴ	Trinidad & Tobago
+トルクメニスタン	Turkmenistan
+トルコ	Turkey
+トンガ	Tonga
+トーゴ	Togo
+ドイツ	Germany
+ドミニカ共和国	Dominican Republic
+ドミニカ国	Dominica
+ナイジェリア	Nigeria
+ナウル	Nauru
+ナミビア	Namibia
+ニウエ	Niue
+ニカラグア	Nicaragua
+ニジェール	Niger
+ニューカレドニア	New Caledonia
+ニュージーランド	New Zealand
+ネパール	Nepal
+ノルウェー	Norway
+ノーフォーク島	Norfolk Island
+ハイチ	Haiti
+ハンガリー	Hungary
+ハード島・マクドナルド諸島	Heard & McDonald Islands
+バチカン市国	Vatican City
+バヌアツ	Vanuatu
+バハマ	Bahamas
+バミューダ	Bermuda
+バルバドス	Barbados
+バングラデシュ	Bangladesh
+バーレーン	Bahrain
+パキスタン	Pakistan
+パナマ	Panama
+パプアニューギニア	Papua New Guinea
+パラオ	Palau
+パラグアイ	Paraguay
+パレスチナ自治区	Palestinian Territories
+ピトケアン諸島	Pitcairn Islands
+フィジー	Fiji
+フィリピン	Philippines
+フィンランド	Finland
+フェロー諸島	Faroe Islands
+フォークランド諸島	Falkland Islands
+フランス	France
+ブラジル	Brazil
+ブルガリア	Bulgaria
+ブルキナファソ	Burkina Faso
+ブルネイ	Brunei
+ブルンジ	Burundi
+ブータン	Bhutan
+ブーベ島	Bouvet Island
+プエルトリコ	Puerto Rico
+ベトナム	Vietnam
+ベナン	Benin
+ベネズエラ	Venezuela
+ベラルーシ	Belarus
+ベリーズ	Belize
+ベルギー	Belgium
+ペルー	Peru
+ホンジュラス	Honduras
+ボスニア・ヘルツェゴビナ	Bosnia & Herzegovina
+ボツワナ	Botswana
+ボリビア	Bolivia
+ポルトガル	Portugal
+ポーランド	Poland
+マケドニア	Macedonia
+マダガスカル	Madagascar
+マヨット	Mayotte
+マラウイ	Malawi
+マルタ	Malta
+マルティニーク	Martinique
+マレーシア	Malaysia
+マン島	Isle of Man
+マーシャル諸島	Marshall Islands
+ミクロネシア連邦	Micronesia
+メキシコ	Mexico
+モザンビーク	Mozambique
+モナコ	Monaco
+モルディブ	Maldives
+モルドバ	Moldova
+モロッコ	Morocco
+モンゴル	Mongolia
+モンテネグロ	Montenegro
+モントセラト	Montserrat
+モーリシャス	Mauritius
+モーリタニア	Mauritania
+ユーロ圏	Eurozone
+ヨルダン	Jordan
+ラオス	Laos
+ラトビア	Latvia
+リトアニア	Lithuania
+リヒテンシュタイン	Liechtenstein
+リビア	Libya
+リベリア	Liberia
+ルクセンブルク	Luxembourg
+ルワンダ	Rwanda
+ルーマニア	Romania
+レソト	Lesotho
+レバノン	Lebanon
+レユニオン	Réunion
+ロシア	Russia
+东帝汶	Timor-Leste
+中国澳门特别行政区	Macau SAR China
+中国香港特别行政区	Hong Kong SAR China
+中央アフリカ共和国	Central African Republic
+中華人民共和国マカオ特別行政区	Macau SAR China
+中華人民共和国香港特別行政区	Hong Kong SAR China
+中非共和国	Central African Republic
+乌克兰	Ukraine
+乌兹别克斯坦	Uzbekistan
+乌干达	Uganda
+乌拉圭	Uruguay
+亚美尼亚	Armenia
+仏領ギアナ	French Guiana
+仏領ポリネシア	French Polynesia
+仏領極南諸島	French Southern Territories
+以色列	Israel
+伊拉克	Iraq
+休达及梅利利亚	Ceuta & Melilla
+伯利兹	Belize
+佛得角	Cape Verde
+俄罗斯	Russia
+保加利亚	Bulgaria
+克利珀顿岛	Clipperton Island
+克罗地亚	Croatia
+冈比亚	Gambia
+几内亚	Guinea
+几内亚比绍	Guinea-Bissau
+列支敦士登	Liechtenstein
+刚果（布）	Congo - Brazzaville
+刚果（金）	Congo - Kinshasa
+利比亚	Libya
+利比里亚	Liberia
+加拿大	Canada
+加纳利群岛	Canary Islands
+匈牙利	Hungary
+北マリアナ諸島	Northern Mariana Islands
+北朝鮮	North Korea
+北马里亚纳群岛	Northern Mariana Islands
+南アフリカ	South Africa
+南スーダン	South Sudan
+南乔治亚和南桑威奇群岛	South Georgia & South Sandwich Islands
+南极洲	Antarctica
+南苏丹	South Sudan
+博茨瓦纳	Botswana
+卡塔尔	Qatar
+卢旺达	Rwanda
+卢森堡	Luxembourg
+印度尼西亚	Indonesia
+危地马拉	Guatemala
+厄瓜多尔	Ecuador
+厄立特里亚	Eritrea
+叙利亚	Syria
+合衆国領有小離島	U.S. Outlying Islands
+吉尔吉斯斯坦	Kyrgyzstan
+吉布提	Djibouti
+哈萨克斯坦	Kazakhstan
+哥伦比亚	Colombia
+哥斯达黎加	Costa Rica
+喀麦隆	Cameroon
+国際連合	United Nations
+图瓦卢	Tuvalu
+土库曼斯坦	Turkmenistan
+土耳其	Turkey
+圣卢西亚	St. Lucia
+圣基茨和尼维斯	St. Kitts & Nevis
+圣多美和普林西比	São Tomé & Príncipe
+圣巴泰勒米	St. Barthélemy
+圣文森特和格林纳丁斯	St. Vincent & Grenadines
+圣皮埃尔和密克隆群岛	St. Pierre & Miquelon
+圣诞岛	Christmas Island
+圣赫勒拿	St. Helena
+圣马力诺	San Marino
+圭亚那	Guyana
+坦桑尼亚	Tanzania
+埃塞俄比亚	Ethiopia
+基里巴斯	Kiribati
+塔吉克斯坦	Tajikistan
+塞内加尔	Senegal
+塞尔维亚	Serbia
+塞拉利昂	Sierra Leone
+塞浦路斯	Cyprus
+塞舌尔	Seychelles
+墨西哥	Mexico
+多米尼克	Dominica
+多米尼加共和国	Dominican Republic
+奥兰群岛	Åland Islands
+奥地利	Austria
+委内瑞拉	Venezuela
+孟加拉国	Bangladesh
+安哥拉	Angola
+安圭拉	Anguilla
+安提瓜和巴布达	Antigua & Barbuda
+安道尔	Andorra
+密克罗尼西亚	Micronesia
+尼加拉瓜	Nicaragua
+尼日利亚	Nigeria
+尼日尔	Niger
+尼泊尔	Nepal
+巴勒斯坦领土	Palestinian Territories
+巴哈马	Bahamas
+巴基斯坦	Pakistan
+巴巴多斯	Barbados
+巴布亚新几内亚	Papua New Guinea
+巴拉圭	Paraguay
+巴拿马	Panama
+布基纳法索	Burkina Faso
+布隆迪	Burundi
+布韦岛	Bouvet Island
+库克群岛	Cook Islands
+库拉索	Curaçao
+开曼群岛	Cayman Islands
+意大利	Italy
+所罗门群岛	Solomon Islands
+托克劳	Tokelau
+拉脱维亚	Latvia
+摩尔多瓦	Moldova
+摩洛哥	Morocco
+摩纳哥	Monaco
+斯威士兰	Swaziland
+斯洛伐克	Slovakia
+斯洛文尼亚	Slovenia
+斯瓦尔巴和扬马延	Svalbard & Jan Mayen
+斯里兰卡	Sri Lanka
+新加坡	Singapore
+新喀里多尼亚	New Caledonia
+新西兰	New Zealand
+東ティモール	Timor-Leste
+柬埔寨	Cambodia
+根西岛	Guernsey
+格林纳达	Grenada
+格陵兰	Greenland
+格鲁吉亚	Georgia
+梵蒂冈	Vatican City
+欧元区	Eurozone
+比利时	Belgium
+毛里塔尼亚	Mauritania
+毛里求斯	Mauritius
+沙特阿拉伯	Saudi Arabia
+法属南部领地	French Southern Territories
+法属圣马丁	St. Martin
+法属圭亚那	French Guiana
+法属波利尼西亚	French Polynesia
+法罗群岛	Faroe Islands
+波多黎各	Puerto Rico
+波斯尼亚和黑塞哥维那	Bosnia & Herzegovina
+泽西岛	Jersey
+津巴布韦	Zimbabwe
+洪都拉斯	Honduras
+澳大利亚	Australia
+爱尔兰	Ireland
+爱沙尼亚	Estonia
+牙买加	Jamaica
+特克斯和凯科斯群岛	Turks & Caicos Islands
+特立尼达和多巴哥	Trinidad & Tobago
+特里斯坦-达库尼亚群岛	Tristan da Cunha
+玻利维亚	Bolivia
+瓜德罗普	Guadeloupe
+瓦利斯和富图纳	Wallis & Futuna
+瓦努阿图	Vanuatu
+留尼汪	Réunion
+白俄罗斯	Belarus
+百慕大	Bermuda
+皮特凯恩群岛	Pitcairn Islands
+直布罗陀	Gibraltar
+福克兰群岛	Falkland Islands
+科威特	Kuwait
+科摩罗	Comoros
+科特迪瓦	Côte d’Ivoire
+科科斯（基林）群岛	Cocos (Keeling) Islands
+科索沃	Kosovo
+突尼斯	Tunisia
+立陶宛	Lithuania
+米領サモア	American Samoa
+米領ヴァージン諸島	U.S. Virgin Islands
+索马里	Somalia
+纳米比亚	Namibia
+罗马尼亚	Romania
+美国本土外小岛屿	U.S. Outlying Islands
+美属维尔京群岛	U.S. Virgin Islands
+美属萨摩亚	American Samoa
+联合国	United Nations
+肯尼亚	Kenya
+苏里南	Suriname
+英属印度洋领地	British Indian Ocean Territory
+英属维尔京群岛	British Virgin Islands
+英領インド洋地域	British Indian Ocean Territory
+英領ヴァージン諸島	British Virgin Islands
+荷属加勒比区	Caribbean Netherlands
+荷属圣马丁	Sint Maarten
+莫桑比克	Mozambique
+莱索托	Lesotho
+菲律宾	Philippines
+萨尔瓦多	El Salvador
+萨摩亚	Samoa
+葡萄牙	Portugal
+蒙特塞拉特	Montserrat
+西サハラ	Western Sahara
+西撒哈拉	Western Sahara
+西班牙	Spain
+诺福克岛	Norfolk Island
+赞比亚	Zambia
+赤道ギニア	Equatorial Guinea
+赤道几内亚	Equatorial Guinea
+赫德岛和麦克唐纳群岛	Heard & McDonald Islands
+迪戈加西亚岛	Diego Garcia
+阿塞拜疆	Azerbaijan
+阿富汗	Afghanistan
+阿尔及利亚	Algeria
+阿尔巴尼亚	Albania
+阿拉伯联合酋长国	United Arab Emirates
+阿根廷	Argentina
+阿森松岛	Ascension Island
+阿鲁巴	Aruba
+马其顿	Macedonia
+马尔代夫	Maldives
+马恩岛	Isle of Man
+马拉维	Malawi
+马提尼克	Martinique
+马来西亚	Malaysia
+马约特	Mayotte
+马绍尔群岛	Marshall Islands
+马耳他	Malta
+马达加斯加	Madagascar
+黎巴嫩	Lebanon
+가이아나	Guyana
+감비아	Gambia
+과들루프	Guadeloupe
+과테말라	Guatemala
+그레나다	Grenada
+그리스	Greece
+그린란드	Greenland
+기니비사우	Guinea-Bissau
+나미비아	Namibia
+나우루	Nauru
+나이지리아	Nigeria
+남극 대륙	Antarctica
+남수단	South Sudan
+남아프리카	South Africa
+네덜란드	Netherlands
+네덜란드령 카리브	Caribbean Netherlands
+노르웨이	Norway
+노퍽섬	Norfolk Island
+뉴질랜드	New Zealand
+뉴칼레도니아	New Caledonia
+니우에	Niue
+니제르	Niger
+니카라과	Nicaragua
+대한민국	South Korea
+덴마크	Denmark
+도미니카	Dominica
+도미니카 공화국	Dominican Republic
+동티모르	Timor-Leste
+디에고 가르시아	Diego Garcia
+라오스	Laos
+라이베리아	Liberia
+라트비아	Latvia
+러시아	Russia
+레바논	Lebanon
+레소토	Lesotho
+루마니아	Romania
+룩셈부르크	Luxembourg
+르완다	Rwanda
+리비아	Libya
+리유니온	Réunion
+리투아니아	Lithuania
+리히텐슈타인	Liechtenstein
+마다가스카르	Madagascar
+마르티니크	Martinique
+마셜 제도	Marshall Islands
+마요트	Mayotte
+마케도니아	Macedonia
+말라위	Malawi
+말레이시아	Malaysia
+맨 섬	Isle of Man
+멕시코	Mexico
+모나코	Monaco
+모로코	Morocco
+모리셔스	Mauritius
+모리타니	Mauritania
+모잠비크	Mozambique
+몬테네그로	Montenegro
+몬트세라트	Montserrat
+몰도바	Moldova
+몰디브	Maldives
+미국령 버진아일랜드	U.S. Virgin Islands
+미국령 해외 제도	U.S. Outlying Islands
+미얀마	Myanmar (Burma)
+미크로네시아	Micronesia
+바누아투	Vanuatu
+바레인	Bahrain
+바베이도스	Barbados
+바티칸 시국	Vatican City
+바하마	Bahamas
+방글라데시	Bangladesh
+버뮤다	Bermuda
+베네수엘라	Venezuela
+베트남	Vietnam
+벨기에	Belgium
+벨라루스	Belarus
+벨리즈	Belize
+보스니아 헤르체고비나	Bosnia & Herzegovina
+보츠와나	Botswana
+볼리비아	Bolivia
+부룬디	Burundi
+부르키나파소	Burkina Faso
+부베섬	Bouvet Island
+북마리아나제도	Northern Mariana Islands
+불가리아	Bulgaria
+브라질	Brazil
+브루나이	Brunei
+사모아	Samoa
+사우디아라비아	Saudi Arabia
+사우스조지아 사우스샌드위치 제도	South Georgia & South Sandwich Islands
+산마리노	San Marino
+상투메 프린시페	São Tomé & Príncipe
+생마르탱	St. Martin
+생바르텔레미	St. Barthélemy
+생피에르 미클롱	St. Pierre & Miquelon
+서사하라	Western Sahara
+세네갈	Senegal
+세르비아	Serbia
+세우타 및 멜리야	Ceuta & Melilla
+세이셸	Seychelles
+세인트루시아	St. Lucia
+세인트빈센트그레나딘	St. Vincent & Grenadines
+세인트키츠 네비스	St. Kitts & Nevis
+세인트헬레나	St. Helena
+소말리아	Somalia
+솔로몬 제도	Solomon Islands
+수리남	Suriname
+스리랑카	Sri Lanka
+스발바르제도-얀마웬섬	Svalbard & Jan Mayen
+스와질란드	Swaziland
+스웨덴	Sweden
+스위스	Switzerland
+스페인	Spain
+슬로바키아	Slovakia
+슬로베니아	Slovenia
+시리아	Syria
+시에라리온	Sierra Leone
+신트마르턴	Sint Maarten
+싱가포르	Singapore
+아랍에미리트	United Arab Emirates
+아루바	Aruba
+아르메니아	Armenia
+아르헨티나	Argentina
+아메리칸 사모아	American Samoa
+아이슬란드	Iceland
+아이티	Haiti
+아일랜드	Ireland
+아제르바이잔	Azerbaijan
+아프가니스탄	Afghanistan
+안도라	Andorra
+알바니아	Albania
+알제리	Algeria
+앙골라	Angola
+앤티가 바부다	Antigua & Barbuda
+앵귈라	Anguilla
+어센션 섬	Ascension Island
+에리트리아	Eritrea
+에스토니아	Estonia
+에콰도르	Ecuador
+에티오피아	Ethiopia
+엘살바도르	El Salvador
+영국령 버진아일랜드	British Virgin Islands
+영국령 인도양 식민지	British Indian Ocean Territory
+오스트레일리아	Australia
+오스트리아	Austria
+온두라스	Honduras
+올란드 제도	Åland Islands
+왈리스-푸투나 제도	Wallis & Futuna
+요르단	Jordan
+우간다	Uganda
+우루과이	Uruguay
+우즈베키스탄	Uzbekistan
+우크라이나	Ukraine
+유로존	Eurozone
+이라크	Iraq
+이스라엘	Israel
+이집트	Egypt
+이탈리아	Italy
+인도네시아	Indonesia
+자메이카	Jamaica
+잠비아	Zambia
+적도 기니	Equatorial Guinea
+조지아	Georgia
+중앙 아프리카 공화국	Central African Republic
+지부티	Djibouti
+지브롤터	Gibraltar
+짐바브웨	Zimbabwe
+카나리아 제도	Canary Islands
+카메룬	Cameroon
+카보베르데	Cape Verde
+카자흐스탄	Kazakhstan
+카타르	Qatar
+캄보디아	Cambodia
+캐나다	Canada
+케이맨 제도	Cayman Islands
+코모로	Comoros
+코소보	Kosovo
+코스타리카	Costa Rica
+코코스 제도	Cocos (Keeling) Islands
+코트디부아르	Côte d’Ivoire
+콜롬비아	Colombia
+콩고-브라자빌	Congo - Brazzaville
+콩고-킨샤사	Congo - Kinshasa
+쿠웨이트	Kuwait
+쿡 제도	Cook Islands
+퀴라소	Curaçao
+크로아티아	Croatia
+크리스마스섬	Christmas Island
+클립퍼튼 섬	Clipperton Island
+키르기스스탄	Kyrgyzstan
+키리바시	Kiribati
+키프로스	Cyprus
+타지키스탄	Tajikistan
+탄자니아	Tanzania
+터크스 케이커스 제도	Turks & Caicos Islands
+토켈라우	Tokelau
+투르크메니스탄	Turkmenistan
+투발루	Tuvalu
+튀니지	Tunisia
+트리니다드 토바고	Trinidad & Tobago
+트리스탄다쿠나	Tristan da Cunha
+파나마	Panama
+파라과이	Paraguay
+파키스탄	Pakistan
+파푸아뉴기니	Papua New Guinea
+팔라우	Palau
+팔레스타인 지구	Palestinian Territories
+페로 제도	Faroe Islands
+포르투갈	Portugal
+포클랜드 제도	Falkland Islands
+폴란드	Poland
+푸에르토리코	Puerto Rico
+프랑스	France
+프랑스 남부 지방	French Southern Territories
+프랑스령 기아나	French Guiana
+프랑스령 폴리네시아	French Polynesia
+핀란드	Finland
+필리핀	Philippines
+핏케언 섬	Pitcairn Islands
+허드 맥도널드 제도	Heard & McDonald Islands
+헝가리	Hungary

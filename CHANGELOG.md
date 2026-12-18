@@ -101,6 +101,17 @@ All notable changes to this project are kept here. The format follows
 
 ### Changed
 
+- Entities: country names in 27 languages (CLDR) name one place in
+  English ("Alemania", "Allemagne" are Germany), with ISO 3166 codes in
+  the entity's meta. The US Census first names (5,000+, with sex: the
+  entity's meta gets "sex" when four in five with that name are one sex)
+  and 15,000 most common surnames cue people; first names that are
+  everyday words ("Will", "Hope") do not. "Jane Smith of Acme Widgets" is
+  Jane Smith; a dateline ("MACON, Ga. —") is a place; generic bodies
+  ("City Council") are not entities; guillemets and brackets end names.
+  A name stored under two types joins the one its articles mostly gave
+  it, on the learn tick.
+
 - Entities: two or three capitalized words are taken for a person only
   when the first is a given name. The names come from a starter list,
   plus the first words of authors seen on two or more sites with two or

@@ -2561,6 +2561,19 @@ impl SqliteStore {
                         merge_aliases(&mut aliases, &g.name, &e.aliases);
                         merge_meta(&mut meta, &e.meta);
                     }
+                    // What embedded lists tell at once: a country's ISO
+                    // codes, a person's likely sex by their first name.
+                    if g.entity_type == entity_type::LOCATION
+                        && let Some((a2, a3)) = crate::insight::country_code(&g.name)
+                    {
+                        meta["iso"] = json!(a2);
+                        meta["iso3"] = json!(a3);
+                    }
+                    if g.entity_type == entity_type::PERSON
+                        && let Some(sx) = g.name.split(' ').next().and_then(crate::givennames::sex)
+                    {
+                        meta["sex"] = json!(sx);
+                    }
                     let first = |f: fn(&NamedEntity) -> &str| {
                         members
                             .iter()
@@ -2679,6 +2692,88 @@ impl SqliteStore {
         }
         recount_entities(db, &touched).await?;
         Ok(())
+    }
+
+    /// Joins a name stored under two or more types into the type most of
+    /// its articles gave it, when that type has at least twice the
+    /// articles (a MISC entity counts half): its mentions, forms and
+    /// roster rows move to the winner. Returns the entities joined.
+    pub fn retype_entities(&self) -> Result<usize> {
+        use sea_orm::{DbBackend, Statement, TransactionTrait};
+        let rows = self.block(
+            self.db.query_all_raw(Statement::from_string(
+                DbBackend::Sqlite,
+                "SELECT id, key, type, articles FROM entities WHERE key IN \
+             (SELECT key FROM entities GROUP BY key HAVING count(DISTINCT type) > 1)"
+                    .to_string(),
+            )),
+        )?;
+        let mut by_key: std::collections::BTreeMap<String, Vec<(i64, String, f64)>> =
+            Default::default();
+        for r in rows {
+            let (Ok(id), Ok(key), Ok(t), Ok(n)) = (
+                r.try_get_by_index::<i64>(0),
+                r.try_get_by_index::<String>(1),
+                r.try_get_by_index::<String>(2),
+                r.try_get_by_index::<i64>(3),
+            ) else {
+                continue;
+            };
+            let score = if t == entity_type::MISC {
+                n as f64 / 2.0
+            } else {
+                n as f64
+            };
+            by_key.entry(key).or_default().push((id, t, score));
+        }
+        let mut plan: Vec<(i64, i64, String)> = Vec::new();
+        for (_, mut v) in by_key {
+            v.sort_by(|a, b| b.2.total_cmp(&a.2));
+            let (w, wt, ws) = v[0].clone();
+            for (l, _, ls) in &v[1..] {
+                if ws > 0.0 && ls * 2.0 <= ws {
+                    plan.push((*l, w, wt.clone()));
+                }
+            }
+        }
+        if plan.is_empty() {
+            return Ok(0);
+        }
+        self.block(async {
+            let txn = self.db.begin().await?;
+            let mut winners = Vec::new();
+            for (l, w, wt) in &plan {
+                // Ids are integers and the type comes from the table.
+                let wt = wt.replace('\'', "''");
+                txn.execute_unprepared(&format!(
+                    "INSERT INTO mentions(article, entity, role, count) \
+                     SELECT article, {w}, role, count FROM mentions WHERE entity = {l} \
+                     ON CONFLICT(article, entity) DO UPDATE SET count = count + excluded.count; \
+                     DELETE FROM mentions WHERE entity = {l}; \
+                     INSERT INTO names(name, entity, type, weight, articles) \
+                     SELECT name, {w}, '{wt}', weight, articles FROM names WHERE entity = {l} \
+                     ON CONFLICT(name, entity) DO UPDATE SET articles = articles + excluded.articles, \
+                     weight = max(weight, excluded.weight); \
+                     DELETE FROM names WHERE entity = {l}; \
+                     INSERT INTO rosters(site, entity, name, role, articles, first, last, url) \
+                     SELECT site, {w}, name, role, articles, first, last, url FROM rosters WHERE entity = {l} \
+                     ON CONFLICT(site, entity) DO UPDATE SET articles = articles + excluded.articles, \
+                     first = min(first, excluded.first), last = max(last, excluded.last); \
+                     DELETE FROM rosters WHERE entity = {l}; \
+                     DELETE FROM entities WHERE id = {l};"
+                ))
+                .await?;
+                winners.push(*w);
+            }
+            recount_entities(&txn, &winners).await?;
+            txn.commit().await
+        })?;
+        for (l, _, _) in &plan {
+            self.links.forget(*l);
+        }
+        *self.surnames.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        crate::metrics::add("entity.retyped", plan.len() as u64);
+        Ok(plan.len())
     }
 
     /// Runs SQL statements, panicking on failure: for tests.
@@ -4074,6 +4169,38 @@ mod tests {
         <p>Thousands of homes lost power as the storm moved inland during the night, \
         while emergency crews worked to clear roads that had been blocked.</p>\
         </article></body></html>";
+
+    #[test]
+    fn a_name_under_two_types_joins_the_main_one() {
+        let s = SqliteStore::memory().unwrap();
+        let e = |t: &str, name: &str| NamedEntity {
+            entity_type: t.into(),
+            name: name.into(),
+            mentions: 1,
+            ..Default::default()
+        };
+        for i in 0..3 {
+            let id = s
+                .save(&parsed(
+                    &format!("https://example.com/2024/01/02/a{i}.html"),
+                    HTML,
+                ))
+                .unwrap();
+            s.set_article_entities(id, &[e("ORG", "Acme Widgets")])
+                .unwrap();
+        }
+        let id = s
+            .save(&parsed("https://example.com/2024/01/02/b.html", HTML))
+            .unwrap();
+        s.set_article_entities(id, &[e("PERSON", "Acme Widgets")])
+            .unwrap();
+        assert_eq!(s.retype_entities().unwrap(), 1);
+        let got = s.article_entities(id).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0.entity_type, "ORG");
+        assert_eq!(got[0].0.articles, 4);
+        assert_eq!(s.retype_entities().unwrap(), 0);
+    }
 
     #[test]
     fn named_entities_have_their_own_tables() {
